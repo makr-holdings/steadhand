@@ -408,7 +408,7 @@ final class PostFields {
 
 		return sprintf(
 			/* translators: 1: the slug WordPress stored. 2: the slug the agent sent. */
-			__( 'WordPress saved the slug as "%1$s", not "%2$s".', 'steadhand' ),
+			__( 'The slug was saved as "%1$s", not "%2$s", because another post uses "%2$s" or WordPress reserves it.', 'steadhand' ),
 			$stored,
 			$sent
 		);

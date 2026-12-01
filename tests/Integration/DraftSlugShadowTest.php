@@ -14,6 +14,7 @@ declare( strict_types=1 );
 namespace Steadhand\Tests\Integration;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\PostWriter;
 
 /**
  * Covers create-post, update-post and restore-post with a taken slug, the cases the rule must not touch, and the rule's limits.
@@ -24,7 +25,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	private const UPDATE_TOOL = 'steadhand-update-post';
 
 	/** The start of the warning WordPress's slug rule gives (PostFields::slug_warning()). */
-	private const SLUG_WARNING = 'WordPress saved the slug as';
+	private const SLUG_WARNING = 'The slug was saved as';
 
 	protected function setUp(): void {
 		parent::setUp();
@@ -109,7 +110,14 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	 * A draft-only agent creates a draft with the slug of a published post. The draft must keep out of the live URL.
 	 */
 	public function test_a_draft_only_agent_cannot_take_a_published_slug_on_create(): void {
-		$live = $this->published( 'shadow-me' );
+		// Older than the draft, so the order of the two rows is fixed and not left to the clock.
+		$live = $this->published(
+			'shadow-me',
+			array(
+				'post_date'     => '2001-01-01 00:00:00',
+				'post_date_gmt' => '2001-01-01 00:00:00',
+			)
+		);
 		$this->act_as_agent();
 
 		$out = $this->output_of(
@@ -500,5 +508,251 @@ final class DraftSlugShadowTest extends TrashTestCase {
 		$this->restore( $draft );
 
 		$this->assertSame( $before, $this->callbacks_on( 'wp_insert_post_data' ), 'Every filter this call added is removed.' );
+	}
+
+	/**
+	 * Removes the publish capability from an agent, after the test has used it.
+	 *
+	 * @param int $agent Agent user ID.
+	 */
+	private function without_publish( int $agent ): void {
+		get_userdata( $agent )->add_cap( Capabilities::PUBLISH, false );
+		wp_set_current_user( 0 );
+		wp_set_current_user( $agent );
+	}
+
+	/**
+	 * A draft-only agent creates a root page with the slug of a live post. WordPress resolves a root page path before a post name,
+	 * and a draft page is not skipped on that path, so the draft would take the live post's URL.
+	 */
+	public function test_a_draft_root_page_cannot_take_the_path_of_a_live_post_on_create(): void {
+		$live = $this->published( 'path-clash' );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'post_type' => 'page',
+				'title'     => 'Clash page',
+				'slug'      => 'path-clash',
+			)
+		);
+
+		$this->assertSame( 'path-clash-2', $out['slug'] );
+		$this->assertSame( 'path-clash-2', (string) get_post( $out['id'] )->post_name );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+		$this->assert_serves( $live, '/path-clash/' );
+	}
+
+	/**
+	 * The same through update-post on a root draft page.
+	 */
+	public function test_a_draft_root_page_cannot_take_the_path_of_a_live_post_on_update(): void {
+		$draft = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			)
+		);
+		$live  = $this->published( 'path-clash-update' );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'path-clash-update',
+			)
+		);
+
+		$this->assertSame( 'path-clash-update-2', $out['slug'] );
+		$this->assertSame( 'path-clash-update-2', (string) get_post( $draft )->post_name );
+		$this->assert_serves( $live, '/path-clash-update/' );
+	}
+
+	/**
+	 * A child page's path is parent/slug, so the slug of a live post is no clash for it. The slug is kept.
+	 */
+	public function test_a_child_draft_page_keeps_the_slug_of_a_live_post(): void {
+		$parent = $this->published( 'path-parent', array( 'post_type' => 'page' ) );
+		$this->published( 'path-child-clash' );
+		$child = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $child,
+				'slug' => 'path-child-clash',
+			)
+		);
+
+		$this->assertSame( 'path-child-clash', (string) get_post( $child )->post_name );
+		$this->assertSame( array(), $this->slug_warnings( $out['warnings'] ) );
+	}
+
+	/**
+	 * A save hook's nested insert of a draft with the same slug, made during the target's save by a filter at the default priority,
+	 * is not the target. The target is still held to the unique slug, and the nested draft keeps the slug it asked for.
+	 */
+	public function test_a_nested_insert_during_the_target_save_does_not_change_the_target(): void {
+		$this->published( 'nested-slug' );
+		$this->act_as_agent();
+
+		$nested = 0;
+		$fired  = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$nested, &$fired ): array {
+				unset( $postarr );
+
+				if ( $fired || 'Target' !== ( $data['post_title'] ?? '' ) ) {
+					return $data;
+				}
+
+				$fired  = true;
+				$nested = self::factory()->post->create(
+					array(
+						'post_status' => 'draft',
+						'post_name'   => 'nested-slug',
+						'post_title'  => 'Nested',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title' => 'Target',
+				'slug'  => 'nested-slug',
+			)
+		);
+
+		$this->assertTrue( $fired, 'Control: the nested insert ran during the target save.' );
+		$this->assertSame( 'nested-slug-2', (string) get_post( $out['id'] )->post_name, 'The target is held to the unique slug.' );
+		$this->assertSame( 'nested-slug', (string) get_post( $nested )->post_name, 'The nested draft keeps the slug it asked for.' );
+	}
+
+	/**
+	 * An auto-draft is a draft-like status, so an update that sets a taken slug on it is held to the unique one.
+	 */
+	public function test_an_update_of_an_auto_draft_cannot_take_a_published_slug(): void {
+		$live = $this->published( 'shadow-auto' );
+		$auto = $this->admin_post( array( 'post_status' => 'auto-draft' ) );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $auto,
+				'slug' => 'shadow-auto',
+			)
+		);
+
+		$this->assertSame( 'shadow-auto-2', $out['slug'] );
+		$this->assertSame( 'shadow-auto-2', (string) get_post( $auto )->post_name );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+		$this->assert_serves( $live, '/shadow-auto/' );
+	}
+
+	/**
+	 * A live post the agent trashed is restored after the agent loses publish, so it comes back as a draft, under a slug another
+	 * live post now uses. The draft must be held to the unique slug.
+	 */
+	public function test_a_live_post_restored_as_a_draft_does_not_take_a_slug_another_live_post_now_uses(): void {
+		$agent = $this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+				Capabilities::TRASH   => true,
+			)
+		);
+		$was   = $this->published( 'came-back' );
+		$this->trash( $was );
+		$this->without_publish( $agent );
+		$other = $this->published( 'came-back' );
+
+		$result = $this->restore( $was );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'draft', $result['status'] );
+		$this->assertSame( 'came-back-2', $result['slug'] );
+		$this->assertCount( 1, $this->slug_warnings( $result['warnings'] ) );
+		$this->assert_serves( $other, '/came-back/' );
+	}
+
+	/**
+	 * Under a permalink structure that starts with %postname%, a numeric slug could be a year, so core makes it unique for a
+	 * published post. The same applies to a draft.
+	 */
+	public function test_a_numeric_slug_that_clashes_with_a_date_archive_is_suffixed_for_a_draft(): void {
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title' => 'Year',
+				'slug'  => '2024',
+			)
+		);
+
+		$this->assertSame( '2024-2', $out['slug'] );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+	}
+
+	/**
+	 * A trash whose marker record cannot be stored is rolled back. If the rollback's untrash gives the post another slug, the post is
+	 * out of the trash but not as it was, so the call must say so and must not say that nothing was changed. The marker failure is
+	 * forced with core's update_post_metadata filter, and the live post that takes the slug is made during that same call.
+	 */
+	public function test_a_trash_rollback_that_changes_the_slug_says_so(): void {
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'rollback-slug',
+			)
+		);
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+
+		$forced = false;
+		$this->on(
+			'update_post_metadata',
+			static function ( mixed $check, int $object_id, string $meta_key ) use ( &$forced, $draft ): mixed {
+				if ( $forced || $draft !== $object_id || PostWriter::TRASH_TIME_META !== $meta_key ) {
+					return $check;
+				}
+
+				$forced = true;
+				self::factory()->post->create(
+					array(
+						'post_status' => 'publish',
+						'post_name'   => 'rollback-slug',
+					)
+				);
+
+				return false;
+			},
+			10,
+			5
+		);
+
+		$result = $this->trash( $draft );
+
+		$this->assertTrue( $forced, 'Control: the marker write was made to fail.' );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'steadhand_update_partial', $result->get_error_code() );
+		$this->assertStringNotContainsString( 'nothing was changed', $result->get_error_message() );
+		$this->assertSame( 'draft', $this->status_of( $draft ) );
+		$this->assertSame( 'rollback-slug-2', (string) get_post( $draft )->post_name );
 	}
 }

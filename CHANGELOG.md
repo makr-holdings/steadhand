@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 ## [Unreleased]
 
 ### Security
-- An agent that can only write drafts could take a published post's address for its own draft. WordPress keeps a draft's slug as it is sent, so a draft given the slug of a published post could make that post's URL return 404 for visitors (and a page with the slug of a live page could take its path). Now a draft, pending or auto-draft post gets the slug WordPress would give a published post (for example `shadow-me-2`), and the call succeeds with a warning that says WordPress saved the slug under that name. The same applies to an update that sets the slug and to a restore of a trashed draft whose old slug another post now uses. A call that does not set the slug is unchanged.
+- An agent that can only write drafts could make a live post or page unreachable by giving its own draft the same slug. WordPress keeps a draft's slug as it is sent. A draft root page is resolved before a post name, so a draft page could make a live post's address return 404. Now a draft, pending or auto-draft post that a create or update gives a slug (and a draft restored from the trash) gets the slug WordPress would give a published post. That check is made against every other post of the same type in any status, and for a root page also against every public post type that is not hierarchical. The call succeeds with a warning that says the slug was saved under the new name. Drafts that already had a clashing slug before this version are not changed, and a call that sends no slug changes no slug.
 
 ## [0.5.1] - 2026-11-26
 
