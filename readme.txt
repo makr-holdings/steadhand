@@ -129,6 +129,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
+= Unreleased =
+* Security: a draft, pending or auto-draft post no longer keeps a slug that a published post uses. It gets the slug WordPress would give a published post, and the call warns, so a draft-only agent cannot take a live URL.
+
 = 0.5.1 =
 * steadhand-update-menu reports an item's order as steadhand-get-menu does: the position the item is listed at, not the stored menu order.
 * steadhand-get-menu has a new field, movable. It is false when a classic menu's stored order means a move may be refused, until an administrator saves the menu in Appearance > Menus. It is always false for block navigation. Reconnect your MCP client after this update.

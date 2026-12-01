@@ -517,7 +517,11 @@ final class CreatePostTest extends PostWriteTestCase {
 		$this->assertCount( 1, $out['warnings'] );
 	}
 
-	public function test_core_keeps_the_slug_of_a_draft_as_sent_even_when_it_is_taken(): void {
+	/**
+	 * WordPress keeps a draft's slug as sent, so Steadhand holds it to the unique slug a published post would get. A draft must
+	 * not take the URL of a published post (DraftSlugShadowTest covers the rest of that rule).
+	 */
+	public function test_a_draft_slug_that_a_published_post_uses_is_made_unique_like_a_published_one(): void {
 		$this->admin_post(
 			array(
 				'post_name'   => 'steadhand-draft-dup',
@@ -534,8 +538,8 @@ final class CreatePostTest extends PostWriteTestCase {
 			)
 		);
 
-		$this->assertSame( 'steadhand-draft-dup', $out['slug'], 'WordPress does not make a draft slug unique until it is published.' );
-		$this->assertSame( array(), $out['warnings'] );
+		$this->assertSame( 'steadhand-draft-dup-2', $out['slug'], 'WordPress would give a published post the suffix, so a draft gets it too.' );
+		$this->assertCount( 1, $out['warnings'] );
 	}
 
 	public function test_a_slug_sent_with_pending_status_is_not_kept_and_is_reported(): void {

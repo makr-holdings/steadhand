@@ -286,6 +286,14 @@ final class RestorePost extends Ability {
 			);
 		}
 
+		if ( '' !== $restored['slug_asked'] ) {
+			// A slug that another post now uses was changed for a draft or pending post (PostWriter::untrash()).
+			$slug_warning = PostFields::slug_warning( $restored['slug'], $restored['slug_asked'] );
+			if ( null !== $slug_warning ) {
+				$warnings[] = $slug_warning;
+			}
+		}
+
 		return $this->output( $post_id, $previous, $restored['status'], $warnings );
 	}
 
