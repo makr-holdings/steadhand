@@ -401,7 +401,7 @@ final class PostFields {
 		if ( '' === $stored ) {
 			return sprintf(
 				/* translators: %s: the slug the agent sent. */
-				__( 'WordPress did not keep the slug "%s" for this status, so the post has no slug.', 'steadhand' ),
+				__( 'The slug "%s" was not kept, so the post has no slug.', 'steadhand' ),
 				$sent
 			);
 		}

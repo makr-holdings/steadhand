@@ -33,8 +33,25 @@ final class DraftSlugShadowTest extends TrashTestCase {
 		$this->set_permalink_structure( '/%postname%/' );
 	}
 
+	/**
+	 * Sets the permalink structure and rewrite rules, as the other permalink tests do.
+	 *
+	 * @param string $structure The structure.
+	 */
+	private function set_structure( string $structure ): void {
+		global $wp_rewrite;
+
+		$wp_rewrite->set_permalink_structure( $structure );
+		$wp_rewrite->flush_rules();
+	}
+
 	protected function tearDown(): void {
-		$this->set_permalink_structure( '' );
+		$this->set_structure( '' );
+		foreach ( array( 'sh_flat_public', 'sh_flat_private' ) as $type ) {
+			if ( post_type_exists( $type ) ) {
+				unregister_post_type( $type );
+			}
+		}
 
 		parent::tearDown();
 	}
@@ -81,7 +98,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 		return array_values(
 			array_filter(
 				$warnings,
-				static fn( string $warning ): bool => str_contains( $warning, self::SLUG_WARNING ) || str_contains( $warning, 'did not keep the slug' )
+				static fn( string $warning ): bool => str_contains( $warning, self::SLUG_WARNING ) || str_contains( $warning, 'was not kept' )
 			)
 		);
 	}
@@ -210,7 +227,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 
 		$this->assertSame( '', (string) get_post( $out['id'] )->post_name, 'WordPress stores no slug for a pending create.' );
 		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
-		$this->assertStringContainsString( 'did not keep the slug', $this->slug_warnings( $out['warnings'] )[0] );
+		$this->assertStringContainsString( 'was not kept', $this->slug_warnings( $out['warnings'] )[0] );
 		$this->assert_serves( $live, '/held-slug/' );
 	}
 
@@ -571,9 +588,10 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	}
 
 	/**
-	 * A child page's path is parent/slug, so the slug of a live post is no clash for it. The slug is kept.
+	 * A draft child page is checked against the flat types too. Under a verbose structure WordPress reads a child's path as
+	 * parent/slug with no status clause, so a draft child page could take a live post's address. The child gets a suffix.
 	 */
-	public function test_a_child_draft_page_keeps_the_slug_of_a_live_post(): void {
+	public function test_a_child_draft_page_cannot_take_the_slug_of_a_live_post(): void {
 		$parent = $this->published( 'path-parent', array( 'post_type' => 'page' ) );
 		$this->published( 'path-child-clash' );
 		$child = $this->admin_post(
@@ -593,8 +611,206 @@ final class DraftSlugShadowTest extends TrashTestCase {
 			)
 		);
 
-		$this->assertSame( 'path-child-clash', (string) get_post( $child )->post_name );
-		$this->assertSame( array(), $this->slug_warnings( $out['warnings'] ) );
+		$this->assertSame( 'path-child-clash-2', (string) get_post( $child )->post_name );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+	}
+
+	/**
+	 * Under /%author%/%postname%/, a page named after the author has a draft child page x. A visitor's /<author>/x/ is the live post,
+	 * and the draft child must not take that path. (A category structure does not route in the test environment: core registers no
+	 * category permastruct there, so no rule matches the URL.)
+	 */
+	public function test_a_draft_child_page_cannot_take_a_live_posts_path_under_an_author_structure(): void {
+		$this->set_structure( '/%author%/%postname%/' );
+		$live     = $this->published( 'x' );
+		$nicename = (string) get_userdata( $this->admin_id() )->user_nicename;
+		$parent   = $this->published( $nicename, array( 'post_type' => 'page' ) );
+		$child    = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $child,
+				'slug' => 'x',
+			)
+		);
+
+		$this->assertNotSame( 'x', (string) get_post( $child )->post_name );
+		$this->assertSame( 'x-2', $out['slug'] );
+		$this->assert_serves( $live, '/' . $nicename . '/x/' );
+	}
+
+	/**
+	 * A plugin filter at the default priority copies the save's arguments, token included, into another draft during the target's
+	 * save. Each save that carries the token is held, so the target is held to the unique slug, and so is the copy.
+	 */
+	public function test_a_plugin_copy_of_the_save_does_not_stop_the_target_being_held(): void {
+		$this->published( 'copy-slug' );
+		$this->act_as_agent();
+
+		$copied = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr, array $unsanitized ) use ( &$copied ): array {
+				unset( $postarr );
+
+				if ( $copied || 'Target' !== ( $data['post_title'] ?? '' ) ) {
+					return $data;
+				}
+
+				$copied             = true;
+				$copy               = $unsanitized;
+				$copy['post_title'] = 'Copy';
+				wp_insert_post( $copy, true );
+
+				return $data;
+			},
+			10,
+			3
+		);
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title' => 'Target',
+				'slug'  => 'copy-slug',
+			)
+		);
+
+		$this->assertTrue( $copied, 'Control: the copy was made during the target save.' );
+		$this->assertSame( 'copy-slug-3', (string) get_post( $out['id'] )->post_name, 'The copy holds copy-slug-2, so the target gets the next one.' );
+	}
+
+	/**
+	 * On a restore, a plugin saves the same post from the untrash_post action, before WordPress's own restore save. The restored
+	 * draft must still be held to the unique slug.
+	 */
+	public function test_a_plugin_save_inside_untrash_post_does_not_stop_the_restore_being_held(): void {
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'foo-u',
+			)
+		);
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		$this->trash( $draft );
+		$live = $this->published( 'foo-u' );
+
+		$saved = false;
+		$this->on(
+			'untrash_post',
+			static function ( int $post_id ) use ( &$saved ): void {
+				if ( $saved ) {
+					return;
+				}
+
+				$saved = true;
+				wp_update_post( array( 'ID' => $post_id ) );
+			},
+			10,
+			2
+		);
+
+		$result = $this->restore( $draft );
+
+		$this->assertTrue( $saved, 'Control: the plugin saved the post during the restore.' );
+		$this->assertIsArray( $result );
+		$this->assertSame( 'draft', $result['status'] );
+		$this->assertSame( 'foo-u-2', (string) get_post( $draft )->post_name );
+		$this->assertCount( 1, $this->slug_warnings( $result['warnings'] ) );
+		$this->assert_serves( $live, '/foo-u/' );
+	}
+
+	/**
+	 * A slug that never settles (a filter that always changes it, for pages) is stored with no slug, and the call says so.
+	 */
+	public function test_a_slug_that_never_settles_is_stored_empty_and_warned(): void {
+		$this->on(
+			'wp_unique_post_slug',
+			static function ( string $slug, int $id, string $status, string $type ): string {
+				unset( $id, $status );
+
+				return 'page' === $type ? $slug . 'z' : $slug;
+			},
+			10,
+			4
+		);
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'post_type' => 'page',
+				'title'     => 'Never settles',
+				'slug'      => 'never-settles',
+			)
+		);
+
+		$this->assertSame( '', (string) get_post( $out['id'] )->post_name );
+		$this->assertSame( '', $out['slug'] );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+		$this->assertStringContainsString( 'was not kept, so the post has no slug', $this->slug_warnings( $out['warnings'] )[0] );
+	}
+
+	/**
+	 * A draft root page is held against a public post type that is not hierarchical, and not against a non-public one.
+	 */
+	public function test_a_draft_root_page_is_held_against_a_public_flat_type_only(): void {
+		register_post_type(
+			'sh_flat_public',
+			array(
+				'public'       => true,
+				'map_meta_cap' => true,
+			)
+		);
+		register_post_type(
+			'sh_flat_private',
+			array(
+				'public'       => false,
+				'map_meta_cap' => true,
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type' => 'sh_flat_public',
+				'post_name' => 'flat-x',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type' => 'sh_flat_private',
+				'post_name' => 'flat-y',
+			)
+		);
+		$this->act_as_agent();
+
+		$held = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'post_type' => 'page',
+				'title'     => 'Held',
+				'slug'      => 'flat-x',
+			)
+		);
+		$kept = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'post_type' => 'page',
+				'title'     => 'Kept',
+				'slug'      => 'flat-y',
+			)
+		);
+
+		$this->assertSame( 'flat-x-2', $held['slug'] );
+		$this->assertSame( 'flat-y', $kept['slug'] );
+		$this->assertSame( array(), $this->slug_warnings( $kept['warnings'] ) );
 	}
 
 	/**

@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Security: a draft, pending or auto-draft post no longer keeps a slug that another post uses (any status, of the same type; for a root page, also a public post type that is not hierarchical). It gets the slug WordPress would give a published post, and the call warns, so a draft-only agent cannot take a live URL. Drafts that already had a clashing slug are not changed, and a call that sends no slug changes none.
+* Security: a draft, pending or auto-draft post no longer keeps a slug that another post of its type uses (in any status). For a page, it is also checked against posts and other public post types that are not hierarchical, so a draft page cannot take a live post's address. The post gets the slug WordPress would give a published post, and the call warns. A slug can take more than one suffix (for example x-2-2). Drafts that already had a clashing slug are not changed, and a call that sends no slug changes none.
 
 = 0.5.1 =
 * steadhand-update-menu reports an item's order as steadhand-get-menu does: the position the item is listed at, not the stored menu order.
