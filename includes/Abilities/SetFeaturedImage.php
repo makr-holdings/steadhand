@@ -252,6 +252,16 @@ final class SetFeaturedImage extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['id'] ?? 0 ), (int) ( $input['media_id'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the post this call is about, for the change log and the edit lock rule.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
@@ -329,6 +339,8 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		// The cache is cleaned before the first check, so the check reads the post as it is now.
+		clean_post_cache( (int) $input['id'] );
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}

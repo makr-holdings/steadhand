@@ -379,6 +379,16 @@ final class UploadMedia extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['parent'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the object this call is about before it runs: the attachment, which does not exist yet.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
@@ -420,6 +430,12 @@ final class UploadMedia extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		// The parent's cache is cleaned before the first check, so the check reads it as it is now.
+		$parent = (int) ( $input['parent'] ?? 0 );
+		if ( $parent > 0 ) {
+			clean_post_cache( $parent );
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}

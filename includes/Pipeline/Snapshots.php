@@ -137,8 +137,7 @@ final class Snapshots {
 			return 0;
 		}
 
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
+		$post = FreshPost::read( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return 0;
 		}

@@ -81,7 +81,7 @@ final class EditBlocks extends Ability {
 	 */
 	public function __construct() {
 		$this->update = new UpdatePost(
-			fn( int $post_id ): int|\WP_Error => $this->write( $post_id )
+			fn( int $post_id, array $changes, callable $still_allowed ): int|\WP_Error => $this->write( $post_id, $still_allowed )
 		);
 	}
 
@@ -232,6 +232,16 @@ final class EditBlocks extends Ability {
 	 */
 	public function object_refusal_detail( array $input ): ?\WP_Error {
 		return PostFields::publish_needed_refusal( (int) ( $input['id'] ?? 0 ) );
+	}
+
+	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['id'] ?? 0 ) );
 	}
 
 	/**
@@ -454,18 +464,20 @@ final class EditBlocks extends Ability {
 
 	/**
 	 * The write the inner update-post makes for this call: the segments of the plan that execute() is running, written by
-	 * PostWriter::splice(). Without a plan there is nothing known to be safe to write, so it refuses.
+	 * PostWriter::splice(). Without a plan there is nothing known to be safe to write, so it refuses. The object check is the one
+	 * update-post passes, which the writer runs on the post it has just read.
 	 *
-	 * @param int $post_id Post ID.
+	 * @param int      $post_id       Post ID.
+	 * @param callable $still_allowed The object check, run by the writer on the post it reads.
 	 * @return int|\WP_Error
 	 */
-	private function write( int $post_id ): int|\WP_Error {
+	private function write( int $post_id, callable $still_allowed ): int|\WP_Error {
 		$plan = $this->current[ $post_id ] ?? null;
 		if ( null === $plan ) {
 			return PostWriter::content_changed();
 		}
 
-		return PostWriter::splice( $post_id, $plan['stored_hash'], $plan['segments'], $plan['preview_sha256'] );
+		return PostWriter::splice( $post_id, $plan['stored_hash'], $plan['segments'], $plan['preview_sha256'], $still_allowed );
 	}
 
 	/**

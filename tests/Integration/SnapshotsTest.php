@@ -77,7 +77,7 @@ final class SnapshotsTest extends PostWriteTestCase {
 		// text alone would make the check return 0.
 		$later = $this->in_write(
 			static function () use ( $post, $before ): int {
-				PostWriter::update( $post, array( 'post_content' => get_post( $post )->post_content ) );
+				PostWriter::update( $post, array( 'post_content' => get_post( $post )->post_content ), static fn(): bool => true );
 
 				return Snapshots::post_revision_after( $post, $before );
 			}
@@ -101,11 +101,11 @@ final class SnapshotsTest extends PostWriteTestCase {
 		$result = $this->in_write(
 			function () use ( $post ): array {
 				$before = Snapshots::post_revision( $post );
-				PostWriter::update( $post, array( 'post_content' => 'After' ) );
+				PostWriter::update( $post, array( 'post_content' => 'After' ), static fn(): bool => true );
 				$first = Snapshots::post_revision_after( $post, $before );
 
 				// The text is recorded again, so only an open capture could name the revision the first check named.
-				PostWriter::update( $post, array( 'post_content' => 'After' ) );
+				PostWriter::update( $post, array( 'post_content' => 'After' ), static fn(): bool => true );
 
 				return array(
 					'first'  => $first,
@@ -140,7 +140,7 @@ final class SnapshotsTest extends PostWriteTestCase {
 		$result = $this->in_write(
 			function () use ( $post, $other ): array {
 				$before = Snapshots::post_revision( $post );
-				PostWriter::update( $post, array( 'post_content' => 'A after' ) );
+				PostWriter::update( $post, array( 'post_content' => 'A after' ), static fn(): bool => true );
 				wp_update_post(
 					array(
 						'ID'           => $other,

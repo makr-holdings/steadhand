@@ -125,6 +125,20 @@ abstract class Ability {
 	}
 
 	/**
+	 * The IDs of the posts this call's object check reads and its write uses. The pipeline makes each of them fresh (uncached)
+	 * before the object check runs, in check_object(), so the check, the snapshot and the write decide on the rows as they are
+	 * now. A call that names no post returns no IDs. An ability that works on a post overrides it. Called only with validated input.
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		unset( $input );
+
+		return array();
+	}
+
+	/**
 	 * Names the object this call is about, for the change log.
 	 *
 	 * Returns '' and 0 by default, for a call that names no object. An ability that works on one object overrides it.

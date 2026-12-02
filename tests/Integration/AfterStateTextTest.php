@@ -475,7 +475,7 @@ final class AfterStateTextTest extends PostWriteTestCase {
 		$result = $this->in_write(
 			static function () use ( $post, $other, $text ): array {
 				Snapshots::post_revision( $post );
-				PostWriter::update( $post, array( 'post_content' => $text ) );
+				PostWriter::update( $post, array( 'post_content' => $text ), static fn(): bool => true );
 				$recorded = PostWriter::written_text( $post );
 
 				$after_capture = Snapshots::post_revision( $post );
@@ -603,7 +603,7 @@ final class AfterStateTextTest extends PostWriteTestCase {
 
 		$probe             = new WriteProbeAbility();
 		$probe->on_execute = static function () use ( $post ): \WP_Error {
-			PostWriter::update( $post, array( 'post_content' => 'Written, then refused' ) );
+			PostWriter::update( $post, array( 'post_content' => 'Written, then refused' ), static fn(): bool => true );
 
 			return new \WP_Error( 'steadhand_test_failure', 'Failed after the save.' );
 		};
@@ -624,7 +624,7 @@ final class AfterStateTextTest extends PostWriteTestCase {
 
 		$probe             = new WriteProbeAbility();
 		$probe->on_execute = static function () use ( $post ): array {
-			PostWriter::update( $post, array( 'post_content' => 'Written, then thrown' ) );
+			PostWriter::update( $post, array( 'post_content' => 'Written, then thrown' ), static fn(): bool => true );
 
 			throw new \RuntimeException( 'Thrown after the save.' );
 		};

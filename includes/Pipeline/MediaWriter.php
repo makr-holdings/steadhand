@@ -177,6 +177,12 @@ final class MediaWriter {
 
 			$title = isset( $fields['title'] ) ? (string) $fields['title'] : (string) pathinfo( $name, PATHINFO_FILENAME );
 
+			// The parent is read again, uncached, so the permission check sees it as it is now. It cannot be read again while the
+			// cache invalidation is suspended, so the file is not stored then.
+			if ( $parent_id > 0 && ! FreshPost::refresh( array( $parent_id ) ) ) {
+				return self::forbidden();
+			}
+
 			// The permission check, run again just before the row is made.
 			if ( ! $still_allowed() ) {
 				return self::forbidden();
@@ -270,8 +276,7 @@ final class MediaWriter {
 		}
 
 		// Read again, uncached: the post may have been trashed or changed since the caller looked at it.
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
+		$post = FreshPost::read( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status ) {
 			return self::forbidden();
 		}

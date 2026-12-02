@@ -246,6 +246,16 @@ final class TrashPost extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['id'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the post this call is about, for the change log and the edit lock rule.
 	 *
 	 * @param  array<string, mixed> $input Validated, sanitized input.
@@ -259,25 +269,26 @@ final class TrashPost extends Ability {
 	}
 
 	/**
-	 * Moves the post to the trash through PostWriter::trash(), with the post's status as the caller checked it. The writer
-	 * refuses the trash when it is off, a protected page, a post that changed status, and a post that cannot be recorded.
+	 * Moves the post to the trash through PostWriter::trash(). The object check runs first on the post as it is now (the cache is
+	 * cleaned before it), and the writer runs the same check on the post it reads immediately before the trash. The writer refuses
+	 * the trash when it is off, a protected page, a post the caller may no longer trash, and a post that cannot be recorded.
 	 *
 	 * @param  array<string, mixed> $input Validated input.
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		$post_id = (int) $input['id'];
+
+		// The cache is cleaned before the first check, so the check reads the post as it is now.
+		clean_post_cache( $post_id );
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
 
-		$post_id = (int) $input['id'];
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
-		if ( ! $post instanceof \WP_Post ) {
-			return PostReader::not_found();
-		}
-
-		$trashed = PostWriter::trash( $post_id, (string) $post->post_status );
+		$trashed = PostWriter::trash(
+			$post_id,
+			fn( \WP_Post $post ): bool => $post->ID === $post_id && $this->authorize_object( $input )
+		);
 		if ( is_wp_error( $trashed ) ) {
 			return $trashed;
 		}

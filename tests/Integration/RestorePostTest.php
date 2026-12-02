@@ -355,7 +355,7 @@ final class RestorePostTest extends TrashTestCase {
 		$this->act_as_agent( array( Capabilities::TRASH => true ) );
 		$before = $this->state( $post );
 
-		$result = $this->in_write( static fn() => PostWriter::untrash( $post, 'draft' ) );
+		$result = $this->in_write( static fn() => PostWriter::untrash( $post, 'draft', static fn(): bool => true ) );
 
 		$this->assert_generic( $result );
 		$this->assertSame( $before, $this->state( $post ) );

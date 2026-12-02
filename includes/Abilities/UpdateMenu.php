@@ -431,6 +431,16 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['item'] ?? 0 ), (int) ( $input['post_id'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the item the call is about, for the change log. An add names no item: the new item's ID is named after it runs.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
@@ -537,6 +547,14 @@ final class UpdateMenu extends Ability {
 	public function execute( array $input ): array|\WP_Error {
 		$this->previous_unlisted = false;
 		$this->item_unlisted     = false;
+
+		// The posts the check reads are cleaned from the cache first, so the check sees them as they are now.
+		if ( array_key_exists( 'item', $input ) ) {
+			clean_post_cache( (int) $input['item'] );
+		}
+		if ( isset( $input['post_id'] ) ) {
+			clean_post_cache( (int) $input['post_id'] );
+		}
 
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();

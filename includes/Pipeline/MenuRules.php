@@ -426,7 +426,10 @@ final class MenuRules {
 			return null;
 		}
 
-		clean_post_cache( $item_id );
+		if ( ! FreshPost::refresh( array( $item_id ) ) ) {
+			return null;
+		}
+
 		clean_object_term_cache( array( $item_id ), 'nav_menu_item' );
 		wp_cache_delete( $item_id, 'post_meta' );
 

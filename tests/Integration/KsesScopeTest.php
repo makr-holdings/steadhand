@@ -176,13 +176,13 @@ final class KsesScopeTest extends PostWriteTestCase {
 				}
 
 				$nested = true;
-				PostWriter::update( $post, array( 'post_content' => '<p>nested</p><script>x()</script>' ) );
+				PostWriter::update( $post, array( 'post_content' => '<p>nested</p><script>x()</script>' ), static fn(): bool => true );
 			},
 			999
 		);
 
 		$out = $this->in_write(
-			static fn(): int|\WP_Error => PostWriter::update( $post, array( 'post_title' => 'Outer title' ) )
+			static fn(): int|\WP_Error => PostWriter::update( $post, array( 'post_title' => 'Outer title' ), static fn(): bool => true )
 		);
 
 		$this->assertSame( $post, $out );

@@ -164,6 +164,18 @@ final class UndoEntry extends Ability implements AdminAction {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		$row = $this->logger->find_any( (int) ( $input['id'] ?? 0 ) );
+
+		return null !== $row && 'post' === (string) $row['object_type'] ? array( (int) $row['object_id'] ) : array();
+	}
+
+	/**
 	 * Names the post the entry is about, for the change log, when the entry exists and is about a post. Otherwise no object.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
@@ -415,8 +427,14 @@ final class UndoEntry extends Ability implements AdminAction {
 		$restore  = UndoRules::text_of( $before );
 		$expected = UndoRules::text_of( $after );
 
-		$saved = PostWriter::restore( $post_id, $expected, $restore );
+		// The writer runs check() again on the post it has just read, uncached, through $still_allowed. A refusal from it is passed on.
+		$refusal = null;
+		$saved   = PostWriter::restore( $post_id, $expected, $restore, $this->still_allowed( $entry_id, $post_id, $refusal ) );
 		if ( is_wp_error( $saved ) ) {
+			if ( null !== $refusal ) {
+				return $refusal;
+			}
+
 			if ( in_array( $saved->get_error_code(), array( 'steadhand_refused_changed_since', 'steadhand_forbidden', 'steadhand_update_partial' ), true ) ) {
 				return $saved;
 			}

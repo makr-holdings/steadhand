@@ -325,6 +325,18 @@ final class Pipeline {
 			return is_wp_error( $checked ) ? $checked : $this->input_refused();
 		}
 
+		// The posts the check reads are made fresh first, so the check, the snapshot and the write decide on them as they are now.
+		// While the cache invalidation is suspended they cannot be made fresh, so the call is refused. The same text is used for both.
+		try {
+			$fresh = $ability->fresh_post_ids( $input );
+		} catch ( \Throwable ) {
+			return $this->object_refusal();
+		}
+
+		if ( ! FreshPost::refresh( $fresh ) ) {
+			return $this->object_refusal();
+		}
+
 		// One text for every object refusal (missing, trashed, disallowed type, no access), so a caller cannot use
 		// the refusal to learn which IDs exist. The one exception is the ability's object_refusal_detail(), for a
 		// post the caller can already read but may not change because it needs steadhand_publish. Any other ability

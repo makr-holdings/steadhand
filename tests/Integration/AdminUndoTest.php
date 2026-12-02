@@ -876,13 +876,17 @@ final class AdminUndoTest extends PostWriteTestCase {
 	 * @param string[] $events Receives 'allowed', 'denied' and 'clean', in order.
 	 */
 	private function deny_edit_from_the_writers_reread( array &$events ): void {
-		$armed = false;
+		$armed  = false;
+		$cleans = 0;
 
+		// The pipeline makes the post fresh before its object check (the first clean). The writer's own re-read is the second, and
+		// denial starts there.
 		$this->filter(
 			'clean_post_cache',
-			static function () use ( &$armed, &$events ): void {
+			static function () use ( &$armed, &$events, &$cleans ): void {
 				$events[] = 'clean';
-				$armed    = true;
+				++$cleans;
+				$armed = $cleans >= 2;
 			}
 		);
 		$this->filter(
@@ -902,21 +906,27 @@ final class AdminUndoTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * Asserts that the refusal came from the writer's own check. Before the writer's first cache clean (its re-read), exactly two
-	 * edit_post checks have run: the object check of the call, and execute()'s own check. The first check after the re-read is the
-	 * writer's, and it is the one that denies.
+	 * Asserts that the refusal came from the writer's own check. The pipeline makes the post fresh before its object check, so a
+	 * clean comes first. Before the writer's re-read, exactly two edit_post checks must run: the object check, then execute()'s own
+	 * check. The writer's re-read is the last clean before the first denial, and that denial is the writer's own check.
 	 *
-	 * @param string[] $events The events the deny helper recorded.
+	 * @param array<int, string> $events The events the hooks recorded, in order.
 	 */
 	private function assert_the_writer_check_refused( array $events ): void {
-		$clean = array_search( 'clean', $events, true );
-		$this->assertIsInt( $clean, 'The writer must re-read the post before its check.' );
+		$denied = array_search( 'denied', $events, true );
+		$this->assertIsInt( $denied, "The writer's own check must refuse." );
+
+		$cleans = array_keys( array_slice( $events, 0, $denied ), 'clean', true );
+		$this->assertNotEmpty( $cleans, 'The writer must re-read the post before its check.' );
+		$clean = max( $cleans );
+
+		$checks = array_values( array_filter( array_slice( $events, 0, $clean ), static fn( string $event ): bool => 'clean' !== $event ) );
 		$this->assertSame(
 			array( 'allowed', 'allowed' ),
-			array_slice( $events, 0, $clean ),
+			$checks,
 			"Before the writer's re-read, exactly two edit_post checks must run: the object check, then execute()'s own check."
 		);
-		$this->assertSame( 'denied', $events[ $clean + 1 ] ?? null, "The writer's own check, after the re-read, must be the one that refuses." );
+		$this->assertSame( 'denied', $events[ $clean + 1 ] ?? null, "The writer's own check must deny immediately after its re-read." );
 	}
 
 	public function test_a_capability_removed_after_execute_checked_stops_the_terms_write_in_the_writer(): void {

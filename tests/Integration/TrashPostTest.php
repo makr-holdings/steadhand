@@ -429,16 +429,23 @@ final class TrashPostTest extends TrashTestCase {
 	}
 
 	/**
-	 * The writer refuses to trash a post whose status changed after the caller checked it, and the post is unchanged.
+	 * The writer runs the caller's check on the post as it is read for the trash. A draft the caller checked, which is published
+	 * after that check, is refused with the generic text, and the post is unchanged.
 	 */
 	public function test_the_writer_refuses_a_post_whose_status_changed_after_the_check(): void {
 		$post = $this->draft_post();
 		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		wp_update_post(
+			array(
+				'ID'          => $post,
+				'post_status' => 'publish',
+			)
+		);
 		$before = $this->state( $post );
 
-		$result = $this->in_write( static fn() => PostWriter::trash( $post, 'publish' ) );
+		$result = $this->in_write( static fn() => PostWriter::trash( $post, static fn( \WP_Post $fresh ): bool => 'draft' === $fresh->post_status ) );
 
-		$this->assert_refused( $result, 'steadhand_refused_changed_since' );
+		$this->assert_generic( $result );
 		$this->assertSame( $before, $this->state( $post ) );
 	}
 
@@ -448,7 +455,7 @@ final class TrashPostTest extends TrashTestCase {
 	public function test_the_writer_refuses_a_missing_post_with_the_generic_text(): void {
 		$this->act_as_agent( array( Capabilities::TRASH => true ) );
 
-		$result = $this->in_write( static fn() => PostWriter::trash( self::MISSING_ID, 'draft' ) );
+		$result = $this->in_write( static fn() => PostWriter::trash( self::MISSING_ID, static fn(): bool => true ) );
 
 		$this->assert_generic( $result );
 	}
@@ -460,7 +467,7 @@ final class TrashPostTest extends TrashTestCase {
 		$post = $this->draft_post();
 		$this->expectException( \LogicException::class );
 
-		PostWriter::trash( $post, 'draft' );
+		PostWriter::trash( $post, static fn(): bool => true );
 	}
 
 	/**
@@ -737,7 +744,7 @@ final class TrashPostTest extends TrashTestCase {
 		$this->assertSame( $before, $this->state( $post ) );
 		$this->assertTrue( is_sticky( $post ), 'The post is still sticky.' );
 
-		$writer = $this->in_write( static fn(): mixed => PostWriter::trash( $post, 'publish' ) );
+		$writer = $this->in_write( static fn(): mixed => PostWriter::trash( $post, static fn(): bool => true ) );
 		$this->assert_refused( $writer, 'steadhand_refused_sticky_post', self::STICKY );
 		$this->assertSame( $before, $this->state( $post ) );
 		$this->assertTrue( is_sticky( $post ), 'The writer leaves it sticky too.' );
