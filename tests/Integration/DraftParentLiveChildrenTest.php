@@ -767,6 +767,48 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
+	 * Another plugin saves the same page again from save_post during the agent's write, as pending. Core blanks the slug in that
+	 * nested save, so the pin must stay armed for the whole write: the slug and the child's address are unchanged afterwards.
+	 */
+	public function test_a_nested_pending_save_from_a_save_post_listener_keeps_the_slug(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$nested   = false;
+		$listener = static function ( int $post_id ) use ( &$nested ): void {
+			if ( $nested ) {
+				return;
+			}
+			$nested = true;
+			wp_update_post(
+				array(
+					'ID'          => $post_id,
+					'post_status' => 'pending',
+				)
+			);
+		};
+
+		add_action( 'save_post_page', $listener, 10, 1 );
+		try {
+			$out = $this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $parent,
+					'title' => 'Renamed parent',
+				)
+			);
+		} finally {
+			remove_action( 'save_post_page', $listener, 10 );
+		}
+
+		$this->assertTrue( $nested, 'The nested save must have run.' );
+		$this->assertSame( 'Renamed parent', $out['title'] );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
 	 * A title edit of a pending parent, whose slug an administrator set, keeps the slug and the child's address.
 	 */
 	public function test_a_title_edit_of_a_pending_parent_keeps_its_slug(): void {

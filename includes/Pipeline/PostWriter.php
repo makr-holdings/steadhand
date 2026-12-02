@@ -1392,10 +1392,10 @@ final class PostWriter {
 
 		// A locked post keeps its stored slug in this save, whatever core or a plugin derives for it. Core blanks the slug of a pending
 		// post whose caller may not publish, so the pin is what keeps a live child's address. The slug guard is not applied to a locked
-		// post, because its slug does not change; the pin is the last word on post_name.
-		if ( $locked ) {
-			$keep['post_name'] = (string) $post->post_name;
-		}
+		// post, because its slug does not change; the pin is the last word on post_name. The pin stays armed for every save of this
+		// post inside the write, so a nested save from a save_post listener is pinned too.
+		$pin = $locked ? (string) $post->post_name : null;
+		unset( $keep['post_name'] );
 
 		// Core gives a draft that has no date the time it is published. edit_date makes core use the date it is given, so it
 		// is set only when the caller sends one. Otherwise a draft published later keeps no old date.
@@ -1406,14 +1406,23 @@ final class PostWriter {
 		$target_id = (int) $post->ID;
 		$post_type = (string) $post->post_type;
 		$armed     = true;
-		$restore   = static function ( array $data, array $postarr, array $unsanitized_postarr, bool $update ) use ( &$armed, $target_id, $post_type, $keep ): array {
+		$restore   = static function ( array $data, array $postarr, array $unsanitized_postarr, bool $update ) use ( &$armed, $target_id, $post_type, $keep, $pin ): array {
 			unset( $unsanitized_postarr );
 
-			if ( ! $armed || ! $update || (int) ( $postarr['ID'] ?? 0 ) !== $target_id || ( $data['post_type'] ?? null ) !== $post_type ) {
+			if ( ! $update || (int) ( $postarr['ID'] ?? 0 ) !== $target_id || ( $data['post_type'] ?? null ) !== $post_type ) {
 				return $data;
 			}
 
-			// Once only: a nested update of this post, from a save_post listener, must not get these values again.
+			// Every pass for this post, nested ones included: core's blanking of a pending slug runs before this filter, so this is the last word.
+			if ( null !== $pin && array_key_exists( 'post_name', $data ) ) {
+				$data['post_name'] = wp_slash( $pin );
+			}
+
+			if ( ! $armed ) {
+				return $data;
+			}
+
+			// Once only: a nested update of this post, from a save_post listener, must not get the other values again.
 			$armed = false;
 			foreach ( $keep as $field => $value ) {
 				if ( array_key_exists( $field, $data ) ) {
