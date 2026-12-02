@@ -26,8 +26,9 @@ use Steadhand\Pipeline\PostWriter;
  */
 final class DraftParentLiveChildrenTest extends TrashTestCase {
 
-	private const UPDATE_TOOL = 'steadhand-update-post';
-	private const UNDO_TOOL   = 'steadhand-undo-change';
+	private const UPDATE_TOOL    = 'steadhand-update-post';
+	private const UNDO_TOOL      = 'steadhand-undo-change';
+	private const UPDATE_ABILITY = 'steadhand/update-post';
 
 	/** The code and text of the refusal (PostWriter::live_children_refusal()). */
 	private const CODE    = 'steadhand_refused_live_children';
@@ -46,6 +47,12 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	 * Removes the options and the permalink structure the tests set.
 	 */
 	protected function tearDown(): void {
+		foreach ( array( 'sh-public-child', 'sh-odd-parent' ) as $status ) {
+			unset( $GLOBALS['wp_post_statuses'][ $status ] );
+		}
+		if ( post_type_exists( 'sh_hier_child' ) ) {
+			unregister_post_type( 'sh_hier_child' );
+		}
 		delete_option( 'wp_attachment_pages_enabled' );
 		delete_option( 'page_on_front' );
 		delete_option( 'show_on_front' );
@@ -722,6 +729,349 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$this->assertIsArray( $text, 'The administrator may undo a text-only change with a live child.' );
 		$this->assertSame( 'Fixture post', (string) get_post( $parent )->post_title );
 		$this->assert_serves( '/moved-parent/kid/', $child );
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------------
+	// pending saves: core blanks a pending slug for a caller that may not publish, so the stored slug is pinned
+	// ----------------------------------------------------------------------------------------------------------------------
+
+	/**
+	 * A paragraph block with the given text.
+	 *
+	 * @param string $text The text.
+	 */
+	private static function paragraph( string $text ): string {
+		return "<!-- wp:paragraph -->\n<p>$text</p>\n<!-- /wp:paragraph -->";
+	}
+
+	/**
+	 * A draft-only agent moves a draft parent with a published child to pending without sending a slug. Core would blank the slug, so
+	 * the stored slug is pinned and the child's address stays.
+	 */
+	public function test_a_pending_save_of_a_draft_parent_with_a_live_child_keeps_its_slug(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $parent,
+				'status' => 'pending',
+			)
+		);
+
+		$this->assertSame( 'pending', $out['status'] );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * A title edit of a pending parent, whose slug an administrator set, keeps the slug and the child's address.
+	 */
+	public function test_a_title_edit_of_a_pending_parent_keeps_its_slug(): void {
+		wp_set_current_user( $this->admin_id() );
+		$parent = $this->page( 'pending', 'pending-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $parent,
+				'title' => 'Edited title',
+			)
+		);
+
+		$this->assertSame( 'Edited title', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'pending-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/pending-parent/kid/', $child );
+	}
+
+	/**
+	 * An edit of the blocks of a pending parent keeps the slug and the child's address.
+	 */
+	public function test_edit_blocks_on_a_pending_parent_keeps_its_slug(): void {
+		wp_set_current_user( $this->admin_id() );
+		$parent = $this->page( 'pending', 'pending-parent' );
+		wp_update_post(
+			array(
+				'ID'           => $parent,
+				'post_content' => self::paragraph( 'One' ) . "\n\n" . self::paragraph( 'Two' ),
+			)
+		);
+		$child = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->output_of(
+			'steadhand-edit-blocks',
+			array(
+				'id'         => $parent,
+				'operations' => array(
+					array(
+						'op'     => 'replace',
+						'path'   => '1',
+						'name'   => 'core/paragraph',
+						'markup' => self::paragraph( 'Changed' ),
+					),
+				),
+			)
+		);
+
+		$this->assertStringContainsString( 'Changed', (string) get_post( $parent )->post_content );
+		$this->assertSame( 'pending-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/pending-parent/kid/', $child );
+	}
+
+	/**
+	 * The agent's text undo of a draft parent's title, made before the child existed, runs after the parent is pending and the child is
+	 * published. The undo keeps the slug and the child's address.
+	 */
+	public function test_an_agent_text_undo_on_a_pending_parent_keeps_its_slug(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$agent  = $this->act_as_agent();
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $parent,
+				'title' => 'Agent title',
+			)
+		);
+		$entry = $this->last_entry_of( $agent );
+
+		wp_set_current_user( $this->admin_id() );
+		wp_update_post(
+			array(
+				'ID'          => $parent,
+				'post_status' => 'pending',
+			)
+		);
+		$child = $this->page( 'publish', 'kid', $parent );
+		wp_set_current_user( $agent );
+
+		$this->output_of( self::UNDO_TOOL, array( 'id' => $entry ) );
+
+		$this->assertSame( 'Fixture post', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * Sending the slug the post already has, with a pending status, succeeds and keeps the slug.
+	 */
+	public function test_resending_the_stored_slug_with_pending_succeeds_and_keeps_it(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $parent,
+				'status' => 'pending',
+				'slug'   => 'draft-parent',
+			)
+		);
+
+		$this->assertSame( 'draft-parent', $out['slug'] );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * A pending status with a different slug is still refused, and nothing changes.
+	 */
+	public function test_a_different_slug_with_pending_is_still_refused(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->assert_refused_over_mcp(
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'     => $parent,
+					'status' => 'pending',
+					'slug'   => 'moved-parent',
+				)
+			)
+		);
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assertSame( 'draft', $this->status_of( $parent ) );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * Control: a pending save of a parent with no live child keeps today's behaviour. Core blanks the slug of a pending post whose caller
+	 * may not publish, and the save still succeeds.
+	 */
+	public function test_control_a_pending_save_with_no_live_child_keeps_core_behaviour(): void {
+		$parent = $this->page( 'draft', 'lonely-parent' );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $parent,
+				'status' => 'pending',
+			)
+		);
+
+		$this->assertSame( 'pending', $out['status'] );
+		$this->assertSame( '', (string) get_post( $parent )->post_name, 'Core blanks the slug of a pending post for this caller.' );
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------------
+	// live statuses, trashed nodes, the walk's reads, and the detail
+	// ----------------------------------------------------------------------------------------------------------------------
+
+	/**
+	 * Registers a public status for one test, removed in tearDown().
+	 *
+	 * @param string $status The status name.
+	 */
+	private function register_public_status( string $status ): void {
+		register_post_status(
+			$status,
+			array(
+				'label'                     => $status,
+				'public'                    => true,
+				'internal'                  => false,
+				'protected'                 => false,
+				'private'                   => false,
+				'exclude_from_search'       => false,
+				'show_in_admin_all_list'    => true,
+				'show_in_admin_status_list' => true,
+			)
+		);
+	}
+
+	/**
+	 * A child in a status a plugin registers as public is live, so it refuses the slug change.
+	 */
+	public function test_a_child_in_a_custom_public_status_refuses_the_slug_change(): void {
+		$this->register_public_status( 'sh-public-child' );
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'sh-public-child', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->assert_refused_over_mcp(
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-parent',
+				)
+			)
+		);
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * A live grandchild below a trashed child refuses the slug change of the draft parent: the walk goes through trashed nodes.
+	 */
+	public function test_a_live_grandchild_below_a_trashed_child_refuses_the_slug_change(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$kid    = $this->page( 'trash', 'kid', $parent );
+		$this->page( 'publish', 'grandkid', $kid );
+		$this->act_as_agent();
+
+		$this->assert_refused_over_mcp(
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-parent',
+				)
+			)
+		);
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * A child that a pre_get_posts filter would hide from WP_Query (a readable-only query) still refuses: the walk reads the table directly.
+	 */
+	public function test_a_private_child_is_counted_even_when_a_filter_hides_it_from_queries(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'private', 'hidden', $parent );
+		$this->on(
+			'pre_get_posts',
+			static function ( \WP_Query $query ): \WP_Query {
+				$query->set( 'perm', 'readable' );
+
+				return $query;
+			}
+		);
+		$this->act_as_agent();
+
+		$this->assert_refused_over_mcp(
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-parent',
+				)
+			)
+		);
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * A published child of another hierarchical type carries the parent's slug in its address, so it refuses the slug change.
+	 */
+	public function test_a_child_of_another_hierarchical_type_refuses_the_slug_change(): void {
+		register_post_type(
+			'sh_hier_child',
+			array(
+				'public'       => true,
+				'hierarchical' => true,
+				'map_meta_cap' => true,
+				'supports'     => array( 'title', 'page-attributes' ),
+			)
+		);
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->admin_post(
+			array(
+				'post_type'   => 'sh_hier_child',
+				'post_status' => 'publish',
+				'post_name'   => 'other-kid',
+				'post_parent' => $parent,
+			)
+		);
+		$this->act_as_agent();
+
+		$this->assert_refused_over_mcp(
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-parent',
+				)
+			)
+		);
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+
+		unregister_post_type( 'sh_hier_child' );
+	}
+
+	/**
+	 * A parent in a status the object check does not accept, with a live child, gets the generic refusal, not the live-children text.
+	 */
+	public function test_the_live_children_detail_is_given_only_when_that_rule_is_the_reason(): void {
+		$this->register_public_status( 'sh-odd-parent' );
+		$parent = $this->page( 'sh-odd-parent', 'odd-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$result = $this->execute_ability(
+			self::UPDATE_ABILITY,
+			array(
+				'id'   => $parent,
+				'slug' => 'moved-parent',
+			)
+		);
+
+		$this->assert_generic( $result );
+		$this->assertSame( 'odd-parent', (string) get_post( $parent )->post_name );
 	}
 
 	// ----------------------------------------------------------------------------------------------------------------------

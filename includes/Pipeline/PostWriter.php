@@ -176,10 +176,12 @@ final class PostWriter {
 			return $post;
 		}
 
-		// A slug change that would move the address of a live child is refused (live_children_refusal()).
+		// The lock is decided once for this write. A slug change by a locked post is refused (live_children_refusal()), and a
+		// locked post keeps its slug in the save (save() pins it).
+		$locked = self::locked( $post );
 		$status = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
 		$moves  = array_key_exists( 'post_name', $fields ) && self::slug_would_change( $post, (string) $fields['post_name'], $status );
-		$child  = self::live_children_refusal( $post, $moves );
+		$child  = self::live_children_refusal( $post, $moves, $locked );
 		if ( null !== $child ) {
 			return $child;
 		}
@@ -192,7 +194,7 @@ final class PostWriter {
 			}
 		}
 
-		return self::save( $post, $fields, $keep );
+		return self::save( $post, $fields, $keep, $locked );
 	}
 
 	/**
@@ -1265,6 +1267,11 @@ final class PostWriter {
 			return true;
 		}
 
+		// The slug the post already has is not a move, even when another post uses it: the held slug is only for a different one.
+		if ( $candidate === (string) $post->post_name ) {
+			return false;
+		}
+
 		if ( in_array( $status, self::DRAFT_LIKE, true ) ) {
 			$would = self::held_slug( $candidate, (int) $post->ID, (string) $post->post_type, (int) $post->post_parent );
 		} else {
@@ -1275,6 +1282,22 @@ final class PostWriter {
 	}
 
 	/**
+	 * Whether a post is locked: it has a live descendant, and the caller may not write live posts. A locked post keeps its slug in every
+	 * save (save() pins it), and a write that would change the slug, trash the post or restore it is refused. Only a hierarchical type can
+	 * be locked, and the walk stops at the first live descendant. Each write asks this once.
+	 *
+	 * @param \WP_Post $post The post as read for the write.
+	 * @return bool
+	 */
+	public static function locked( \WP_Post $post ): bool {
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
+			return false;
+		}
+
+		return TrashRules::has_live_children( $post );
+	}
+
+	/**
 	 * The refusal for a write that would change the address of a live child page, or null when the write may go on.
 	 *
 	 * A child's URL contains the slugs of all its ancestors whatever their status, so a draft or pending parent with a published child
@@ -1282,16 +1305,17 @@ final class PostWriter {
 	 * changes the slug, trashes the post or restores it, the post is of a hierarchical type, the caller may not write live posts,
 	 * and the post has a live descendant (TrashRules::has_live_children()). Nothing is written when it refuses.
 	 *
-	 * @param \WP_Post $post      The post as read for the write.
-	 * @param bool     $moves_url Whether the write changes the post's stored slug, trashes it or restores it.
+	 * @param \WP_Post  $post      The post as read for the write.
+	 * @param bool      $moves_url Whether the write changes the post's stored slug, trashes it or restores it.
+	 * @param bool|null $locked    Whether the post is locked, when the caller has already decided it, or null to decide it here.
 	 * @return \WP_Error|null
 	 */
-	public static function live_children_refusal( \WP_Post $post, bool $moves_url ): ?\WP_Error {
-		if ( ! $moves_url || ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
+	public static function live_children_refusal( \WP_Post $post, bool $moves_url, ?bool $locked = null ): ?\WP_Error {
+		if ( ! $moves_url ) {
 			return null;
 		}
 
-		if ( ! TrashRules::has_live_children( $post ) ) {
+		if ( ! ( $locked ?? self::locked( $post ) ) ) {
 			return null;
 		}
 
@@ -1358,11 +1382,20 @@ final class PostWriter {
 	 * @param \WP_Post              $post   The post as read for this write.
 	 * @param array<string, string> $fields Fields to set.
 	 * @param array<string, string> $keep   Values to put back, by field.
+	 * @param bool|null             $locked Whether the post is locked, when the caller has decided it, or null to decide it here.
 	 * @return int|\WP_Error
 	 */
-	private static function save( \WP_Post $post, array $fields, array $keep ): int|\WP_Error {
+	private static function save( \WP_Post $post, array $fields, array $keep, ?bool $locked = null ): int|\WP_Error {
+		$locked   ??= self::locked( $post );
 		$data       = self::dated( $fields );
 		$data['ID'] = $post->ID;
+
+		// A locked post keeps its stored slug in this save, whatever core or a plugin derives for it. Core blanks the slug of a pending
+		// post whose caller may not publish, so the pin is what keeps a live child's address. The slug guard is not applied to a locked
+		// post, because its slug does not change; the pin is the last word on post_name.
+		if ( $locked ) {
+			$keep['post_name'] = (string) $post->post_name;
+		}
 
 		// Core gives a draft that has no date the time it is published. edit_date makes core use the date it is given, so it
 		// is set only when the caller sends one. Otherwise a draft published later keeps no old date.
@@ -1402,7 +1435,7 @@ final class PostWriter {
 
 		add_filter( 'wp_insert_post_data', $restore, PHP_INT_MAX, 4 );
 		try {
-			return self::with_filters_added(
+			$saved = self::with_filters_added(
 				self::bracket_filters(),
 				static fn(): int|\WP_Error => self::with_revision_mirror(
 					$target_id,
@@ -1410,7 +1443,7 @@ final class PostWriter {
 						$target_id,
 						$post_type,
 						$token,
-						array_key_exists( 'post_name', $fields ),
+						array_key_exists( 'post_name', $fields ) && ! $locked,
 						static fn(): int|\WP_Error => wp_update_post( $args, true )
 					)
 				)
@@ -1418,6 +1451,20 @@ final class PostWriter {
 		} finally {
 			remove_filter( 'wp_insert_post_data', $restore, PHP_INT_MAX );
 		}
+
+		// The row must still hold the stored slug. Read again, uncached, after the save.
+		if ( $locked && is_int( $saved ) ) {
+			$after = self::read_row( $target_id );
+			if ( null === $after || (string) $after->post_name !== (string) $post->post_name ) {
+				return new \WP_Error(
+					'steadhand_update_partial',
+					__( 'WordPress changed the slug of a page that has published child pages during the save, so the change was at least partly applied. Check the page before you continue.', 'steadhand' ),
+					array( 'status' => 500 )
+				);
+			}
+		}
+
+		return $saved;
 	}
 
 	/**

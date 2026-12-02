@@ -163,46 +163,59 @@ final class TrashRules {
 	public const MAX_DESCENDANTS = 1000;
 
 	/**
-	 * The statuses a live post has: a published, scheduled or private post, whose address a visitor can use.
+	 * The statuses a child can have without its address being live: a draft, a pending or an auto-draft post, an inherited status
+	 * (attachments and revisions) and the trash. Any other status is live, including one a plugin registers.
 	 *
 	 * @var string[]
 	 */
-	private const LIVE_STATUSES = array( 'publish', 'future', 'private' );
+	private const NOT_LIVE_STATUSES = array( 'draft', 'pending', 'auto-draft', 'inherit', 'trash' );
 
 	/**
-	 * Whether a post has a live descendant: a child, grandchild and so on, of the same post type, in a live status, or, when attachment
-	 * pages are on, an attachment whose page URL is built from the post's own (core builds it from the parent's permalink, see
-	 * get_attachment_link()). With attachment pages off, an attachment's URL is the uploads file, which does not depend on the
-	 * parent. Attachments are counted at every level, so one under a draft child is counted too.
+	 * How many parent IDs one query takes, so the placeholders stay few.
+	 */
+	private const CHUNK = 500;
+
+	/**
+	 * Whether a post has a live descendant: any child, grandchild and so on, of any post type except revisions, whose status is live
+	 * (every status except NOT_LIVE_STATUSES). An attachment is live only while attachment pages are on, because its page URL is then
+	 * built from the parent's permalink (core builds it from the parent, see get_attachment_link()). With attachment pages off, its URL is
+	 * the uploads file, which does not depend on the parent.
 	 *
-	 * It walks level by level. At each level it asks the database, by ID only, for a live post and, when attachment pages are on,
-	 * for an attachment, and stops at the first one it finds. Otherwise it reads the children that are not in the trash, which form
-	 * the next level. A walk that would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. No cached post is
-	 * used. Reads only.
+	 * The walk goes through every node, including trashed, draft and pending ones, so a live post below a draft or trashed page is found.
+	 * It reads the children level by level with one direct query per chunk of parents, selecting only ID, post_type and post_status.
+	 * A direct query is used, not WP_Query, so no filter of another plugin can hide a row. The walk stops at the first live node. A walk that
+	 * would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. Reads only.
 	 *
 	 * @param \WP_Post $post The post.
 	 * @return bool True when a live descendant exists, or when the tree is too large to check.
 	 */
 	public static function has_live_children( \WP_Post $post ): bool {
-		$type        = (string) $post->post_type;
+		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
 		$frontier    = array( (int) $post->ID );
 		$visited     = 0;
-		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
-		$statuses    = array_values( array_diff( get_post_stati(), array( 'trash' ) ) );
 
 		while ( array() !== $frontier ) {
-			if ( array() !== self::child_ids( $type, $frontier, array( 'post_status' => self::LIVE_STATUSES ), 1 ) ) {
-				return true;
-			}
+			$next = array();
 
-			if ( $attachments && array() !== self::child_ids( 'attachment', $frontier, array( 'post_status' => 'inherit' ), 1 ) ) {
-				return true;
-			}
+			foreach ( array_chunk( $frontier, self::CHUNK ) as $parents ) {
+				// The rows read so far, at every level, count against the limit. One more than the limit is read at most, to see that it is over.
+				$rows = self::children_rows( $parents, self::MAX_DESCENDANTS + 1 - $visited );
+				if ( null === $rows ) {
+					return true; // The read failed, so nothing can be said to be free of live children.
+				}
 
-			$next     = self::child_ids( $type, $frontier, array( 'post_status' => $statuses ), self::MAX_DESCENDANTS + 1 - $visited );
-			$visited += count( $next );
-			if ( $visited > self::MAX_DESCENDANTS ) {
-				return true;
+				$visited += count( $rows );
+				if ( $visited > self::MAX_DESCENDANTS ) {
+					return true;
+				}
+
+				foreach ( $rows as $row ) {
+					if ( self::is_live( $row['post_type'], $row['post_status'], $attachments ) ) {
+						return true;
+					}
+
+					$next[] = (int) $row['ID'];
+				}
 			}
 
 			$frontier = $next;
@@ -212,32 +225,41 @@ final class TrashRules {
 	}
 
 	/**
-	 * The IDs of the children, of the given type, of the given parents, that match a query. At most $limit of them, and no cached post is used.
+	 * Whether a child with this type and status has a live address (see has_live_children()).
 	 *
-	 * @param string $type    The post type to query.
-	 * @param int[]  $parents The parent IDs.
-	 * @param array  $query   Query arguments that differ from the defaults.
-	 * @param int    $limit   The most IDs to return.
-	 * @return int[]
+	 * @param string $type        Post type.
+	 * @param string $status      Post status.
+	 * @param bool   $attachments Whether attachment pages are on.
+	 * @return bool
 	 */
-	private static function child_ids( string $type, array $parents, array $query, int $limit ): array {
-		$found = new \WP_Query(
-			array_merge(
-				array(
-					'post_type'              => $type,
-					'post_parent__in'        => $parents,
-					'posts_per_page'         => $limit,
-					'fields'                 => 'ids',
-					'no_found_rows'          => true,
-					'ignore_sticky_posts'    => true,
-					'update_post_meta_cache' => false,
-					'update_post_term_cache' => false,
-				),
-				$query
-			)
+	private static function is_live( string $type, string $status, bool $attachments ): bool {
+		if ( 'attachment' === $type && 'inherit' === $status ) {
+			return $attachments;
+		}
+
+		return ! in_array( $status, self::NOT_LIVE_STATUSES, true );
+	}
+
+	/**
+	 * The children of the given parents, of any type except revisions: ID, post type and status, at most $limit rows, in ID order. Read
+	 * from the table itself, uncached, so a post cached by an earlier call is not used.
+	 *
+	 * @param int[] $parents The parent IDs, at most CHUNK of them.
+	 * @param int   $limit   The most rows to return. At least 1.
+	 * @return array<int, array{ID: string, post_type: string, post_status: string}>|null The rows, or null when the query failed.
+	 */
+	private static function children_rows( array $parents, int $limit ): ?array {
+		global $wpdb;
+
+		$placeholders = implode( ',', array_fill( 0, count( $parents ), '%d' ) );
+		$sql          = "SELECT ID, post_type, post_status FROM {$wpdb->posts} WHERE post_parent IN ($placeholders) AND post_type <> %s ORDER BY ID LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per parent ID.
+
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The walk reads the table itself, so no filter or cache can hide a child; only three columns are read.
+			$wpdb->prepare( $sql, ...array_merge( array_map( 'intval', $parents ), array( 'revision', $limit ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and one %d placeholder per parent ID; every value goes through prepare().
+			ARRAY_A
 		);
 
-		return array_map( 'intval', $found->posts );
+		return is_array( $rows ) ? $rows : null;
 	}
 
 	/**

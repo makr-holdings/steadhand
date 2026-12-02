@@ -203,10 +203,46 @@ final class UpdatePost extends Ability {
 	 */
 	public function authorize_object( array $input ): bool {
 		$post = PostReader::readable_post( (int) $input['id'] );
-		if ( null === $post ) {
+		if ( null === $post || ! $this->may_change( $input, $post ) ) {
 			return false;
 		}
 
+		return null === self::live_children_refusal( $input, $post );
+	}
+
+	/**
+	 * Names the refusal for a readable post the caller may not change: the publish refusal for a published, scheduled or private post
+	 * the caller may not publish, or, only when the other rules pass, the refusal for a slug change that would move a live child's
+	 * address (PostWriter::live_children_refusal()). Any other reason gives no detail, so the generic refusal is used.
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return \WP_Error|null
+	 */
+	public function object_refusal_detail( array $input ): ?\WP_Error {
+		$post_id = (int) ( $input['id'] ?? 0 );
+
+		$publish = PostFields::publish_needed_refusal( $post_id );
+		if ( null !== $publish ) {
+			return $publish;
+		}
+
+		$post = PostReader::readable_post( $post_id );
+		if ( null === $post || ! $this->may_change( $input, $post ) ) {
+			return null;
+		}
+
+		return self::live_children_refusal( $input, $post );
+	}
+
+	/**
+	 * Whether the caller may change the post in the way the call asks, without the live-children rule: the edit capability, the Steadhand
+	 * capability the post's status needs, the publish rule for a live status, and an editable status.
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @param \WP_Post             $post  The post, as it is now.
+	 * @return bool
+	 */
+	private function may_change( array $input, \WP_Post $post ): bool {
 		if ( ! current_user_can( 'edit_post', $post->ID ) ) {
 			return false;
 		}
@@ -222,27 +258,7 @@ final class UpdatePost extends Ability {
 			}
 		}
 
-		return in_array( (string) $post->post_status, PostFields::EDITABLE_STATUSES, true ) && null === self::live_children_refusal( $input, $post );
-	}
-
-	/**
-	 * Names the refusal for a readable post the caller may not change: the publish refusal for a published, scheduled or private post
-	 * the caller may not publish, or the refusal for a slug change that would move a live child's address (PostWriter::live_children_refusal()).
-	 *
-	 * @param array<string, mixed> $input Validated input.
-	 * @return \WP_Error|null
-	 */
-	public function object_refusal_detail( array $input ): ?\WP_Error {
-		$post_id = (int) ( $input['id'] ?? 0 );
-
-		$publish = PostFields::publish_needed_refusal( $post_id );
-		if ( null !== $publish ) {
-			return $publish;
-		}
-
-		$post = PostReader::readable_post( $post_id );
-
-		return null === $post ? null : self::live_children_refusal( $input, $post );
+		return in_array( (string) $post->post_status, PostFields::EDITABLE_STATUSES, true );
 	}
 
 	/**

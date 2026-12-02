@@ -182,6 +182,23 @@ final class TrashPost extends Ability {
 	 * @return bool
 	 */
 	public function authorize_object( array $input ): bool {
+		if ( ! $this->authorize_rules( $input ) ) {
+			return false;
+		}
+
+		$post = PostReader::readable_post( (int) $input['id'] );
+
+		return null !== $post && null === PostWriter::live_children_refusal( $post, true );
+	}
+
+	/**
+	 * The checks of authorize_object() that come before the live-children rule: the trash capability, the post, its capabilities and status,
+	 * the protected pages and the sticky posts.
+	 *
+	 * @param  array<string, mixed> $input Validated input.
+	 * @return bool
+	 */
+	private function authorize_rules( array $input ): bool {
 		$user = wp_get_current_user();
 		if ( ! Capabilities::user_has( $user, Capabilities::TRASH ) ) {
 			return false;
@@ -207,7 +224,7 @@ final class TrashPost extends Ability {
 			return false;
 		}
 
-		return null === TrashRules::protected_page( $post_id ) && ! TrashRules::is_sticky( $post_id ) && null === PostWriter::live_children_refusal( $post, true );
+		return null === TrashRules::protected_page( $post_id ) && ! TrashRules::is_sticky( $post_id );
 	}
 
 	/**
@@ -242,7 +259,7 @@ final class TrashPost extends Ability {
 			);
 		}
 
-		return PostWriter::live_children_refusal( $post, true );
+		return $this->authorize_rules( $input ) ? PostWriter::live_children_refusal( $post, true ) : null;
 	}
 
 	/**
