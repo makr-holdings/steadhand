@@ -553,6 +553,15 @@ final class GetRendered extends Ability {
 	}
 
 	/**
+	 * A query that matches no post. Setting ignore_sticky_posts stops WP_Query from adding the published sticky posts of
+	 * the post type post, which it does for an empty post__in on the home query.
+	 */
+	private const NO_POSTS = array(
+		'post__in'            => array( 0 ),
+		'ignore_sticky_posts' => true,
+	);
+
+	/**
 	 * The query a core query loop block builds, or one that matches nothing when it names a post type that is not
 	 * allowed. WP_Query reads post_type as post when the key is absent, so the same default applies here.
 	 *
@@ -560,19 +569,19 @@ final class GetRendered extends Ability {
 	 */
 	private static function query_loop_query_vars( mixed $query ): mixed {
 		if ( ! is_array( $query ) ) {
-			return array( 'post__in' => array( 0 ) );
+			return self::NO_POSTS;
 		}
 
 		$types = array_key_exists( 'post_type', $query ) ? $query['post_type'] : 'post';
 		$list  = is_array( $types ) ? $types : array( $types );
 
 		if ( array() === $list ) {
-			return array( 'post__in' => array( 0 ) );
+			return self::NO_POSTS;
 		}
 
 		foreach ( $list as $post_type ) {
 			if ( ! is_string( $post_type ) || ! PostTypes::is_allowed( $post_type ) ) {
-				return array( 'post__in' => array( 0 ) );
+				return self::NO_POSTS;
 			}
 		}
 

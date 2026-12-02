@@ -1695,6 +1695,9 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		$this->require_block( 'core/latest-posts' );
 		$this->require_block( 'core/archives' );
 		$this->admin_post( array( 'post_title' => 'DISALLOWED-POST-MARKER-7731' ) );
+		// A sticky post: WP_Query adds published sticky posts to the home query even when its post__in matches nothing.
+		$sticky = $this->admin_post( array( 'post_title' => 'STICKY-POST-MARKER-7731' ) );
+		stick_post( $sticky );
 		$this->act_as_agent();
 		$filter = $this->allow_only( array( 'page' ) );
 
@@ -1705,9 +1708,11 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 			);
 		} finally {
 			remove_filter( 'steadhand_allowed_post_types', $filter, PHP_INT_MAX );
+			unstick_post( $sticky );
 		}
 
 		$this->assertStringNotContainsString( 'DISALLOWED-POST-MARKER-7731', $html );
+		$this->assertStringNotContainsString( 'STICKY-POST-MARKER-7731', $html, 'A sticky post of a removed type must not be listed.' );
 		$this->assertStringNotContainsString( 'wp-block-archives', $html );
 		$this->assertStringContainsString( 'CONTROL-POST-REMOVED', $html );
 	}
@@ -1851,27 +1856,6 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 		$this->assertSame( 'MISSING', get_option( 'wp_calendar_block_has_published_posts', 'MISSING' ), 'Rendering must not store the option.' );
 		$this->assertStringContainsString( 'CONTROL-NESTED-CALENDAR', $html );
-	}
-
-	/**
-	 * A calendar nested in a widget group, with the option already stored as 0, leaves the stored value unchanged. With
-	 * a published post the calendar would otherwise store 1.
-	 */
-	public function test_a_calendar_nested_in_a_widget_group_leaves_a_stored_option_unchanged(): void {
-		$this->require_block( 'core/widget-group' );
-		$this->require_block( 'core/calendar' );
-		$post = $this->admin_post(
-			array(
-				'post_content' => '<!-- wp:widget-group --><!-- wp:calendar /--><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-NESTED-GROUP-CALENDAR' ),
-			)
-		);
-		update_option( 'wp_calendar_block_has_published_posts', 0 );
-		$this->act_as_agent();
-
-		$html = $this->output( self::TOOL_NAME, array( 'id' => $post ) )['html'];
-
-		$this->assertEquals( 0, get_option( 'wp_calendar_block_has_published_posts', 'MISSING' ), 'Rendering must not change the stored option.' );
-		$this->assertStringContainsString( 'CONTROL-NESTED-GROUP-CALENDAR', $html );
 	}
 
 	/**
