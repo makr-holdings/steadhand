@@ -157,6 +157,90 @@ final class TrashRules {
 	}
 
 	/**
+	 * The most posts the walk in has_live_children() visits. A page tree with more descendants than this is treated as having a live
+	 * child, so the write is refused.
+	 */
+	public const MAX_DESCENDANTS = 1000;
+
+	/**
+	 * The statuses a live post has: a published, scheduled or private post, whose address a visitor can use.
+	 *
+	 * @var string[]
+	 */
+	private const LIVE_STATUSES = array( 'publish', 'future', 'private' );
+
+	/**
+	 * Whether a post has a live descendant: a child, grandchild and so on, of the same post type, in a live status, or, when attachment
+	 * pages are on, an attachment whose page URL is built from the post's own (core builds it from the parent's permalink, see
+	 * get_attachment_link()). With attachment pages off, an attachment's URL is the uploads file, which does not depend on the
+	 * parent. Attachments are counted at every level, so one under a draft child is counted too.
+	 *
+	 * It walks level by level. At each level it asks the database, by ID only, for a live post and, when attachment pages are on,
+	 * for an attachment, and stops at the first one it finds. Otherwise it reads the children that are not in the trash, which form
+	 * the next level. A walk that would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. No cached post is
+	 * used. Reads only.
+	 *
+	 * @param \WP_Post $post The post.
+	 * @return bool True when a live descendant exists, or when the tree is too large to check.
+	 */
+	public static function has_live_children( \WP_Post $post ): bool {
+		$type        = (string) $post->post_type;
+		$frontier    = array( (int) $post->ID );
+		$visited     = 0;
+		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
+		$statuses    = array_values( array_diff( get_post_stati(), array( 'trash' ) ) );
+
+		while ( array() !== $frontier ) {
+			if ( array() !== self::child_ids( $type, $frontier, array( 'post_status' => self::LIVE_STATUSES ), 1 ) ) {
+				return true;
+			}
+
+			if ( $attachments && array() !== self::child_ids( 'attachment', $frontier, array( 'post_status' => 'inherit' ), 1 ) ) {
+				return true;
+			}
+
+			$next     = self::child_ids( $type, $frontier, array( 'post_status' => $statuses ), self::MAX_DESCENDANTS + 1 - $visited );
+			$visited += count( $next );
+			if ( $visited > self::MAX_DESCENDANTS ) {
+				return true;
+			}
+
+			$frontier = $next;
+		}
+
+		return false;
+	}
+
+	/**
+	 * The IDs of the children, of the given type, of the given parents, that match a query. At most $limit of them, and no cached post is used.
+	 *
+	 * @param string $type    The post type to query.
+	 * @param int[]  $parents The parent IDs.
+	 * @param array  $query   Query arguments that differ from the defaults.
+	 * @param int    $limit   The most IDs to return.
+	 * @return int[]
+	 */
+	private static function child_ids( string $type, array $parents, array $query, int $limit ): array {
+		$found = new \WP_Query(
+			array_merge(
+				array(
+					'post_type'              => $type,
+					'post_parent__in'        => $parents,
+					'posts_per_page'         => $limit,
+					'fields'                 => 'ids',
+					'no_found_rows'          => true,
+					'ignore_sticky_posts'    => true,
+					'update_post_meta_cache' => false,
+					'update_post_term_cache' => false,
+				),
+				$query
+			)
+		);
+
+		return array_map( 'intval', $found->posts );
+	}
+
+	/**
 	 * Whether the post is in the sticky_posts option. Core removes a post from it when the post is trashed, and does not put it back
 	 * on a restore, so Steadhand refuses to trash a sticky post.
 	 *

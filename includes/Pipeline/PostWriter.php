@@ -176,6 +176,14 @@ final class PostWriter {
 			return $post;
 		}
 
+		// A slug change that would move the address of a live child is refused (live_children_refusal()).
+		$status = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
+		$moves  = array_key_exists( 'post_name', $fields ) && self::slug_would_change( $post, (string) $fields['post_name'], $status );
+		$child  = self::live_children_refusal( $post, $moves );
+		if ( null !== $child ) {
+			return $child;
+		}
+
 		// The stored value of each field the call does not send, as the raw row holds it.
 		$keep = array();
 		foreach ( array_keys( self::KSES_FILTERS ) as $field ) {
@@ -717,6 +725,12 @@ final class PostWriter {
 			return $sticky;
 		}
 
+		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()).
+		$child = self::live_children_refusal( $post, true );
+		if ( null !== $child ) {
+			return $child;
+		}
+
 		// wp_trash_post() saves the post again through the save filters, as an update does, so the text is kept as it is stored.
 		// It fires wp_trash_post after core's pre_trash_post filter has passed, and before it writes its own keys. There
 		// trash_starting() removes the stale core keys of an earlier trash and the earlier markers, so the new trash leaves
@@ -864,6 +878,12 @@ final class PostWriter {
 
 		if ( ! $still_allowed( $post ) ) {
 			return self::not_found();
+		}
+
+		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()).
+		$child = self::live_children_refusal( $post, true );
+		if ( null !== $child ) {
+			return $child;
 		}
 
 		if ( null === TrashRules::stored_status( $post_id ) ) {
@@ -1213,6 +1233,71 @@ final class PostWriter {
 		return new \WP_Error(
 			'steadhand_refused_trash_disabled',
 			__( 'This site has the trash turned off (EMPTY_TRASH_DAYS), so WordPress would delete the post permanently. Steadhand never deletes permanently. Nothing was changed.', 'steadhand' ),
+			array( 'status' => 409 )
+		);
+	}
+
+	/**
+	 * Whether the caller may write a live post (published, scheduled or private) with the given ID: the steadhand_publish capability
+	 * and the native publish_post check. update-post's status rule and the live-children rule both ask this, so there is one
+	 * definition of it.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	public static function may_write_live( int $post_id ): bool {
+		return Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) && current_user_can( 'publish_post', $post_id );
+	}
+
+	/**
+	 * Whether a save that sets the post's slug to $slug, with the status $status, would store a slug other than the one the post has.
+	 * The slug is the one WordPress would store: a draft, pending or auto-draft post gets the held slug (held_slug(), the one the slug
+	 * guard gives it), and any other status gets core's own uniqueness check. Nothing is written.
+	 *
+	 * @param \WP_Post $post   The post as read for the write.
+	 * @param string   $slug   The slug the call sends.
+	 * @param string   $status The status the post has after the write.
+	 * @return bool True when the stored slug would change, and also when the slug the call sends is empty, which is refused as a change.
+	 */
+	public static function slug_would_change( \WP_Post $post, string $slug, string $status ): bool {
+		$candidate = sanitize_title( $slug, '' );
+		if ( '' === $candidate ) {
+			return true;
+		}
+
+		if ( in_array( $status, self::DRAFT_LIKE, true ) ) {
+			$would = self::held_slug( $candidate, (int) $post->ID, (string) $post->post_type, (int) $post->post_parent );
+		} else {
+			$would = wp_unique_post_slug( $candidate, (int) $post->ID, $status, (string) $post->post_type, (int) $post->post_parent );
+		}
+
+		return $would !== (string) $post->post_name;
+	}
+
+	/**
+	 * The refusal for a write that would change the address of a live child page, or null when the write may go on.
+	 *
+	 * A child's URL contains the slugs of all its ancestors whatever their status, so a draft or pending parent with a published child
+	 * must not change: changing its slug, trashing it or restoring it would move the child's address. The write is refused when it
+	 * changes the slug, trashes the post or restores it, the post is of a hierarchical type, the caller may not write live posts,
+	 * and the post has a live descendant (TrashRules::has_live_children()). Nothing is written when it refuses.
+	 *
+	 * @param \WP_Post $post      The post as read for the write.
+	 * @param bool     $moves_url Whether the write changes the post's stored slug, trashes it or restores it.
+	 * @return \WP_Error|null
+	 */
+	public static function live_children_refusal( \WP_Post $post, bool $moves_url ): ?\WP_Error {
+		if ( ! $moves_url || ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
+			return null;
+		}
+
+		if ( ! TrashRules::has_live_children( $post ) ) {
+			return null;
+		}
+
+		return new \WP_Error(
+			'steadhand_refused_live_children',
+			__( 'This page has published child pages. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
 	}
