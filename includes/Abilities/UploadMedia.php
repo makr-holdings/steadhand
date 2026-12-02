@@ -379,6 +379,16 @@ final class UploadMedia extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['parent'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the object this call is about before it runs: the attachment, which does not exist yet.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.

@@ -93,6 +93,39 @@ final class FreshRecheckTest extends PostWriteTestCase {
 	public function test_update_post_refuses_a_draft_published_behind_the_cache_and_writes_nothing(): void {
 		$agent = $this->act_as_agent();
 		$post  = $this->agent_draft();
+		// A revision that already holds the row's text, so the write's before-snapshot has nothing to insert. Without it the
+		// snapshot inserts a revision, and that insert cleans the cache, which hides the bug this test is about.
+		wp_save_post_revision( $post );
+		get_post( $post );
+		$this->status_behind_cache( $post, 'publish' );
+		$before    = $this->row( $post );
+		$revisions = $this->revision_ids_uncached( $post );
+
+		$result = $this->execute_ability(
+			self::UPDATE,
+			array(
+				'id'    => $post,
+				'title' => 'Agent title',
+			)
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( $revisions, $this->revision_ids_uncached( $post ) );
+		$this->assertStringNotContainsString( 'Agent title', $this->revision_text( $post ) );
+
+		// The pipeline refuses the call before its snapshot, so the change log holds a blocked row with no snapshot.
+		$logged = $this->latest_row( $agent );
+		$this->assertSame( Entry::RESULT_BLOCKED, $logged['result'] );
+		$this->assertSame( 'post', $logged['object_type'] );
+		$this->assertSame( $post, (int) $logged['object_id'] );
+		$this->assertSame( '0', (string) $logged['snapshot_id'] );
+	}
+
+	public function test_update_post_refuses_a_draft_published_behind_the_cache_when_revisions_are_off(): void {
+		add_filter( 'wp_revisions_to_keep', static fn(): int => 0 );
+		$this->act_as_agent();
+		$post = $this->agent_draft();
 		get_post( $post );
 		$this->status_behind_cache( $post, 'publish' );
 		$before = $this->row( $post );
@@ -107,15 +140,80 @@ final class FreshRecheckTest extends PostWriteTestCase {
 
 		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
 		$this->assertSame( $before, $this->row( $post ) );
-		// The write's own before-revision may be saved (SPEC section 7), but it holds the stored text, never the text the call sent.
-		$this->assertStringNotContainsString( 'Agent title', $this->revision_text( $post ) );
+	}
 
-		// A refusal found at the write step is an error row: the call started, and nothing changed.
-		$logged = $this->latest_row( $agent );
-		$this->assertSame( Entry::RESULT_ERROR, $logged['result'] );
-		$this->assertSame( 'post', $logged['object_type'] );
-		$this->assertSame( $post, (int) $logged['object_id'] );
-		$this->assertSame( '0', (string) $logged['undoable'] );
+	public function test_update_post_on_a_full_revision_list_is_refused_before_any_revision_is_saved(): void {
+		add_filter( 'wp_revisions_to_keep', static fn(): int => 3 );
+		$agent = $this->act_as_agent();
+		$post  = $this->agent_draft();
+		for ( $i = 1; $i <= 3; ++$i ) {
+			wp_update_post(
+				array(
+					'ID'         => $post,
+					'post_title' => "Draft $i",
+				)
+			);
+		}
+		$this->assertCount( 3, $this->revision_ids_uncached( $post ), 'Three revisions must be stored before the call.' );
+
+		get_post( $post );
+		$this->status_behind_cache( $post, 'publish' );
+		$before    = $this->row( $post );
+		$revisions = $this->revision_ids_uncached( $post );
+
+		$result = $this->execute_ability(
+			self::UPDATE,
+			array(
+				'id'    => $post,
+				'title' => 'Agent title',
+			)
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+		// A new revision would push the oldest one out of a list of three. The ID list must be the same, in the same order.
+		$this->assertSame( $revisions, $this->revision_ids_uncached( $post ) );
+		$this->assertSame( '0', (string) $this->latest_row( $agent )['snapshot_id'] );
+	}
+
+	public function test_every_write_ability_that_works_on_a_post_lists_its_post_ids(): void {
+		// The pipeline makes these posts fresh before the object check. A write on a post that did not list its IDs would
+		// decide on a cached post, so each one must say which posts it uses. A write that names no post is listed here too.
+		$on_a_post = array(
+			'steadhand/update-post',
+			'steadhand/edit-blocks',
+			'steadhand/trash-post',
+			'steadhand/restore-post',
+			'steadhand/set-post-terms',
+			'steadhand/set-featured-image',
+			'steadhand/upload-media',
+			'steadhand/update-menu',
+			'steadhand/undo-change',
+		);
+		$no_post   = array( 'steadhand/create-post', 'steadhand/update-option' );
+		$overrode  = array();
+		$registry  = ( new \Steadhand\Plugin() )->registry();
+
+		foreach ( $registry->abilities() as $ability ) {
+			if ( $ability->annotations()['readonly'] ) {
+				continue;
+			}
+
+			$declared = ( new \ReflectionMethod( $ability, 'fresh_post_ids' ) )->getDeclaringClass()->getName();
+			$lists    = \Steadhand\Abilities\Ability::class !== $declared;
+			if ( $lists ) {
+				$overrode[] = $ability->name();
+			}
+
+			if ( in_array( $ability->name(), $on_a_post, true ) ) {
+				$this->assertTrue( $lists, $ability->name() . ' works on a post and must list its post IDs in fresh_post_ids().' );
+			} else {
+				$this->assertContains( $ability->name(), $no_post, $ability->name() . ' is a write that is not known to name a post. List it in one of the two lists.' );
+				$this->assertFalse( $lists, $ability->name() . ' names no post and must not list post IDs.' );
+			}
+		}
+
+		$this->assertEqualsCanonicalizing( $on_a_post, $overrode );
 	}
 
 	public function test_edit_blocks_refuses_a_draft_published_behind_the_cache_and_writes_nothing(): void {
@@ -383,6 +481,165 @@ final class FreshRecheckTest extends PostWriteTestCase {
 		$result = ( new Pipeline( new DbLogger() ) )->run_admin( new UndoEntry( new DbLogger() ), array( 'id' => $entry ) );
 
 		$this->assertWPError( $result );
+		$this->assertSame( 'steadhand_refused_locked', $result->get_error_code() );
 		$this->assertSame( 'Agent title', $this->row( $post )['post_title'] );
+	}
+
+	/**
+	 * The IDs of a post's revisions, read from the table, oldest first.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return int[]
+	 */
+	private function revision_ids_uncached( int $post_id ): array {
+		global $wpdb;
+
+		return array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'revision' ORDER BY ID", $post_id ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Core's table; an uncached read on purpose.
+	}
+
+	/**
+	 * Runs a callback with core's cache invalidation suspended, and switches it off again whatever happens.
+	 *
+	 * @param callable $work The code under test.
+	 * @return mixed
+	 */
+	private function suspended( callable $work ): mixed {
+		wp_suspend_cache_invalidation( true );
+		try {
+			return $work();
+		} finally {
+			wp_suspend_cache_invalidation( false );
+		}
+	}
+
+	public function test_with_the_object_cache_suspended_update_post_refuses_a_post_published_behind_the_cache(): void {
+		$this->act_as_agent();
+		$post = $this->agent_draft();
+		get_post( $post );
+		$this->status_behind_cache( $post, 'publish' );
+		$before = $this->row( $post );
+
+		$result = $this->suspended(
+			fn(): mixed => $this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			)
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertFalse( (bool) ( $GLOBALS['_wp_suspend_cache_invalidation'] ?? false ), 'The suspension must be switched off again.' );
+		$draft = $this->agent_draft();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $draft,
+					'title' => 'Agent title',
+				)
+			),
+			'With the cache on again, an unchanged draft is written.'
+		);
+	}
+
+	public function test_with_the_object_cache_suspended_edit_blocks_refuses_and_writes_nothing(): void {
+		$this->act_as_agent();
+		$post   = $this->agent_draft();
+		$before = $this->row( $post );
+
+		$result = $this->suspended(
+			fn(): mixed => $this->execute_ability(
+				self::EDIT,
+				array(
+					'id'         => $post,
+					'operations' => array(
+						array(
+							'op'     => 'replace',
+							'path'   => '1',
+							'name'   => 'core/paragraph',
+							'markup' => self::paragraph( 'Changed' ),
+						),
+					),
+				)
+			)
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
+	public function test_with_the_object_cache_suspended_trash_post_refuses_a_post_published_behind_the_cache(): void {
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		$post = $this->agent_draft();
+		get_post( $post );
+		$this->status_behind_cache( $post, 'publish' );
+		$before = $this->row( $post );
+
+		$result = $this->suspended( fn(): mixed => $this->execute_ability( self::TRASH, array( 'id' => $post ) ) );
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( 0, $this->trash_status_rows( $post ) );
+	}
+
+	public function test_with_the_object_cache_suspended_restore_post_refuses_and_writes_nothing(): void {
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		$post = $this->agent_draft();
+		$this->assertIsArray( $this->execute_ability( self::TRASH, array( 'id' => $post ) ) );
+		$before = $this->row( $post );
+
+		$result = $this->suspended( fn(): mixed => $this->execute_ability( self::RESTORE, array( 'id' => $post ) ) );
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( 'trash', $this->row( $post )['post_status'] );
+	}
+
+	public function test_with_the_object_cache_suspended_set_post_terms_refuses_and_writes_nothing(): void {
+		$this->act_as_agent();
+		$post = $this->agent_draft();
+		$tag  = (int) self::factory()->term->create(
+			array(
+				'taxonomy' => 'post_tag',
+				'name'     => 'Suspended',
+			)
+		);
+
+		$result = $this->suspended(
+			fn(): mixed => $this->execute_ability(
+				'steadhand/set-post-terms',
+				array(
+					'id'       => $post,
+					'taxonomy' => 'post_tag',
+					'terms'    => array( $tag ),
+					'mode'     => 'replace',
+				)
+			)
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( array(), array_map( 'intval', (array) wp_get_object_terms( $post, 'post_tag', array( 'fields' => 'ids' ) ) ) );
+	}
+
+	public function test_with_the_object_cache_suspended_set_featured_image_refuses_and_writes_nothing(): void {
+		$this->act_as_agent( array( Capabilities::MEDIA => true ) );
+		$post  = $this->agent_draft();
+		$image = (int) self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', 0 );
+
+		$result = $this->suspended(
+			fn(): mixed => $this->execute_ability(
+				'steadhand/set-featured-image',
+				array(
+					'id'       => $post,
+					'media_id' => $image,
+				)
+			)
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( 0, (int) get_post_thumbnail_id( $post ) );
 	}
 }

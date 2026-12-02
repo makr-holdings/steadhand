@@ -604,8 +604,9 @@ final class PostWriter {
 				return $data;
 			}
 
-			clean_post_cache( $post_id );
-			$parent = get_post( $post_id );
+			// Read again from the row. While the cache is suspended nothing can be read fresh, and the save is refused before it
+			// gets here (fresh_post()), so the sent text is kept as it is.
+			$parent = FreshPost::read( $post_id );
 			if ( ! $parent instanceof \WP_Post ) {
 				return $data;
 			}
@@ -1250,8 +1251,7 @@ final class PostWriter {
 	private static function fresh_post( int $post_id, callable $still_allowed ): \WP_Post|\WP_Error {
 		// Read again, uncached: the post may have been trashed or changed since the caller looked at it, and the values read
 		// here are the ones put back by save().
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
+		$post = FreshPost::read( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status || ! PostTypes::is_allowed( $post->post_type ) ) {
 			return self::not_found();
 		}
@@ -1616,10 +1616,7 @@ final class PostWriter {
 	 * @return \WP_Post|null
 	 */
 	private static function read_row( int $post_id ): ?\WP_Post {
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
-
-		return $post instanceof \WP_Post ? $post : null;
+		return FreshPost::read( $post_id );
 	}
 
 	/**

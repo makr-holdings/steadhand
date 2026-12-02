@@ -412,6 +412,18 @@ final class UndoChange extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		$row = $this->logger->find_any( (int) ( $input['id'] ?? 0 ) );
+
+		return null !== $row && 'post' === (string) $row['object_type'] ? array( (int) $row['object_id'] ) : array();
+	}
+
+	/**
 	 * Names the post the entry is about, for the change log, so that the rate limit and the edit lock apply to the post.
 	 * Returns no object when the entry is not the caller's, does not exist, or is not an eligible entry on a post, so a refused
 	 * call on another entry names no post.

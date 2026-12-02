@@ -11,6 +11,7 @@ namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
 use Steadhand\MetaCaps;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\PostWriter;
 use Steadhand\Pipeline\Snapshots;
 
@@ -245,6 +246,16 @@ final class UpdatePost extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['id'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the post this call is about, for the change log.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
@@ -290,6 +301,17 @@ final class UpdatePost extends Ability {
 		$metadata = $this->sets_metadata( $input );
 
 		if ( array() === $changes ) {
+			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, false );
+
+			return array(
+				'id'       => 0,
+				'undoable' => false,
+			);
+		}
+
+		// The post is made fresh and checked again before any revision is saved. A call that no longer passes the object check
+		// saves nothing, and so does a post that cannot be made fresh (see FreshPost).
+		if ( ! FreshPost::refresh( array( $post_id ) ) || ! $this->authorize_object( $input ) ) {
 			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, false );
 
 			return array(

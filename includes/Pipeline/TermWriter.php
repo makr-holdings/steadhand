@@ -51,8 +51,7 @@ final class TermWriter {
 		self::assert_ids( $expected_current );
 
 		// Read again, uncached: the post may have been trashed or changed since the caller looked at it.
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
+		$post = FreshPost::read( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status || ! PostTypes::is_allowed( $post->post_type ) ) {
 			return new \WP_Error( 'steadhand_forbidden', __( 'Not found, or this agent may not access it.', 'steadhand' ), array( 'status' => 403 ) );
 		}

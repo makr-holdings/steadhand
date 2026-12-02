@@ -235,6 +235,16 @@ final class RestorePost extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['id'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the post this call is about, for the change log and the edit lock rule.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.

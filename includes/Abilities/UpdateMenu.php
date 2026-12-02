@@ -431,6 +431,16 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
+	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 *
+	 * @param array<string, mixed> $input Validated input.
+	 * @return int[]
+	 */
+	public function fresh_post_ids( array $input ): array {
+		return array( (int) ( $input['item'] ?? 0 ), (int) ( $input['post_id'] ?? 0 ) );
+	}
+
+	/**
 	 * Names the item the call is about, for the change log. An add names no item: the new item's ID is named after it runs.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.

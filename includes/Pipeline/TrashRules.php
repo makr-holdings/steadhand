@@ -113,8 +113,7 @@ final class TrashRules {
 	 * @return string|null
 	 */
 	public static function current_modified_gmt( int $post_id ): ?string {
-		clean_post_cache( $post_id );
-		$post = get_post( $post_id );
+		$post = FreshPost::read( $post_id );
 
 		return $post instanceof \WP_Post ? (string) $post->post_modified_gmt : null;
 	}
