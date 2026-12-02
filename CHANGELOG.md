@@ -12,7 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - `get-rendered` could print the names and descriptions of terms in taxonomies outside the allowlist, through the terms query, categories, tag cloud and post terms blocks, including terms in a private taxonomy. Those blocks are now omitted unless their taxonomy is on the allowlist, and a terms query that inherits the page's taxonomy, or whose taxonomy is missing, is omitted too.
 - Rendering could write to the site. A navigation block with no menu made core insert a published navigation menu post, authored by the agent and outside the change log. Rendering the calendar block stored an option. Now no menu is created during a render, and the calendar block is omitted.
 - `get-rendered` could list posts of post types outside the allowlist, and attachments outside the media rule, through a query loop. A query loop is now omitted unless its post type and every taxonomy it filters on are allowed. A query loop that inherits the page's query, or has no query attribute, is omitted too.
-- `get-rendered` printed a logout link with a nonce, through the post comments form block and the legacy comments block. The comments form block is now omitted. The legacy comments block keeps its form, without the logout link.
+- `get-rendered` printed a logout link with a nonce, through the post comments form block and the legacy comments block. The comments form block is now omitted. The legacy comments block and the deprecated post comments block are now omitted too, so the theme's comment form (with its logout link and nonces) does not render.
+- Rendering could store the calendar option from inside another block, such as a navigation block or a widget group, where the calendar block itself is not omitted. A guard now keeps the option unchanged during a render.
+- `get-rendered` latest comments listed comments on posts of any type. Now only comments on allowed post types are listed.
+- `get-rendered` could list posts and archives of the post type post, and pages of the page type, after the owner removed that type from the allowlist, through the latest posts, archives, page list and query loop blocks. Those blocks are now omitted, and a query loop with a disallowed post type lists nothing.
 
 ## [0.5.1] - 2026-11-26
 
