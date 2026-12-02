@@ -38,6 +38,18 @@ final class PostWriter {
 	/** Fields an update may set. */
 	private const UPDATE_FIELDS = array( 'post_title', 'post_content', 'post_excerpt', 'post_name', 'post_status', 'post_date_gmt' );
 
+	/**
+	 * The statuses for which WordPress keeps a slug as sent, without making it unique. WordPress makes a slug unique only for a
+	 * live status (wp_unique_post_slug()), so a write that stores a slug on one of these is held to the rule in unique_slug_guard().
+	 */
+	private const DRAFT_LIKE = array( 'draft', 'pending', 'auto-draft' );
+
+	/** The key that carries a save's guard token into wp_insert_post() and wp_update_post(). WordPress never stores it. */
+	private const GUARD_KEY = 'steadhand_slug_guard';
+
+	/** How many times held_slug() repeats its checks before it gives up and stores no slug. */
+	private const MAX_SLUG_PASSES = 20;
+
 	/** The post meta key that holds the ID of the agent user who trashed the post through steadhand/trash-post. */
 	public const TRASHED_BY_META = '_steadhand_trashed_by';
 
@@ -109,9 +121,19 @@ final class PostWriter {
 		$data['post_type']   = $type;
 		$data['post_author'] = get_current_user_id();
 
+		$token                   = bin2hex( random_bytes( 16 ) );
+		$args                    = wp_slash( $data );
+		$args[ self::GUARD_KEY ] = $token;
+
 		return self::with_filters_added(
 			self::bracket_filters(),
-			static fn(): int|\WP_Error => wp_insert_post( wp_slash( $data ), true )
+			static fn(): int|\WP_Error => self::with_slug_guard(
+				0,
+				$type,
+				$token,
+				array_key_exists( 'post_name', $fields ),
+				static fn(): int|\WP_Error => wp_insert_post( $args, true )
+			)
 		);
 	}
 
@@ -720,8 +742,20 @@ final class PostWriter {
 		if ( '' === $time || '' === $modified || ! self::store_markers( $post_id, get_current_user_id(), $time, $modified ) ) {
 			// Undo the move: a trashed post that steadhand/restore-post cannot restore is worse than a post that was not trashed.
 			// The undo is an untrash, so for a post that was live, its publish hooks run a second time (SPEC section 5).
-			$back = self::untrash_as( $post_id, $expected_status );
+			$desired = self::desired_slug( $post_id );
+			$back    = self::untrash_as( $post_id, $expected_status );
+			$moved   = null !== $back && 'trash' !== $back ? self::slug_asked( self::stored_slug( $post_id ), $desired, $back ) : '';
 			self::forget_markers( $post_id );
+
+			if ( '' !== $moved ) {
+				// The untrash went through, so the post is not in the trash, but WordPress gave it another slug. Nothing is
+				// reverted, and the call must not say so.
+				return new \WP_Error(
+					'steadhand_update_partial',
+					__( 'Steadhand could not record the move to the trash, so it moved the post back. WordPress gave the post another slug, because another post now uses its old one. Check the post before you continue.', 'steadhand' ),
+					array( 'status' => 500 )
+				);
+			}
 
 			if ( null !== $back && 'trash' !== $back ) {
 				return new \WP_Error(
@@ -745,6 +779,43 @@ final class PostWriter {
 	}
 
 	/**
+	 * The slug WordPress keeps for a trashed post when it restores it: the desired slug, read before the restore, because WordPress
+	 * deletes it during the restore.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return string '' when there is none.
+	 */
+	private static function desired_slug( int $post_id ): string {
+		return (string) get_post_meta( $post_id, '_wp_desired_post_slug', true );
+	}
+
+	/**
+	 * The slug stored for a post, read again uncached. '' when the post no longer exists.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return string
+	 */
+	private static function stored_slug( int $post_id ): string {
+		$post = self::read_row( $post_id );
+
+		return null === $post ? '' : (string) $post->post_name;
+	}
+
+	/**
+	 * The slug a restore asked for, when WordPress stored a different one for a draft or pending status, or '' when it stored the
+	 * slug it was asked for (or the status is live, where core's own uniqueness applies). The desired slug is the one WordPress would
+	 * have kept, so it is what the warning compares with the stored slug.
+	 *
+	 * @param string $stored The slug stored after the restore.
+	 * @param string $desired The desired slug read before the restore.
+	 * @param string $status  The status the post has now.
+	 * @return string
+	 */
+	private static function slug_asked( string $stored, string $desired, string $status ): string {
+		return '' !== $desired && $stored !== $desired && ! self::is_live( $status ) ? $desired : '';
+	}
+
+	/**
 	 * Takes a post out of the trash, for steadhand/restore-post, to $status. Only a post this agent trashed, and only while that trash
 	 * is still the current one (TrashRules::own_trash()). The marker keys are deleted once WordPress has restored the post.
 	 *
@@ -757,10 +828,15 @@ final class PostWriter {
 	 * make it a draft, the post is left live and steadhand_update_partial is returned. This backstop runs before the slug save
 	 * (restore_empty_slug()), so that save is made on the status the post really has, and it is held to $status (hold_status()).
 	 *
+	 * The slug is the one WordPress restores: the desired slug, which WordPress keeps while the post is trashed. For a draft or
+	 * pending status, a slug that another post now uses is changed to the one WordPress gives a published post, as in
+	 * unique_slug_guard(). The slug stored is returned, and slug_asked is the slug the restore asked for ('' when it was kept).
+	 *
 	 * @param int    $post_id The post ID.
 	 * @param string $status  The status to restore the post to.
-	 * @return array{status: string, restored_as: string}|\WP_Error The status the post has now, and the status WordPress gave it
-	 *                                                              before Steadhand set a draft.
+	 * @return array{status: string, restored_as: string, slug: string, slug_asked: string}|\WP_Error The status the post has now,
+	 *                                                              the status WordPress gave it before Steadhand set a draft, the
+	 *                                                              slug stored, and the slug the restore asked for.
 	 * @throws \LogicException When called outside a write.
 	 */
 	public static function untrash( int $post_id, string $status ): array|\WP_Error {
@@ -780,7 +856,8 @@ final class PostWriter {
 			return self::restore_draft_refusal();
 		}
 
-		$now = self::untrash_as( $post_id, $status );
+		$desired = self::desired_slug( $post_id );
+		$now     = self::untrash_as( $post_id, $status );
 		if ( null === $now ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
@@ -829,9 +906,13 @@ final class PostWriter {
 		self::restore_empty_slug( $post_id, $status );
 		self::forget_markers( $post_id );
 
+		$stored = self::stored_slug( $post_id );
+
 		return array(
 			'status'      => $now,
 			'restored_as' => $restored_as,
+			'slug'        => $stored,
+			'slug_asked'  => self::slug_asked( $stored, $desired, $now ),
 		);
 	}
 
@@ -1201,13 +1282,23 @@ final class PostWriter {
 			return $data;
 		};
 
+		$token                   = bin2hex( random_bytes( 16 ) );
+		$args                    = wp_slash( $data );
+		$args[ self::GUARD_KEY ] = $token;
+
 		add_filter( 'wp_insert_post_data', $restore, PHP_INT_MAX, 4 );
 		try {
 			return self::with_filters_added(
 				self::bracket_filters(),
 				static fn(): int|\WP_Error => self::with_revision_mirror(
-					(int) $post->ID,
-					static fn(): int|\WP_Error => wp_update_post( wp_slash( $data ), true )
+					$target_id,
+					static fn(): int|\WP_Error => self::with_slug_guard(
+						$target_id,
+						$post_type,
+						$token,
+						array_key_exists( 'post_name', $fields ),
+						static fn(): int|\WP_Error => wp_update_post( $args, true )
+					)
 				)
 			);
 		} finally {
@@ -1579,7 +1670,16 @@ final class PostWriter {
 			self::hold_status(
 				$post_id,
 				$status,
-				static fn(): mixed => self::keep_text_for( $before, static fn(): mixed => wp_untrash_post( $post_id ) )
+				static fn(): mixed => self::keep_text_for(
+					$before,
+					static fn(): mixed => self::with_slug_guard(
+						$post_id,
+						(string) $before->post_type,
+						null,
+						true,
+						static fn(): mixed => wp_untrash_post( $post_id )
+					)
+				)
 			);
 		} finally {
 			remove_filter( 'wp_untrash_post_status', $only, PHP_INT_MAX );
@@ -1699,6 +1799,139 @@ final class PostWriter {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Runs a save with the slug guard in place for the post being saved, when the save sets its slug. A save that does not set a
+	 * slug runs unchanged, so a slug the call did not send is never changed (SPEC section 5). The guard is removed in finally.
+	 *
+	 * @param int         $target_id The post being saved, or 0 for an insert.
+	 * @param string      $post_type The post's type.
+	 * @param string|null $token     The token the save passes to WordPress under GUARD_KEY, or null to match the target by ID.
+	 * @param bool        $applies   Whether the save sets the post's slug.
+	 * @param callable    $step      The save.
+	 * @return mixed What the save returned.
+	 */
+	private static function with_slug_guard( int $target_id, string $post_type, ?string $token, bool $applies, callable $step ): mixed {
+		if ( ! $applies ) {
+			return $step();
+		}
+
+		$guard = self::unique_slug_guard( $target_id, $post_type, $token );
+
+		add_filter( 'wp_insert_post_data', $guard, PHP_INT_MAX, 3 );
+		try {
+			return $step();
+		} finally {
+			remove_filter( 'wp_insert_post_data', $guard, PHP_INT_MAX );
+		}
+	}
+
+	/**
+	 * The filter that holds the slug of a draft, pending or auto-draft post to the one WordPress gives a published post.
+	 *
+	 * WordPress keeps a draft's slug as sent, because wp_unique_post_slug() returns it unchanged for those statuses. A draft can
+	 * then take the URL of a published post. So when a save holds one of those statuses and a non-empty slug, the slug becomes
+	 * held_slug(), which applies core's decision for a published post.
+	 *
+	 * The filter stays attached for the whole write and acts on every save that matches. It matches a save in one of two ways. A
+	 * save that goes through wp_insert_post() or wp_update_post() carries the token the caller passed under GUARD_KEY; WordPress
+	 * copies its arguments into the third argument of the filter and writes only the fields it names, so the token is never
+	 * stored. A restore (wp_untrash_post()) takes no token, so it is matched by the target's ID. There is no one-shot flag: a
+	 * copy of the save made by another filter, or a save of the same post from an action, is matched too, and each such save is
+	 * held the same way. That is harmless, because held_slug() excludes the post's own ID, so a slug that is already held does
+	 * not change again. The filter is removed in finally by with_slug_guard().
+	 *
+	 * @param int         $target_id The post being saved, or 0 for an insert, which has no ID until WordPress inserts it.
+	 * @param string      $post_type The post's type.
+	 * @param string|null $token     The token the save carries, or null to match by $target_id.
+	 * @return \Closure
+	 */
+	private static function unique_slug_guard( int $target_id, string $post_type, ?string $token ): \Closure {
+		return static function ( array $data, array $postarr, array $unsanitized_postarr ) use ( $target_id, $post_type, $token ): array {
+			if ( ( $data['post_type'] ?? null ) !== $post_type ) {
+				return $data;
+			}
+
+			$matched = null !== $token
+				? ( $unsanitized_postarr[ self::GUARD_KEY ] ?? null ) === $token
+				: (int) ( $postarr['ID'] ?? 0 ) === $target_id;
+			if ( ! $matched ) {
+				return $data;
+			}
+
+			// $data is slashed here, as core passes it. Core unslashes it after this filter.
+			$status = (string) ( $data['post_status'] ?? '' );
+			$slug   = wp_unslash( (string) ( $data['post_name'] ?? '' ) );
+			if ( '' === $slug || ! in_array( $status, self::DRAFT_LIKE, true ) ) {
+				return $data;
+			}
+
+			$data['post_name'] = wp_slash( self::held_slug( $slug, $target_id, $post_type, (int) ( $data['post_parent'] ?? 0 ) ) );
+
+			return $data;
+		};
+	}
+
+	/**
+	 * The slug a published post of this type would get, as WordPress decides it, for a draft that must not take a live URL.
+	 *
+	 * Core's check for a post compares only with posts of its type, and its check for a page only with pages (and attachments). But
+	 * WordPress resolves a page path, and a post name, in ways that cross types, so a draft can take a live URL in another type:
+	 * - a root page path is read with no status clause before a post name, and draft and pending pages are protected statuses, so
+	 *   the rewrite does not skip them. A draft root page can therefore take a live post's address;
+	 * - a page below a parent is read as parent/slug, again with no status clause, through get_page_by_path(). A draft child page
+	 *   can take the address of a live post under a verbose structure such as /%category%/%postname%/.
+	 * So for every draft-like post of a hierarchical type, the candidate is also checked against each public flat type (flat_types()).
+	 * The checks are repeated, own type first, until one full pass changes nothing. That settles it, because each change only adds
+	 * a suffix. If it has not settled after MAX_SLUG_PASSES passes, the result is '', and the post is stored with no slug (a draft
+	 * may have none, and WordPress gives a slug when it is published).
+	 *
+	 * @param string $slug        The slug the save held.
+	 * @param int    $target_id   The post's ID, or 0 for an insert.
+	 * @param string $post_type   The post's type.
+	 * @param int    $post_parent The post's parent.
+	 * @return string The slug to store.
+	 */
+	private static function held_slug( string $slug, int $target_id, string $post_type, int $post_parent ): string {
+		$flat      = self::flat_types( $post_type );
+		$candidate = $slug;
+
+		for ( $pass = 0; $pass < self::MAX_SLUG_PASSES; ++$pass ) {
+			$before    = $candidate;
+			$candidate = wp_unique_post_slug( $candidate, $target_id, 'publish', $post_type, $post_parent );
+			foreach ( $flat as $flat_type ) {
+				$candidate = wp_unique_post_slug( $candidate, $target_id, 'publish', $flat_type, 0 );
+			}
+
+			if ( $candidate === $before ) {
+				return $candidate;
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * The flat (non-hierarchical) public post types whose slugs a draft of a hierarchical type must not take, or none for a flat type.
+	 * 'post' is always included. Attachments are left out.
+	 *
+	 * @param string $post_type The post's type.
+	 * @return string[]
+	 */
+	private static function flat_types( string $post_type ): array {
+		if ( ! is_post_type_hierarchical( $post_type ) ) {
+			return array();
+		}
+
+		$types = array( 'post' );
+		foreach ( get_post_types( array( 'public' => true ), 'names' ) as $name ) {
+			if ( 'attachment' !== $name && 'post' !== $name && ! is_post_type_hierarchical( $name ) ) {
+				$types[] = $name;
+			}
+		}
+
+		return $types;
 	}
 
 	/**
