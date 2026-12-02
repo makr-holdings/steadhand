@@ -131,6 +131,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 = Unreleased =
 * Security: a draft, pending or auto-draft post no longer keeps a slug that another post of its type uses (in any status). For a page, it is also checked against posts and other public post types that are not hierarchical, so a draft page cannot take a live post's address. The post gets the slug WordPress would give a published post, and the call warns. A slug can take more than one suffix (for example x-2-2). Drafts that already had a clashing slug are not changed, and a call that sends no slug changes none.
+* Security: steadhand-get-rendered omits more blocks that could show data an agent may not read: navigation blocks naming a menu that is not a published navigation menu (also through navigationMenuId), term blocks for taxonomies that are not on the allowlist, query loops over post types that are not on the allowlist, the calendar block, and the comment form's logout link. Rendering no longer creates a navigation menu or stores the calendar option.
 
 = 0.5.1 =
 * steadhand-update-menu reports an item's order as steadhand-get-menu does: the position the item is listed at, not the stored menu order.

@@ -11,7 +11,9 @@ namespace Steadhand\Tests\Integration;
 
 /**
  * Covers the render guards for legacy widgets, post-meta bindings, breadcrumbs, author links and bios, video dimensions,
- * and navigation links bound to posts or terms (SPEC §5, §14.1). Each negative test names data the agent may not read,
+ * and navigation links bound to posts or terms (SPEC §5, §14.1). It also covers the guards for navigation menus named
+ * by ref or navigationMenuId, the fallback menu and calendar writes, term blocks, query loops and comment forms. Each
+ * negative test names data the agent may not read,
  * with a marker string that must not render. Each has a positive control in the same post, so an empty render cannot
  * pass by accident.
  *
@@ -41,7 +43,19 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	private const PRIVATE_TAXONOMY = 'steadhand_secret_tax';
 
 	/**
-	 * Removes the registered meta key, the widget options and the sidebar assignments this class sets.
+	 * A public post type that is not on the post type allowlist (the query tests register it). Its posts are public, so
+	 * core's query block reads them.
+	 */
+	private const PUBLIC_TYPE = 'steadhand_pub_test';
+
+	/**
+	 * A block type this class registers to make a render throw.
+	 */
+	private const THROWING_BLOCK = 'steadhand/probe-throws';
+
+	/**
+	 * Removes the registered meta key, the widget options, the sidebar assignments and the types and taxonomies this
+	 * class registers.
 	 */
 	protected function tearDown(): void {
 		unregister_meta_key( 'post', self::META_KEY );
@@ -49,6 +63,15 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		delete_option( 'widget_text' );
 		delete_option( 'widget_media_gallery' );
 		wp_set_sidebars_widgets( array() );
+		if ( post_type_exists( self::PUBLIC_TYPE ) ) {
+			unregister_post_type( self::PUBLIC_TYPE );
+		}
+		if ( taxonomy_exists( self::PRIVATE_TAXONOMY ) ) {
+			unregister_taxonomy( self::PRIVATE_TAXONOMY );
+		}
+		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::THROWING_BLOCK ) ) {
+			unregister_block_type( self::THROWING_BLOCK );
+		}
 
 		parent::tearDown();
 	}
@@ -800,6 +823,680 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 				$this->max_priority_callbacks( 'render_block' ),
 			),
 			'The guards must be removed after the render.'
+		);
+	}
+
+	/**
+	 * Registers the private taxonomy the term tests use: not public, so Taxonomies::allowed() leaves it out.
+	 */
+	private function register_private_taxonomy(): void {
+		register_taxonomy(
+			self::PRIVATE_TAXONOMY,
+			'post',
+			array(
+				'public'             => false,
+				'publicly_queryable' => false,
+			)
+		);
+	}
+
+	/**
+	 * Creates a term and assigns it to a new published post, so that tag clouds and category lists with hide-empty on
+	 * still show it.
+	 *
+	 * @param string $taxonomy    Taxonomy name.
+	 * @param string $name        Term name (a marker).
+	 * @param string $description Term description (a marker).
+	 */
+	private function assigned_term( string $taxonomy, string $name, string $description ): int {
+		$term = self::factory()->term->create(
+			array(
+				'taxonomy'    => $taxonomy,
+				'name'        => $name,
+				'description' => $description,
+			)
+		);
+		wp_set_object_terms( $this->admin_post(), array( $term ), $taxonomy );
+
+		return $term;
+	}
+
+	/**
+	 * Registers the public post type the query tests use.
+	 */
+	private function register_public_type(): void {
+		register_post_type(
+			self::PUBLIC_TYPE,
+			array(
+				'public'   => true,
+				'label'    => 'Steadhand public test',
+				'supports' => array( 'title', 'editor' ),
+			)
+		);
+	}
+
+	/**
+	 * A core/query block with a post title loop. The attributes are the query object, or null for a block with no
+	 * query attribute at all.
+	 *
+	 * @param array<string, mixed>|null $query Query object, or null for no query attribute.
+	 */
+	private function query_loop( ?array $query ): string {
+		$attributes = null === $query ? '' : ' ' . wp_json_encode( array( 'query' => $query ) );
+
+		return '<!-- wp:query' . $attributes . ' --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --></div><!-- /wp:query -->';
+	}
+
+	/**
+	 * Counts the navigation menu posts of every status.
+	 */
+	private function navigation_post_count(): int {
+		return count(
+			get_posts(
+				array(
+					'post_type'   => 'wp_navigation',
+					'post_status' => 'any',
+					'numberposts' => -1,
+					'fields'      => 'ids',
+				)
+			)
+		);
+	}
+
+	/**
+	 * A navigation block with a navigationMenuId attribute, pointing at a post of the non-allowed type, prints that
+	 * post's blocks, because core copies the attribute into ref and checks only that the post is published.
+	 */
+	public function test_a_navigation_block_with_a_navigation_menu_id_of_a_secret_post_renders_nothing_of_it(): void {
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'    => self::SECRET_TYPE,
+				'post_status'  => 'publish',
+				'post_content' => $this->paragraph( 'SECRET-NAVMENUID-BODY-7731' ),
+			)
+		);
+
+		$html = $this->rendered(
+			'<!-- wp:navigation {"navigationMenuId":' . $secret . '} /-->' . "\n\n" . $this->paragraph( 'CONTROL-NAVMENUID-SECRET' )
+		);
+
+		$this->assertStringNotContainsString( 'SECRET-NAVMENUID-BODY-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAVMENUID-SECRET', $html );
+	}
+
+	/**
+	 * A navigationMenuId that is a string is not a JSON integer, so the block is omitted, even when the string names a
+	 * published navigation menu.
+	 */
+	public function test_a_navigation_menu_id_that_is_a_string_omits_the_block(): void {
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$menu = $this->admin_post(
+			array(
+				'post_type'    => 'wp_navigation',
+				'post_title'   => 'String menu',
+				'post_content' => '<!-- wp:navigation-link {"label":"STRING-MENU-LINK-7731","url":"https://example.org/string-7731"} /-->',
+			)
+		);
+
+		$html = $this->rendered(
+			'<!-- wp:navigation {"navigationMenuId":"' . $menu . '"} /-->' . "\n\n" . $this->paragraph( 'CONTROL-NAVMENUID-STRING' )
+		);
+
+		$this->assertStringNotContainsString( 'STRING-MENU-LINK-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAVMENUID-STRING', $html );
+	}
+
+	/**
+	 * A navigationMenuId that is an array is omitted, as is a ref that is a string.
+	 */
+	public function test_a_navigation_menu_id_that_is_an_array_or_a_ref_that_is_a_string_omits_the_block(): void {
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$menu = $this->admin_post(
+			array(
+				'post_type'    => 'wp_navigation',
+				'post_title'   => 'Array menu',
+				'post_content' => '<!-- wp:navigation-link {"label":"ARRAY-MENU-LINK-7731","url":"https://example.org/array-7731"} /-->',
+			)
+		);
+
+		$html = $this->rendered(
+			'<!-- wp:navigation {"navigationMenuId":[' . $menu . ']} /-->' . "\n\n"
+			. '<!-- wp:navigation {"ref":"' . $menu . '"} /-->' . "\n\n"
+			. $this->paragraph( 'CONTROL-NAVMENUID-ARRAY' )
+		);
+
+		$this->assertStringNotContainsString( 'ARRAY-MENU-LINK-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAVMENUID-ARRAY', $html );
+	}
+
+	/**
+	 * Control: a navigationMenuId that names a published navigation menu still renders its links.
+	 */
+	public function test_a_navigation_menu_id_that_names_a_published_navigation_menu_renders_its_links(): void {
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$menu = $this->admin_post(
+			array(
+				'post_type'    => 'wp_navigation',
+				'post_title'   => 'Published menu',
+				'post_content' => '<!-- wp:navigation-link {"label":"NAVMENUID-CONTROL-LINK-7731","url":"https://example.org/control-7731"} /-->',
+			)
+		);
+
+		$html = $this->rendered( '<!-- wp:navigation {"navigationMenuId":' . $menu . '} /-->' );
+
+		$this->assertStringContainsString( 'NAVMENUID-CONTROL-LINK-7731', $html );
+	}
+
+	/**
+	 * A draft navigation menu named by navigationMenuId renders nothing: core checks the status, and so does the guard.
+	 */
+	public function test_a_navigation_menu_id_that_names_a_draft_navigation_menu_renders_nothing(): void {
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$menu = $this->admin_post(
+			array(
+				'post_type'    => 'wp_navigation',
+				'post_status'  => 'draft',
+				'post_title'   => 'Draft menu',
+				'post_content' => '<!-- wp:navigation-link {"label":"DRAFT-MENU-LINK-7731","url":"https://example.org/draft-7731"} /-->',
+			)
+		);
+
+		$html = $this->rendered( '<!-- wp:navigation {"navigationMenuId":' . $menu . '} /-->' . "\n\n" . $this->paragraph( 'CONTROL-NAVMENUID-DRAFT' ) );
+
+		$this->assertStringNotContainsString( 'DRAFT-MENU-LINK-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAVMENUID-DRAFT', $html );
+	}
+
+	/**
+	 * A navigation block with no menu, while a classic menu is assigned to a location, makes core create a published
+	 * wp_navigation post from that menu (WP_Navigation_Fallback::get_fallback()). Rendering must create none.
+	 */
+	public function test_a_navigation_block_with_no_menu_creates_no_navigation_post_and_leaves_no_filter(): void {
+		$this->require_block( 'core/navigation' );
+		$menu = wp_create_nav_menu( 'Steadhand probe menu' );
+		wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-title'  => 'CLASSIC-MENU-LINK-7731',
+				'menu-item-url'    => 'https://example.org/classic-7731',
+				'menu-item-status' => 'publish',
+				'menu-item-type'   => 'custom',
+			)
+		);
+		set_theme_mod( 'nav_menu_locations', array( 'primary' => $menu ) );
+		$this->act_as_agent();
+		$this->assertSame( 0, $this->navigation_post_count(), 'The test starts with no navigation posts.' );
+
+		$html = $this->rendered( "<!-- wp:navigation /-->\n\n" . $this->paragraph( 'CONTROL-NO-NAVIGATION-MENU' ) );
+
+		$this->assertSame( 0, $this->navigation_post_count(), 'Rendering must not create a navigation post.' );
+		$this->assertFalse( has_filter( 'wp_navigation_should_create_fallback' ), 'The guard must not stay attached.' );
+		$this->assertStringContainsString( 'CONTROL-NO-NAVIGATION-MENU', $html );
+	}
+
+	/**
+	 * Core's calendar block stores whether the site has published posts, when the option is missing. A published post
+	 * means that a write would store a value, so the option must stay missing.
+	 */
+	public function test_a_calendar_block_writes_no_option(): void {
+		$this->require_block( 'core/calendar' );
+		// Core stores this option whenever a post is published (transition_post_status), so the post is created first and
+		// the option cleared after it, leaving the render as the only thing that could write it.
+		$post = $this->admin_post( array( 'post_content' => "<!-- wp:calendar /-->\n\n" . $this->paragraph( 'CONTROL-CALENDAR' ) ) );
+		delete_option( 'wp_calendar_block_has_published_posts' );
+		$this->act_as_agent();
+
+		$html = $this->output( self::TOOL_NAME, array( 'id' => $post ) )['html'];
+
+		$this->assertSame( 'MISSING', get_option( 'wp_calendar_block_has_published_posts', 'MISSING' ), 'Rendering must not store the option.' );
+		$this->assertStringContainsString( 'CONTROL-CALENDAR', $html );
+	}
+
+	/**
+	 * A categories block that names a private taxonomy prints the names and descriptions of its terms.
+	 */
+	public function test_terms_query_on_a_private_taxonomy_renders_no_term_name_or_description(): void {
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->act_as_agent();
+		$this->register_private_taxonomy();
+		$this->assigned_term( self::PRIVATE_TAXONOMY, 'SECRET-TERM-NAME-7731', 'SECRET-TERM-DESC-7731' );
+
+		$html = $this->rendered(
+			'<!-- wp:terms-query {"termQuery":{"perPage":10,"taxonomy":"' . self::PRIVATE_TAXONOMY . '","order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":false}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- wp:term-description /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->'
+			. "\n\n" . $this->paragraph( 'CONTROL-TERMS-QUERY-PRIVATE' )
+		);
+
+		$this->assertStringNotContainsString( 'SECRET-TERM-NAME-7731', $html );
+		$this->assertStringNotContainsString( 'SECRET-TERM-DESC-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-TERMS-QUERY-PRIVATE', $html );
+	}
+
+	/**
+	 * Categories and tag clouds that name a private taxonomy print nothing of its terms.
+	 */
+	public function test_categories_and_tag_cloud_on_a_private_taxonomy_render_no_term(): void {
+		$this->require_block( 'core/categories' );
+		$this->require_block( 'core/tag-cloud' );
+		$this->act_as_agent();
+		$this->register_private_taxonomy();
+		$this->assigned_term( self::PRIVATE_TAXONOMY, 'SECRET-LIST-NAME-7731', 'SECRET-LIST-DESC-7731' );
+
+		$html = $this->rendered(
+			'<!-- wp:categories {"taxonomy":"' . self::PRIVATE_TAXONOMY . '","showEmpty":true} /-->' . "\n\n"
+			. '<!-- wp:tag-cloud {"taxonomy":"' . self::PRIVATE_TAXONOMY . '"} /-->' . "\n\n"
+			. $this->paragraph( 'CONTROL-LIST-PRIVATE' )
+		);
+
+		$this->assertStringNotContainsString( 'SECRET-LIST-NAME-7731', $html );
+		$this->assertStringNotContainsString( 'SECRET-LIST-DESC-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-LIST-PRIVATE', $html );
+	}
+
+	/**
+	 * Post terms that name a private taxonomy print nothing of its terms. Core would already refuse a taxonomy that is
+	 * not publicly queryable, so this uses a public taxonomy that is attached to no allowed post type.
+	 */
+	public function test_post_terms_on_a_taxonomy_attached_to_no_allowed_type_render_no_term(): void {
+		$this->require_block( 'core/post-terms' );
+		$this->act_as_agent();
+		$taxonomy = 'steadhand_public_secret_tax';
+		register_taxonomy( $taxonomy, self::SECRET_TYPE, array( 'public' => true ) );
+
+		try {
+			$term = self::factory()->term->create(
+				array(
+					'taxonomy' => $taxonomy,
+					'name'     => 'SECRET-POST-TERM-7731',
+				)
+			);
+			$post = $this->admin_post(
+				array(
+					'post_content' => '<!-- wp:post-terms {"term":"' . $taxonomy . '"} /-->' . "\n\n" . $this->paragraph( 'CONTROL-POST-TERMS' ),
+				)
+			);
+			wp_set_object_terms( $post, array( $term ), $taxonomy );
+
+			$html = $this->output( self::TOOL_NAME, array( 'id' => $post ) )['html'];
+		} finally {
+			unregister_taxonomy( $taxonomy );
+		}
+
+		$this->assertStringNotContainsString( 'SECRET-POST-TERM-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-POST-TERMS', $html );
+	}
+
+	/**
+	 * Control: terms on the category and post_tag taxonomies, the allowed ones, still render with their names and
+	 * descriptions, in terms-query, categories and tag clouds.
+	 */
+	public function test_term_blocks_on_category_still_render_a_public_term(): void {
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->require_block( 'core/categories' );
+		$this->require_block( 'core/tag-cloud' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'PUBLIC-CATEGORY-7731', 'PUBLIC-CATEGORY-DESC-7731' );
+
+		$html = $this->rendered(
+			'<!-- wp:terms-query {"termQuery":{"perPage":10,"taxonomy":"category","order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":false}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- wp:term-description /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->'
+			. "\n\n" . '<!-- wp:categories {"taxonomy":"category","showEmpty":true} /-->'
+			. "\n\n" . '<!-- wp:tag-cloud {"taxonomy":"category"} /-->'
+		);
+
+		$this->assertStringContainsString( 'PUBLIC-CATEGORY-7731', $html );
+		$this->assertStringContainsString( 'PUBLIC-CATEGORY-DESC-7731', $html );
+	}
+
+	/**
+	 * Control: with no taxonomy attribute, categories and terms-query use the default, category, and it renders.
+	 */
+	public function test_term_blocks_with_no_taxonomy_attribute_use_the_default_category(): void {
+		$this->require_block( 'core/categories' );
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'DEFAULT-CATEGORY-7731', 'DEFAULT-CATEGORY-DESC-7731' );
+
+		$html = $this->rendered(
+			'<!-- wp:categories /-->' . "\n\n"
+			. '<!-- wp:terms-query --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->'
+		);
+
+		$this->assertStringContainsString( 'DEFAULT-CATEGORY-7731', $html );
+	}
+
+	/**
+	 * A taxonomy attribute that is an array or an integer is not a taxonomy name, so each block is omitted. The
+	 * terms-query whose termQuery has no taxonomy key is omitted too, because core would not restrict its query.
+	 */
+	public function test_a_term_block_with_a_taxonomy_that_is_not_a_string_renders_nothing(): void {
+		$this->require_block( 'core/categories' );
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'NONSTRING-CATEGORY-7731', 'NONSTRING-CATEGORY-DESC-7731' );
+
+		$html = $this->rendered(
+			'<!-- wp:categories {"taxonomy":["category"],"showEmpty":true} /-->' . "\n\n"
+			. '<!-- wp:categories {"taxonomy":5,"showEmpty":true} /-->' . "\n\n"
+			. '<!-- wp:terms-query {"termQuery":{"perPage":10,"taxonomy":["category"],"order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":false}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->' . "\n\n"
+			. '<!-- wp:terms-query {"termQuery":{"perPage":10,"order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":false}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->' . "\n\n"
+			. $this->paragraph( 'CONTROL-NONSTRING-TAXONOMY' )
+		);
+
+		$this->assertStringNotContainsString( 'NONSTRING-CATEGORY-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NONSTRING-TAXONOMY', $html );
+	}
+
+	/**
+	 * A terms-query with inherit set reads the taxonomy of the page's own query, so it is omitted.
+	 */
+	public function test_a_terms_query_with_inherit_renders_nothing(): void {
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'INHERIT-CATEGORY-7731', 'INHERIT-CATEGORY-DESC-7731' );
+
+		$html = $this->rendered(
+			'<!-- wp:terms-query {"termQuery":{"perPage":10,"taxonomy":"category","order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":true}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->'
+			. "\n\n" . $this->paragraph( 'CONTROL-TERMS-INHERIT' )
+		);
+
+		$this->assertStringNotContainsString( 'INHERIT-CATEGORY-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-TERMS-INHERIT', $html );
+	}
+
+	/**
+	 * The term blocks that read a term's ID and taxonomy from context have no source for it outside a terms-query, so a
+	 * stand-alone one renders nothing.
+	 */
+	public function test_a_term_name_outside_a_terms_query_renders_nothing(): void {
+		$this->require_block( 'core/term-name' );
+		$this->act_as_agent();
+
+		$html = $this->rendered( "<!-- wp:term-name /-->\n\n" . $this->paragraph( 'CONTROL-STANDALONE-TERM' ) );
+
+		$this->assertStringNotContainsString( 'wp-block-term-name', $html );
+		$this->assertStringContainsString( 'CONTROL-STANDALONE-TERM', $html );
+	}
+
+	/**
+	 * A query loop over a public post type that is not on the post type allowlist prints the titles of its posts.
+	 */
+	public function test_a_query_loop_over_a_type_off_the_allowlist_renders_no_title(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->register_public_type();
+		$this->admin_post(
+			array(
+				'post_type'  => self::PUBLIC_TYPE,
+				'post_title' => 'OFFLIST-QUERY-TITLE-7731',
+			)
+		);
+		$this->act_as_agent();
+
+		$html = $this->rendered(
+			$this->query_loop(
+				array(
+					'postType' => self::PUBLIC_TYPE,
+					'inherit'  => false,
+					'perPage'  => 10,
+				)
+			) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-OFFLIST' )
+		);
+
+		$this->assertStringNotContainsString( 'OFFLIST-QUERY-TITLE-7731', $html );
+		$this->assertStringNotContainsString( 'wp-block-query', $html );
+		$this->assertStringContainsString( 'CONTROL-QUERY-OFFLIST', $html );
+	}
+
+	/**
+	 * A query with a postType that is an array is not a type name, so the block is omitted. Core would read it as "post".
+	 */
+	public function test_a_query_with_a_post_type_that_is_an_array_renders_nothing(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'ARRAY-TYPE-QUERY-TITLE-7731' ) );
+
+		$html = $this->rendered(
+			$this->query_loop(
+				array(
+					'postType' => array( 'post' ),
+					'inherit'  => false,
+					'perPage'  => 10,
+				)
+			) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-ARRAY-TYPE' )
+		);
+
+		$this->assertStringNotContainsString( 'ARRAY-TYPE-QUERY-TITLE-7731', $html );
+		$this->assertStringNotContainsString( 'wp-block-query', $html );
+		$this->assertStringContainsString( 'CONTROL-QUERY-ARRAY-TYPE', $html );
+	}
+
+	/**
+	 * A query with inherit set reads the page's own query, so it is omitted.
+	 */
+	public function test_a_query_with_inherit_renders_nothing(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+
+		$html = $this->rendered(
+			$this->query_loop(
+				array(
+					'postType' => 'post',
+					'inherit'  => true,
+					'perPage'  => 10,
+				)
+			) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-INHERIT' )
+		);
+
+		$this->assertStringNotContainsString( 'wp-block-query', $html );
+		$this->assertStringContainsString( 'CONTROL-QUERY-INHERIT', $html );
+	}
+
+	/**
+	 * A query block with no query attribute has core's default, inherit true, so it is omitted.
+	 */
+	public function test_a_query_block_with_no_query_attribute_renders_nothing(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+
+		$html = $this->rendered( $this->query_loop( null ) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-NO-ATTRIBUTE' ) );
+
+		$this->assertStringNotContainsString( 'wp-block-query', $html );
+		$this->assertStringContainsString( 'CONTROL-QUERY-NO-ATTRIBUTE', $html );
+	}
+
+	/**
+	 * A query that filters on a private taxonomy would show which allowed posts carry one of its terms, so it is omitted.
+	 */
+	public function test_a_query_that_filters_on_a_private_taxonomy_renders_nothing(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->register_private_taxonomy();
+		$term = self::factory()->term->create(
+			array(
+				'taxonomy' => self::PRIVATE_TAXONOMY,
+				'name'     => 'SECRET-QUERY-TERM-7731',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_title' => 'TAXQUERY-MEMBER-TITLE-7731',
+			)
+		);
+		wp_set_object_terms( $this->admin_post( array( 'post_title' => 'TAXQUERY-TAGGED-TITLE-7731' ) ), array( $term ), self::PRIVATE_TAXONOMY );
+
+		$html = $this->rendered(
+			$this->query_loop(
+				array(
+					'postType' => 'post',
+					'inherit'  => false,
+					'perPage'  => 10,
+					'taxQuery' => array( self::PRIVATE_TAXONOMY => array( $term ) ),
+				)
+			) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-PRIVATE-TAX' )
+		);
+
+		$this->assertStringNotContainsString( 'TAXQUERY-TAGGED-TITLE-7731', $html );
+		$this->assertStringNotContainsString( 'TAXQUERY-MEMBER-TITLE-7731', $html );
+		$this->assertStringNotContainsString( 'wp-block-query', $html );
+		$this->assertStringContainsString( 'CONTROL-QUERY-PRIVATE-TAX', $html );
+	}
+
+	/**
+	 * Control: a query over post renders its published posts, so the guard does not touch an allowed query.
+	 */
+	public function test_a_query_loop_over_posts_still_renders_an_allowed_published_post(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'ALLOWED-QUERY-TITLE-7731' ) );
+
+		$html = $this->rendered(
+			$this->query_loop(
+				array(
+					'postType' => 'post',
+					'inherit'  => false,
+					'perPage'  => 10,
+					'pages'    => 0,
+					'offset'   => 0,
+					'order'    => 'desc',
+					'orderBy'  => 'date',
+					'author'   => '',
+					'search'   => '',
+					'exclude'  => array(),
+					'sticky'   => '',
+					'taxQuery' => null,
+					'parents'  => array(),
+					'format'   => array(),
+				)
+			)
+		);
+
+		$this->assertStringContainsString( 'ALLOWED-QUERY-TITLE-7731', $html );
+	}
+
+	/**
+	 * The post-comments form prints a "logged in as" line with a logout link and its nonce, on a post with comments open.
+	 */
+	public function test_the_post_comments_form_prints_no_logout_link_or_nonce(): void {
+		$this->require_block( 'core/post-comments-form' );
+		$this->act_as_agent();
+
+		$html = $this->rendered(
+			'<!-- wp:post-comments-form /-->' . "\n\n" . $this->paragraph( 'CONTROL-COMMENT-FORM' ),
+			array( 'comment_status' => 'open' )
+		);
+
+		$this->assertStringNotContainsString( 'action=logout', $html );
+		$this->assertStringNotContainsString( '_wpnonce', $html );
+		$this->assertStringContainsString( 'CONTROL-COMMENT-FORM', $html );
+	}
+
+	/**
+	 * Legacy core/comments calls comment_form() through comments_template(), which prints the same logout link.
+	 */
+	public function test_legacy_comments_print_no_logout_link_or_nonce(): void {
+		$this->require_block( 'core/comments' );
+		// Two things keep comments_template() from printing a form here, so the test sets both for its own render, and
+		// restores them after. It returns at once unless the page is a single post or $withcomments is set (the global a
+		// theme's single template sets; a REST render is neither). The test theme's comments.php prints nothing, so the
+		// comments_template filter points it at CommentFormTemplate.php, which calls comment_form() and nothing else.
+		// Without both, the block prints nothing, and the test would pass with or without the guard.
+		global $withcomments;
+		$previous        = $withcomments;
+		$withcomments    = true; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Core's own switch for comments_template().
+		$template_filter = static fn(): string => __DIR__ . '/CommentFormTemplate.php';
+		add_filter( 'comments_template', $template_filter, PHP_INT_MAX );
+		$post            = $this->admin_post(
+			array(
+				'post_content'   => '<!-- wp:comments {"legacy":true} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LEGACY-COMMENTS' ),
+				'comment_status' => 'open',
+			)
+		);
+		$this->act_as_agent();
+
+		try {
+			$html = $this->output( self::TOOL_NAME, array( 'id' => $post ) )['html'];
+		} finally {
+			remove_filter( 'comments_template', $template_filter, PHP_INT_MAX );
+			$withcomments = $previous; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the global set above.
+		}
+
+		$this->assertStringContainsString( 'class="comment-form', $html, 'The legacy comment form must render, or the test proves nothing.' );
+		$this->assertStringNotContainsString( 'action=logout', $html );
+		$this->assertStringNotContainsString( '_wpnonce', $html );
+		$this->assertStringContainsString( 'CONTROL-LEGACY-COMMENTS', $html );
+	}
+
+	/**
+	 * The comments block, not legacy, renders its inner blocks, and the comment form among them is omitted.
+	 */
+	public function test_the_comments_block_with_an_inner_comment_form_prints_no_logout_link_or_nonce(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/post-comments-form' );
+		$this->act_as_agent();
+
+		$html = $this->rendered(
+			'<!-- wp:comments --><div class="wp-block-comments"><!-- wp:post-comments-form /--></div><!-- /wp:comments -->' . "\n\n" . $this->paragraph( 'CONTROL-COMMENTS-INNER' ),
+			array( 'comment_status' => 'open' )
+		);
+
+		$this->assertStringNotContainsString( 'action=logout', $html );
+		$this->assertStringNotContainsString( '_wpnonce', $html );
+		$this->assertStringContainsString( 'CONTROL-COMMENTS-INNER', $html );
+	}
+
+	/**
+	 * A render that throws inside a block callback still removes every guard, including the new ones.
+	 */
+	public function test_no_new_guard_is_left_attached_after_a_block_throws(): void {
+		$this->act_as_agent();
+		register_block_type(
+			self::THROWING_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					throw new \RuntimeException( 'PROBE-THROW-DETAIL' );
+				},
+			)
+		);
+		$hooks  = array( 'wp_navigation_should_create_fallback', 'comment_form_logged_in' );
+		$before = array_merge(
+			array(
+				$this->max_priority_callbacks( 'pre_render_block' ),
+				$this->max_priority_callbacks( 'render_block' ),
+			),
+			array_map( 'has_filter', $hooks )
+		);
+		$id     = $this->admin_post( array( 'post_content' => '<!-- wp:paragraph --><p>CONTROL-THROW</p><!-- /wp:paragraph --><!-- wp:' . self::THROWING_BLOCK . ' /-->' ) );
+
+		$result = $this->tool_result( self::TOOL_NAME, array( 'id' => $id ) );
+
+		$this->refusal_text( $result );
+		$this->assertStringNotContainsString( 'PROBE-THROW-DETAIL', wp_json_encode( $result ) );
+		$this->assertSame(
+			$before,
+			array_merge(
+				array(
+					$this->max_priority_callbacks( 'pre_render_block' ),
+					$this->max_priority_callbacks( 'render_block' ),
+				),
+				array_map( 'has_filter', $hooks )
+			),
+			'Every guard must be removed after a render that throws.'
 		);
 	}
 }
