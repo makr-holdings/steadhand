@@ -448,6 +448,9 @@ final class UndoChange extends Ability {
 		$evaluated       = $this->evaluated;
 		$this->evaluated = null;
 
+		// The post's cache is cleaned before the first check, so the checks read the post as it is now.
+		$this->clean_entry_post( $entry_id );
+
 		// The direct call the guardrails checked must be the one that is written. A change made since, or a read that fails now,
 		// refuses the undo before anything is written.
 		if ( ! $this->evaluated_as_now( $entry_id, $evaluated ) ) {
@@ -473,6 +476,18 @@ final class UndoChange extends Ability {
 			UndoRules::KIND_FEATURED => $this->restore_featured( $entry_id, $row ),
 			default             => $this->restore_text( $entry_id, $row ),
 		};
+	}
+
+	/**
+	 * Cleans the object cache of the post an entry is about, when the entry is a post's. Nothing is written.
+	 *
+	 * @param int $entry_id Change-log entry ID.
+	 */
+	private function clean_entry_post( int $entry_id ): void {
+		$row = $this->logger->find_any( $entry_id );
+		if ( null !== $row && 'post' === (string) $row['object_type'] && (int) $row['object_id'] > 0 ) {
+			clean_post_cache( (int) $row['object_id'] );
+		}
 	}
 
 	/**
@@ -517,7 +532,10 @@ final class UndoChange extends Ability {
 			return $refusal;
 		}
 
-		$saved = PostWriter::restore( $post_id, $expected, $restore );
+		// The object check, run by the writer on the post it has just read: the same check as the entry's own.
+		$still_allowed = fn( \WP_Post $post ): bool => $post->ID === $post_id && $this->authorize_object( array( 'id' => $entry_id ) );
+
+		$saved = PostWriter::restore( $post_id, $expected, $restore, $still_allowed );
 		if ( is_wp_error( $saved ) ) {
 			if ( in_array( $saved->get_error_code(), array( 'steadhand_refused_changed_since', 'steadhand_forbidden', 'steadhand_update_partial' ), true ) ) {
 				return $saved;

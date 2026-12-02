@@ -355,7 +355,7 @@ final class EditBlocksSafetyTest extends PostWriteTestCase {
 		kses_remove_filters();
 
 		$this->in_write(
-			static fn() => PostWriter::update( $post, array( 'post_content' => '<p>x</p><script>alert(1)</script>' ) )
+			static fn() => PostWriter::update( $post, array( 'post_content' => '<p>x</p><script>alert(1)</script>' ), static fn(): bool => true )
 		);
 
 		$this->assertStringNotContainsString( '<script', get_post( $post )->post_content, 'The update save must filter the content it writes.' );

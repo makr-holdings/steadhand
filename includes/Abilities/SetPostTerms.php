@@ -561,6 +561,8 @@ final class SetPostTerms extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		// The cache is cleaned before the first check, so the check reads the post as it is now.
+		clean_post_cache( (int) $input['id'] );
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}

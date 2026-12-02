@@ -256,15 +256,22 @@ final class RestorePost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		$post_id = (int) $input['id'];
+
+		// The cache is cleaned before the first check, so the check reads the post as it is now.
+		clean_post_cache( $post_id );
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
 
-		$post_id  = (int) $input['id'];
 		$previous = TrashRules::stored_status( $post_id ) ?? '';
 		$target   = $this->target_status( $previous );
 
-		$restored = PostWriter::untrash( $post_id, $target['status'] );
+		$restored = PostWriter::untrash(
+			$post_id,
+			$target['status'],
+			fn( \WP_Post $post ): bool => $post->ID === $post_id && $this->authorize_object( $input )
+		);
 		if ( is_wp_error( $restored ) ) {
 			return $restored;
 		}

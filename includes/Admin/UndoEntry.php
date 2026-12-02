@@ -415,8 +415,14 @@ final class UndoEntry extends Ability implements AdminAction {
 		$restore  = UndoRules::text_of( $before );
 		$expected = UndoRules::text_of( $after );
 
-		$saved = PostWriter::restore( $post_id, $expected, $restore );
+		// The writer runs check() again on the post it has just read, uncached, through $still_allowed. A refusal from it is passed on.
+		$refusal = null;
+		$saved   = PostWriter::restore( $post_id, $expected, $restore, $this->still_allowed( $entry_id, $post_id, $refusal ) );
 		if ( is_wp_error( $saved ) ) {
+			if ( null !== $refusal ) {
+				return $refusal;
+			}
+
 			if ( in_array( $saved->get_error_code(), array( 'steadhand_refused_changed_since', 'steadhand_forbidden', 'steadhand_update_partial' ), true ) ) {
 				return $saved;
 			}

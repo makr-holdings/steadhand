@@ -272,7 +272,7 @@ final class PostWriterSpliceTest extends PostWriteTestCase {
 		$before = $this->row( $post );
 
 		try {
-			PostWriter::splice( $post, hash( 'sha256', (string) $before['post_content'] ), array(), hash( 'sha256', '' ) );
+			PostWriter::splice( $post, hash( 'sha256', (string) $before['post_content'] ), array(), hash( 'sha256', '' ), static fn(): bool => true );
 			$this->fail( 'splice must refuse to run outside a write.' );
 		} catch ( \LogicException $error ) {
 			unset( $error );
@@ -295,7 +295,7 @@ final class PostWriterSpliceTest extends PostWriteTestCase {
 		);
 
 		$result = $this->in_write(
-			static fn() => PostWriter::splice( $post, hash( 'sha256', 'something else' ), $segments, hash( 'sha256', '' ) )
+			static fn() => PostWriter::splice( $post, hash( 'sha256', 'something else' ), $segments, hash( 'sha256', '' ), static fn(): bool => true )
 		);
 
 		$this->assertSame( 'steadhand_refused_content_changed', $this->refusal_code( $result ) );
@@ -321,7 +321,7 @@ final class PostWriterSpliceTest extends PostWriteTestCase {
 		);
 
 		$result = $this->in_write(
-			static fn() => PostWriter::splice( $post, hash( 'sha256', $stored ), $segments, hash( 'sha256', (string) PostWriter::assemble( $post, $stored, $segments ) ) )
+			static fn() => PostWriter::splice( $post, hash( 'sha256', $stored ), $segments, hash( 'sha256', (string) PostWriter::assemble( $post, $stored, $segments ) ), static fn(): bool => true )
 		);
 
 		$this->assertSame( $post, $result );
@@ -370,7 +370,7 @@ final class PostWriterSpliceTest extends PostWriteTestCase {
 		}
 		add_action( 'save_post', $listener );
 		try {
-			$this->in_write( static fn() => PostWriter::splice( $post, hash( 'sha256', $stored ), $segments, hash( 'sha256', (string) PostWriter::assemble( $post, $stored, $segments ) ) ) );
+			$this->in_write( static fn() => PostWriter::splice( $post, hash( 'sha256', $stored ), $segments, hash( 'sha256', (string) PostWriter::assemble( $post, $stored, $segments ) ), static fn(): bool => true ) );
 		} finally {
 			remove_action( 'save_post', $listener );
 			foreach ( self::KSES_PAIRS as $pair ) {
@@ -399,12 +399,12 @@ final class PostWriterSpliceTest extends PostWriteTestCase {
 				return;
 			}
 			$done = true;
-			PostWriter::update( $post, array( 'post_title' => 'Nested title' ) );
+			PostWriter::update( $post, array( 'post_title' => 'Nested title' ), static fn(): bool => true );
 		};
 		add_action( 'save_post', $listener );
 
 		try {
-			$this->in_write( static fn() => PostWriter::splice( $post, hash( 'sha256', $stored ), $segments, hash( 'sha256', (string) PostWriter::assemble( $post, $stored, $segments ) ) ) );
+			$this->in_write( static fn() => PostWriter::splice( $post, hash( 'sha256', $stored ), $segments, hash( 'sha256', (string) PostWriter::assemble( $post, $stored, $segments ) ), static fn(): bool => true ) );
 		} finally {
 			remove_action( 'save_post', $listener );
 		}

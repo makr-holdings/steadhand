@@ -420,6 +420,12 @@ final class UploadMedia extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		// The parent's cache is cleaned before the first check, so the check reads it as it is now.
+		$parent = (int) ( $input['parent'] ?? 0 );
+		if ( $parent > 0 ) {
+			clean_post_cache( $parent );
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}

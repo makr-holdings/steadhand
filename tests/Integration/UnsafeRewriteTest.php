@@ -610,7 +610,7 @@ final class UnsafeRewriteTest extends PostWriteTestCase {
 			static function ( string $value ) use ( $other, &$triggered ): string {
 				if ( ! $triggered ) {
 					$triggered = true;
-					PostWriter::update( $other, array( 'post_content' => '<p>other</p><script>z()</script>' ) );
+					PostWriter::update( $other, array( 'post_content' => '<p>other</p><script>z()</script>' ), static fn(): bool => true );
 				}
 
 				return $value;
@@ -619,7 +619,7 @@ final class UnsafeRewriteTest extends PostWriteTestCase {
 		);
 
 		$out = $this->in_write(
-			static fn(): int|\WP_Error => PostWriter::update( $target, array( 'post_title' => 'Target' ) )
+			static fn(): int|\WP_Error => PostWriter::update( $target, array( 'post_title' => 'Target' ), static fn(): bool => true )
 		);
 
 		$this->assertSame( $target, $out );

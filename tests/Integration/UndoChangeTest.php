@@ -797,12 +797,13 @@ final class UndoChangeTest extends PostWriteTestCase {
 						'post_title'   => 'Before title',
 						'post_content' => '',
 						'post_excerpt' => '',
-					)
+					),
+					static fn(): bool => true
 				);
 
 				$threw = false;
 				try {
-					PostWriter::restore( $post, array( 'post_title' => 'x' ), array( 'post_title' => 'x' ) );
+					PostWriter::restore( $post, array( 'post_title' => 'x' ), array( 'post_title' => 'x' ), static fn(): bool => true );
 				} catch ( \InvalidArgumentException ) {
 					$threw = true;
 				}

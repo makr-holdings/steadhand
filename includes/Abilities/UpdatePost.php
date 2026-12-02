@@ -64,7 +64,8 @@ final class UpdatePost extends Ability {
 	/**
 	 * Constructor.
 	 *
-	 * @param \Closure|null $writer Optional write: fn( int $post_id, array $changes ): int|\WP_Error. Null keeps the ability's own write.
+	 * @param \Closure|null $writer Optional write: fn( int $post_id, array $changes, callable $still_allowed ): int|\WP_Error. Null keeps the ability's own write.
+	 *                              $still_allowed is the object check, to be run on the post the write reads (see PostWriter::update()).
 	 */
 	public function __construct( ?\Closure $writer = null ) {
 		$this->writer = $writer;
@@ -366,12 +367,15 @@ final class UpdatePost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
+		$post_id = (int) $input['id'];
+
+		// The cache is cleaned before the first check, so the check reads the post as it is now.
+		clean_post_cache( $post_id );
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
 
-		$post_id = (int) $input['id'];
-		$state   = $this->take_state( $input );
+		$state = $this->take_state( $input );
 
 		if ( null !== $state['refusal'] ) {
 			return $state['refusal'];
@@ -386,13 +390,20 @@ final class UpdatePost extends Ability {
 		$warnings = array();
 
 		if ( $changed ) {
+			// The object check, run again by the writer on the post it has just read (PostWriter::update()).
+			$still_allowed = fn( \WP_Post $post ): bool => $post->ID === $post_id && $this->authorize_object( $input );
+
 			try {
-				$updated = $this->write( $post_id, $changes );
+				$updated = $this->write( $post_id, $changes, $still_allowed );
 			} catch ( \Throwable ) {
 				$updated = new \WP_Error( 'steadhand_update_failed', '' );
 			}
 
 			if ( is_wp_error( $updated ) ) {
+				if ( 'steadhand_forbidden' === $updated->get_error_code() ) {
+					return $updated;
+				}
+
 				return $this->failed_update( $post_id, $before instanceof \WP_Post ? $before : null );
 			}
 
@@ -447,16 +458,17 @@ final class UpdatePost extends Ability {
 	/**
 	 * Performs the write: the writer passed to the constructor, or PostWriter::update() when there is none.
 	 *
-	 * @param int                   $post_id Post ID.
-	 * @param array<string, string> $changes Fields the write sends.
+	 * @param int                   $post_id       Post ID.
+	 * @param array<string, string> $changes       Fields the write sends.
+	 * @param callable              $still_allowed The object check, run by the writer on the post it reads.
 	 * @return int|\WP_Error
 	 */
-	private function write( int $post_id, array $changes ): int|\WP_Error {
+	private function write( int $post_id, array $changes, callable $still_allowed ): int|\WP_Error {
 		if ( null === $this->writer ) {
-			return PostWriter::update( $post_id, $changes );
+			return PostWriter::update( $post_id, $changes, $still_allowed );
 		}
 
-		return ( $this->writer )( $post_id, $changes );
+		return ( $this->writer )( $post_id, $changes, $still_allowed );
 	}
 
 	/**

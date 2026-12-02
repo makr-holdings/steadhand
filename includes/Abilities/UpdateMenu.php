@@ -538,6 +538,14 @@ final class UpdateMenu extends Ability {
 		$this->previous_unlisted = false;
 		$this->item_unlisted     = false;
 
+		// The posts the check reads are cleaned from the cache first, so the check sees them as they are now.
+		if ( array_key_exists( 'item', $input ) ) {
+			clean_post_cache( (int) $input['item'] );
+		}
+		if ( isset( $input['post_id'] ) ) {
+			clean_post_cache( (int) $input['post_id'] );
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}

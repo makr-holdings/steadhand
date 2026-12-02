@@ -65,7 +65,7 @@ final class PostWriterTest extends LogTestCase {
 		$post_id = self::factory()->post->create();
 
 		$this->assertThrows( \LogicException::class, static fn() => PostWriter::insert( array( 'post_type' => 'post' ) ) );
-		$this->assertThrows( \LogicException::class, static fn() => PostWriter::update( $post_id, array( 'post_title' => 'x' ) ) );
+		$this->assertThrows( \LogicException::class, static fn() => PostWriter::update( $post_id, array( 'post_title' => 'x' ), static fn(): bool => true ) );
 		$this->assertThrows( \LogicException::class, static fn() => Snapshots::post_revision( $post_id ) );
 	}
 
@@ -139,7 +139,7 @@ final class PostWriterTest extends LogTestCase {
 			function () use ( $post_id, $fields, &$refused ): void {
 				foreach ( $fields as $key => $value ) {
 					try {
-						PostWriter::update( $post_id, array( $key => $value ) );
+						PostWriter::update( $post_id, array( $key => $value ), static fn(): bool => true );
 					} catch ( \InvalidArgumentException ) {
 						$refused[] = $key;
 					}
@@ -202,7 +202,7 @@ final class PostWriterTest extends LogTestCase {
 			)
 		);
 
-		$this->in_write( static fn(): int|\WP_Error => PostWriter::update( $post_id, array( 'post_title' => 'Edited' ) ) );
+		$this->in_write( static fn(): int|\WP_Error => PostWriter::update( $post_id, array( 'post_title' => 'Edited' ), static fn(): bool => true ) );
 
 		$this->assertSame( $other, (int) get_post( $post_id )->post_author );
 		$this->assertSame( 'Edited', get_post( $post_id )->post_title );
@@ -236,7 +236,7 @@ final class PostWriterTest extends LogTestCase {
 			)
 		);
 
-		$result = $this->in_write( static fn(): int|\WP_Error => PostWriter::update( $post_id, array( 'post_title' => 'Changed' ) ) );
+		$result = $this->in_write( static fn(): int|\WP_Error => PostWriter::update( $post_id, array( 'post_title' => 'Changed' ), static fn(): bool => true ) );
 
 		$this->assertWPError( $result );
 		$this->assertNotSame( 'Changed', get_post( $post_id )->post_title );
@@ -251,7 +251,7 @@ final class PostWriterTest extends LogTestCase {
 			)
 		);
 
-		$result = $this->in_write( static fn(): int|\WP_Error => PostWriter::update( $post_id, array( 'post_title' => 'Changed' ) ) );
+		$result = $this->in_write( static fn(): int|\WP_Error => PostWriter::update( $post_id, array( 'post_title' => 'Changed' ), static fn(): bool => true ) );
 
 		$this->assertWPError( $result );
 		$this->assertSame( 'steadhand_forbidden', $result->get_error_code() );
@@ -393,7 +393,7 @@ final class PostWriterTest extends LogTestCase {
 		$revision = $this->in_write(
 			static function () use ( $post_id ): int {
 				$revision = Snapshots::post_revision( $post_id );
-				PostWriter::update( $post_id, array( 'post_content' => 'After the change' ) );
+				PostWriter::update( $post_id, array( 'post_content' => 'After the change' ), static fn(): bool => true );
 
 				return $revision;
 			}
@@ -459,7 +459,7 @@ final class PostWriterTest extends LogTestCase {
 			function () use ( $post_id, $fields, &$refused ): void {
 				foreach ( $fields as $key => $value ) {
 					try {
-						PostWriter::update( $post_id, array( $key => $value ) );
+						PostWriter::update( $post_id, array( $key => $value ), static fn(): bool => true );
 					} catch ( \InvalidArgumentException ) {
 						$refused[] = $key;
 					}

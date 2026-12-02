@@ -157,17 +157,21 @@ final class PostWriter {
 	 * write to the table) can still alter an unsent field. UpdatePost reads the row again after the write and reports
 	 * steadhand_update_partial when such a field differs from what was stored before the write.
 	 *
-	 * @param int                   $post_id Post ID.
-	 * @param array<string, string> $fields  Fields to set.
+	 * The caller's check runs on the post as it is read for this write, not on the post the caller saw (see fresh_post()).
+	 *
+	 * @param int                   $post_id       Post ID.
+	 * @param array<string, string> $fields        Fields to set.
+	 * @param callable              $still_allowed Receives the post as read uncached, immediately before the write. Returns true when the
+	 *                                             caller may still change it. When it returns false, nothing is written and the result is steadhand_forbidden.
 	 * @return int|\WP_Error The post ID, or the error WordPress reported.
 	 * @throws \LogicException            When called outside a write.
 	 * @throws \InvalidArgumentException  When a field is not allowed, or a value is not a string.
 	 */
-	public static function update( int $post_id, array $fields ): int|\WP_Error {
+	public static function update( int $post_id, array $fields, callable $still_allowed ): int|\WP_Error {
 		self::assert_writing();
 		self::assert_fields( $fields, self::UPDATE_FIELDS );
 
-		$post = self::fresh_post( $post_id );
+		$post = self::fresh_post( $post_id, $still_allowed );
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
@@ -195,14 +199,15 @@ final class PostWriter {
 	 * @param string                                                                    $stored_sha256 SHA-256 of the stored content the segments were computed from.
 	 * @param array<int, array{type: string, start?: int, length?: int, text?: string}> $segments  Segments, as BlockEditor::segments() gives them.
 	 * @param string                                                                    $preview_sha256 SHA-256 of the content the guardrails checked.
+	 * @param callable                                                                  $still_allowed Receives the post as read uncached, immediately before the write. Returns true when the caller may still change it.
 	 * @return int|\WP_Error The post ID, or the refusal: steadhand_forbidden, steadhand_refused_content_changed, steadhand_refused_unsupported_markup, steadhand_update_failed, or the error WordPress reported.
 	 * @throws \LogicException            When called outside a write.
 	 * @throws \InvalidArgumentException  When a segment is not well formed.
 	 */
-	public static function splice( int $post_id, string $stored_sha256, array $segments, string $preview_sha256 ): int|\WP_Error {
+	public static function splice( int $post_id, string $stored_sha256, array $segments, string $preview_sha256, callable $still_allowed ): int|\WP_Error {
 		self::assert_writing();
 
-		$post = self::fresh_post( $post_id );
+		$post = self::fresh_post( $post_id, $still_allowed );
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
@@ -283,14 +288,15 @@ final class PostWriter {
 	 * @param int                                                                   $post_id  Post ID.
 	 * @param array{post_title: string, post_content: string, post_excerpt: string} $expected The text the post must hold now.
 	 * @param array{post_title: string, post_content: string, post_excerpt: string} $restore  The text to store.
+	 * @param callable                                                              $still_allowed Receives the post as read uncached, immediately before the write. Returns true when the caller may still change it.
 	 * @return int|\WP_Error The post ID, or the refusal or error.
 	 */
-	public static function restore( int $post_id, array $expected, array $restore ): int|\WP_Error {
+	public static function restore( int $post_id, array $expected, array $restore, callable $still_allowed ): int|\WP_Error {
 		self::assert_writing();
 		self::assert_text( $expected );
 		self::assert_text( $restore );
 
-		$post = self::fresh_post( $post_id );
+		$post = self::fresh_post( $post_id, $still_allowed );
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
@@ -650,26 +656,27 @@ final class PostWriter {
 	 * Moves a post to the trash, for steadhand/trash-post. The only call that trashes a post (wp_trash_post()), and it never
 	 * deletes one: with the trash turned off, wp_trash_post() deletes the post permanently, so the trash is refused first.
 	 *
-	 * Order: the trash must be on (retention_days()); the post is read again, uncached, and must still be the one the caller
-	 * checked (an allowed type, not trashed, and in $expected_status); the protected pages and the sticky posts are refused; then
+	 * Order: the trash must be on (retention_days()); the post is read again, uncached, and must be of an allowed type, not trashed, and
+	 * still allowed by the caller's check ($still_allowed, run on that post); the protected pages and the sticky posts are refused; then
 	 * wp_trash_post() runs. Core's pre_trash_post filter may refuse it, and nothing is changed then. Once it has run, trash_starting()
 	 * clears the stale core trash keys of an earlier trash and any earlier markers. The result is read again: the post must still
 	 * exist, and must be in the trash. Then the four marker keys are stored and read back (store_markers()), after the core trash
 	 * time has been checked to be exactly one row. If a marker cannot be stored, the move is undone, so a post is never left in the
 	 * trash that steadhand/restore-post cannot restore.
 	 *
-	 * @param int    $post_id         Post ID.
-	 * @param string $expected_status The status the caller checked, which the post must still have.
+	 * @param int      $post_id       Post ID.
+	 * @param callable $still_allowed Receives the post as read uncached, immediately before the trash. Returns true when the caller may still
+	 *                                trash it. When it returns false, nothing is changed and the result is steadhand_forbidden.
 	 * @return array{previous_status: string, trash_time: int}|\WP_Error The status before, and the trash time core stored.
 	 * @throws \LogicException When called outside a write.
 	 */
-	public static function trash( int $post_id, string $expected_status ): array|\WP_Error {
+	public static function trash( int $post_id, callable $still_allowed ): array|\WP_Error {
 		self::assert_writing();
 
 		// The ID stays in the set only while this call runs, so trash_starting() treats no other trash as this one.
 		self::$trashing[ $post_id ] = true;
 		try {
-			return self::move_to_trash( $post_id, $expected_status );
+			return self::move_to_trash( $post_id, $still_allowed );
 		} finally {
 			unset( self::$trashing[ $post_id ] );
 		}
@@ -678,11 +685,11 @@ final class PostWriter {
 	/**
 	 * The body of trash(), run while the post ID is in $trashing.
 	 *
-	 * @param int    $post_id         Post ID.
-	 * @param string $expected_status The status the caller checked.
+	 * @param int      $post_id       Post ID.
+	 * @param callable $still_allowed The caller's check, run on the post as read now.
 	 * @return array{previous_status: string, trash_time: int}|\WP_Error
 	 */
-	private static function move_to_trash( int $post_id, string $expected_status ): array|\WP_Error {
+	private static function move_to_trash( int $post_id, callable $still_allowed ): array|\WP_Error {
 		if ( 0 === self::retention_days() ) {
 			return self::trash_disabled();
 		}
@@ -692,9 +699,12 @@ final class PostWriter {
 			return self::not_found();
 		}
 
-		if ( (string) $post->post_status !== $expected_status ) {
-			return self::changed_while_running();
+		// The status the post has now is the one the caller's check is made on, and the one the trash reports as the previous status.
+		if ( ! $still_allowed( $post ) ) {
+			return self::not_found();
 		}
+
+		$previous_status = (string) $post->post_status;
 
 		$protected = self::protected_page_refusal( $post_id );
 		if ( null !== $protected ) {
@@ -722,7 +732,7 @@ final class PostWriter {
 		}
 
 		if ( 'trash' !== (string) $after->post_status ) {
-			if ( $expected_status === (string) $after->post_status ) {
+			if ( $previous_status === (string) $after->post_status ) {
 				return new \WP_Error(
 					'steadhand_update_failed',
 					__( 'WordPress could not move the post to the trash, so nothing was changed. Try again.', 'steadhand' ),
@@ -743,7 +753,7 @@ final class PostWriter {
 			// Undo the move: a trashed post that steadhand/restore-post cannot restore is worse than a post that was not trashed.
 			// The undo is an untrash, so for a post that was live, its publish hooks run a second time (SPEC section 5).
 			$desired = self::desired_slug( $post_id );
-			$back    = self::untrash_as( $post_id, $expected_status );
+			$back    = self::untrash_as( $post_id, $previous_status );
 			$moved   = null !== $back && 'trash' !== $back ? self::slug_asked( self::stored_slug( $post_id ), $desired, $back ) : '';
 			self::forget_markers( $post_id );
 
@@ -773,7 +783,7 @@ final class PostWriter {
 		}
 
 		return array(
-			'previous_status' => $expected_status,
+			'previous_status' => $previous_status,
 			'trash_time'      => (int) $time,
 		);
 	}
@@ -832,18 +842,26 @@ final class PostWriter {
 	 * pending status, a slug that another post now uses is changed to the one WordPress gives a published post, as in
 	 * unique_slug_guard(). The slug stored is returned, and slug_asked is the slug the restore asked for ('' when it was kept).
 	 *
-	 * @param int    $post_id The post ID.
-	 * @param string $status  The status to restore the post to.
+	 * The post is read uncached, and $still_allowed is run on it before the restore, so the caller's check is made on the post as it is now.
+	 *
+	 * @param int      $post_id       The post ID.
+	 * @param string   $status        The status to restore the post to.
+	 * @param callable $still_allowed Receives the post as read uncached. Returns true when the caller may still restore it. When it returns false,
+	 *                                nothing is changed and the result is steadhand_forbidden.
 	 * @return array{status: string, restored_as: string, slug: string, slug_asked: string}|\WP_Error The status the post has now,
 	 *                                                              the status WordPress gave it before Steadhand set a draft, the
 	 *                                                              slug stored, and the slug the restore asked for.
 	 * @throws \LogicException When called outside a write.
 	 */
-	public static function untrash( int $post_id, string $status ): array|\WP_Error {
+	public static function untrash( int $post_id, string $status, callable $still_allowed ): array|\WP_Error {
 		self::assert_writing();
 
 		$post = self::read_row( $post_id );
 		if ( null === $post || 'trash' !== (string) $post->post_status || ! PostTypes::is_allowed( (string) $post->post_type ) || ! TrashRules::own_trash( $post_id, get_current_user_id() ) ) {
+			return self::not_found();
+		}
+
+		if ( ! $still_allowed( $post ) ) {
 			return self::not_found();
 		}
 
@@ -1217,18 +1235,29 @@ final class PostWriter {
 	}
 
 	/**
-	 * Reads the post uncached, with the refusals every write makes: missing, trashed or of a type that is not allowed.
+	 * Reads the post uncached, with the refusals every write makes: missing, trashed or of a type that is not allowed. Then the
+	 * caller's check runs on that read.
 	 *
-	 * @param int $post_id Post ID.
+	 * The check is made on the row as it is now, not on the post the caller read earlier, and the values save() puts back come from
+	 * the same read. When the check returns false, the write is refused with the same generic steadhand_forbidden that any post the
+	 * caller may not access gets, and nothing is written. The window that remains is between this read and the database write
+	 * itself, which only a database lock could close.
+	 *
+	 * @param int      $post_id       Post ID.
+	 * @param callable $still_allowed Receives the post as read here. Returns true when the caller may still write it.
 	 * @return \WP_Post|\WP_Error
 	 */
-	private static function fresh_post( int $post_id ): \WP_Post|\WP_Error {
+	private static function fresh_post( int $post_id, callable $still_allowed ): \WP_Post|\WP_Error {
 		// Read again, uncached: the post may have been trashed or changed since the caller looked at it, and the values read
 		// here are the ones put back by save().
 		clean_post_cache( $post_id );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status || ! PostTypes::is_allowed( $post->post_type ) ) {
-			return new \WP_Error( 'steadhand_forbidden', __( 'Not found, or this agent may not access it.', 'steadhand' ), array( 'status' => 403 ) );
+			return self::not_found();
+		}
+
+		if ( ! $still_allowed( $post ) ) {
+			return self::not_found();
 		}
 
 		return $post;
@@ -1751,19 +1780,6 @@ final class PostWriter {
 	 */
 	private static function not_found(): \WP_Error {
 		return new \WP_Error( 'steadhand_forbidden', __( 'Not found, or this agent may not access it.', 'steadhand' ), array( 'status' => 403 ) );
-	}
-
-	/**
-	 * The refusal for a post whose status changed after the caller checked it, so the call was not made.
-	 *
-	 * @return \WP_Error
-	 */
-	private static function changed_while_running(): \WP_Error {
-		return new \WP_Error(
-			'steadhand_refused_changed_since',
-			__( 'The post changed while this call was running, so nothing was changed. Check the post, then try again.', 'steadhand' ),
-			array( 'status' => 409 )
-		);
 	}
 
 	/**

@@ -177,6 +177,11 @@ final class MediaWriter {
 
 			$title = isset( $fields['title'] ) ? (string) $fields['title'] : (string) pathinfo( $name, PATHINFO_FILENAME );
 
+			// The parent is read again, uncached, so the permission check sees it as it is now.
+			if ( $parent_id > 0 ) {
+				clean_post_cache( $parent_id );
+			}
+
 			// The permission check, run again just before the row is made.
 			if ( ! $still_allowed() ) {
 				return self::forbidden();
