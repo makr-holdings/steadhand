@@ -296,7 +296,10 @@ final class UpdatePost extends Ability {
 	 * @return array{id: int, undoable: bool}
 	 */
 	public function snapshot( array $input ): array {
-		$post_id  = (int) $input['id'];
+		$post_id = (int) $input['id'];
+
+		// The post is made fresh first, so nothing below reads the cached copy. Its result is used before any revision is saved.
+		$fresh    = FreshPost::refresh( array( $post_id ) );
 		$changes  = $this->changes( $input );
 		$metadata = $this->sets_metadata( $input );
 
@@ -309,9 +312,9 @@ final class UpdatePost extends Ability {
 			);
 		}
 
-		// The post is made fresh and checked again before any revision is saved. A call that no longer passes the object check
+		// The post is checked again on the fresh copy before any revision is saved. A call that no longer passes the object check
 		// saves nothing, and so does a post that cannot be made fresh (see FreshPost).
-		if ( ! FreshPost::refresh( array( $post_id ) ) || ! $this->authorize_object( $input ) ) {
+		if ( ! $fresh || ! $this->authorize_object( $input ) ) {
 			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, false );
 
 			return array(

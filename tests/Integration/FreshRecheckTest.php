@@ -12,6 +12,9 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Admin\UndoEntry;
 use Steadhand\Capabilities;
+use Steadhand\Guardrails\Context;
+use Steadhand\Guardrails\Registry;
+use Steadhand\Guardrails\Result;
 use Steadhand\Log\DbLogger;
 use Steadhand\Log\Entry;
 use Steadhand\Pipeline\Pipeline;
@@ -641,5 +644,140 @@ final class FreshRecheckTest extends PostWriteTestCase {
 
 		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
 		$this->assertSame( 0, (int) get_post_thumbnail_id( $post ) );
+	}
+
+	/**
+	 * Runs a write whose guardrail rule publishes the post in the window after the object check and before the snapshot, and then
+	 * puts the stale draft back into the object cache. The rule runs as the administrator for its own publish, then as the agent again.
+	 * Returns the result of the call, the revision IDs as the rule left them, and the change-log row the call wrote.
+	 *
+	 * @param string $ability Ability name.
+	 * @param array  $args    Input.
+	 * @param int    $post    Post ID.
+	 * @return array{result: mixed, seen: int[]|null, row: array<string, mixed>}
+	 */
+	private function call_with_publish_in_the_window( string $ability, array $args, int $post ): array {
+		$agent = get_current_user_id();
+		$admin = $this->admin_id();
+		$armed = true;
+		$seen  = null;
+
+		$rule = static function ( Context $context ) use ( &$armed, &$seen, $post, $agent, $admin ): Result {
+			if ( ! $armed || $context->object_id !== $post ) {
+				return Result::allow();
+			}
+
+			$armed = false;
+			$stale = get_post( $post );
+			wp_set_current_user( $admin );
+			wp_update_post(
+				array(
+					'ID'          => $post,
+					'post_status' => 'publish',
+					'post_title'  => 'Published title',
+				)
+			);
+			wp_set_current_user( $agent );
+
+			// The stale draft goes back into the object cache, as another request's copy would.
+			wp_cache_set( $post, $stale, 'posts' );
+			$seen = self::revision_ids_in_table( $post );
+
+			return Result::allow();
+		};
+
+		$register = static function ( Registry $registry ) use ( $rule ): void {
+			$registry->add( new FakeRule( 'vendor/test-window', $rule ) );
+		};
+		add_action( 'steadhand_register_guardrails', $register );
+		try {
+			$result = $this->execute_ability( $ability, $args );
+		} finally {
+			remove_action( 'steadhand_register_guardrails', $register );
+		}
+
+		return array(
+			'result' => $result,
+			'seen'   => $seen,
+			'row'    => $this->latest_row( $agent ),
+		);
+	}
+
+	/**
+	 * The IDs of a post's revisions, read from the table, in order. Static, for the guardrail rule.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return int[]
+	 */
+	private static function revision_ids_in_table( int $post_id ): array {
+		global $wpdb;
+
+		return array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'revision' ORDER BY ID", $post_id ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Core's table; an uncached read on purpose.
+	}
+
+	public function test_update_post_refused_after_a_publish_in_the_window_saves_no_revision(): void {
+		add_filter( 'wp_revisions_to_keep', static fn(): int => 3 );
+		$this->act_as_agent();
+		$post = $this->agent_draft();
+		for ( $i = 1; $i <= 3; ++$i ) {
+			wp_update_post(
+				array(
+					'ID'         => $post,
+					'post_title' => "Draft $i",
+				)
+			);
+		}
+		$this->assertCount( 3, $this->revision_ids_uncached( $post ) );
+		get_post( $post );
+
+		$run = $this->call_with_publish_in_the_window(
+			self::UPDATE,
+			array(
+				'id'    => $post,
+				'title' => 'Agent title',
+			),
+			$post
+		);
+
+		$this->assertNotNull( $run['seen'], 'The window rule must have run.' );
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $run['result'] ) );
+		$this->assertSame( $run['seen'], $this->revision_ids_uncached( $post ), 'Steadhand must save no revision after the publish.' );
+		$this->assertSame( '0', (string) $run['row']['snapshot_id'] );
+	}
+
+	public function test_edit_blocks_refused_after_a_publish_in_the_window_saves_no_revision(): void {
+		add_filter( 'wp_revisions_to_keep', static fn(): int => 3 );
+		$this->act_as_agent();
+		$post = $this->agent_draft();
+		for ( $i = 1; $i <= 3; ++$i ) {
+			wp_update_post(
+				array(
+					'ID'         => $post,
+					'post_title' => "Draft $i",
+				)
+			);
+		}
+		get_post( $post );
+
+		$run = $this->call_with_publish_in_the_window(
+			self::EDIT,
+			array(
+				'id'         => $post,
+				'operations' => array(
+					array(
+						'op'     => 'replace',
+						'path'   => '1',
+						'name'   => 'core/paragraph',
+						'markup' => self::paragraph( 'Changed' ),
+					),
+				),
+			),
+			$post
+		);
+
+		$this->assertNotNull( $run['seen'], 'The window rule must have run.' );
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $run['result'] ) );
+		$this->assertSame( $run['seen'], $this->revision_ids_uncached( $post ), 'Steadhand must save no revision after the publish.' );
+		$this->assertSame( '0', (string) $run['row']['snapshot_id'] );
 	}
 }

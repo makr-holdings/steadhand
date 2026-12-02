@@ -926,6 +926,7 @@ final class AdminUndoTest extends PostWriteTestCase {
 			$checks,
 			"Before the writer's re-read, exactly two edit_post checks must run: the object check, then execute()'s own check."
 		);
+		$this->assertSame( 'denied', $events[ $clean + 1 ] ?? null, "The writer's own check must deny immediately after its re-read." );
 	}
 
 	public function test_a_capability_removed_after_execute_checked_stops_the_terms_write_in_the_writer(): void {
