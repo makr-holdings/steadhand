@@ -908,6 +908,7 @@ final class UpdateMenu extends Ability {
 		// The row itself is returned, and only its ID is used. The output's item comes from get-menu's list (listed_item_for()) or, for an
 		// item get-menu does not list, from the stored fields (stored_item_read()). wp_setup_nav_menu_item() is not run here, so an item
 		// whose linked post is trashed or missing is still read back, and nothing derived from the linked object is carried along.
+		// On WordPress 6.9 that core function also raises a PHP warning for an item whose linked page is missing.
 		return array( 'item' => $post );
 	}
 
