@@ -525,8 +525,8 @@ final class RedactorTest extends TestCase {
 		$this->assertText( '[redacted]', 'Digest username="bob", realm="x", response="abc123"' );
 	}
 
-	public function test_an_authentication_word_with_capitals_followed_by_plain_words_is_masked(): void {
-		$this->assertText( '[redacted] required', 'Basic Authentication required' );
+	public function test_an_authentication_word_followed_by_plain_words_is_kept(): void {
+		$this->assertText( 'Basic Authentication required', 'Basic Authentication required' );
 	}
 
 	public function test_url_userinfo_with_an_at_sign_in_the_password_is_masked_to_the_last_at(): void {
@@ -734,7 +734,7 @@ final class RedactorTest extends TestCase {
 		$this->assertText( "password='[redacted]\nnext line", "password='hunter2\nnext line" );
 	}
 
-	public function test_escaped_quote_inside_an_escaped_value_does_not_end_it(): void {
+	public function test_an_unterminated_double_quoted_value_with_a_backslash_quote_is_masked_to_its_line_end(): void {
 		$this->assertText( 'password="[redacted]', 'password="hun\"ter2' );
 	}
 
@@ -844,20 +844,114 @@ final class RedactorTest extends TestCase {
 		$this->assertText( 'user=bob', 'user=bob' );
 	}
 
+	public function test_a_double_quoted_key_after_a_literal_backslash_letter_is_masked(): void {
+		$this->assertText( 'line1\n\"password\":\"[redacted]\"', 'line1\n\"password\":\"hunter2\"' );
+		$this->assertText( 'x\t\"password\": \"[redacted]\"', 'x\t\"password\": \"hunter2\"' );
+	}
+
+	public function test_an_escaped_quote_with_a_deeper_backslash_run_does_not_end_an_escaped_value(): void {
+		$b     = '\\';
+		$input = '{' . $b . '"password' . $b . '":' . $b . '"ab' . str_repeat( $b, 3 ) . '"cd efgh' . $b . '"}';
+
+		$this->assertText( '{' . $b . '"password' . $b . '":' . $b . '"[redacted]' . $b . '"}', $input );
+	}
+
+	public function test_an_escaped_quote_at_depth_three_is_read_to_its_own_closer(): void {
+		$b   = '\\';
+		$key = str_repeat( $b, 3 ) . '"';
+
+		$input    = $key . 'password' . $key . ':' . $key . 'ab' . str_repeat( $b, 7 ) . '"cd' . str_repeat( $b, 3 ) . '"';
+		$expected = $key . 'password' . $key . ':' . $key . '[redacted]' . str_repeat( $b, 3 ) . '"';
+
+		$this->assertText( $expected, $input );
+	}
+
+	public function test_an_escaped_value_ending_in_an_escaped_backslash_is_masked_to_the_end_of_its_line(): void {
+		$b = '\\';
+
+		$this->assertText( 'password=' . $b . '"[redacted]' . "\nnext", 'password=' . $b . '"abc' . str_repeat( $b, 2 ) . "\nnext" );
+	}
+
+	public function test_a_letters_only_token_with_an_upper_case_letter_after_the_first_is_masked(): void {
+		$this->assertText( 'x [redacted] y', 'x Basic YWRtaW5QYXNz y' );
+		$this->assertText( 'x [redacted] y', 'x Bearer ABCDefgh y' );
+		$this->assertText( 'x [redacted] y', 'x Negotiate ABCDEFGH y' );
+	}
+
+	public function test_plain_words_after_basic_bearer_or_negotiate_are_kept(): void {
+		$this->assertText( 'Basic Realm required', 'Basic Realm required' );
+		$this->assertText( 'Bearer authentication', 'Bearer authentication' );
+		$this->assertText( 'Negotiate authentication failed', 'Negotiate authentication failed' );
+	}
+
+	public function test_a_run_of_more_than_255_key_characters_after_a_dot_or_dash_is_masked(): void {
+		$run = str_repeat( 'a', 300 );
+
+		$this->assertText( '.' . $run . '=[redacted]', '.' . $run . '=secret9' );
+		$this->assertText( '-' . $run . '=[redacted]', '-' . $run . '=secret9' );
+		$this->assertText( '(.' . $run . ': [redacted]', '(.' . $run . ': secret9' );
+		$this->assertText( 'x-' . $run . '=[redacted]', 'x-' . $run . '=secret9' );
+	}
+
+	public function test_a_long_run_of_key_characters_with_no_separator_is_kept(): void {
+		$run = str_repeat( 'a', 300 );
+
+		$this->assertText( '.' . $run . ' is text', '.' . $run . ' is text' );
+	}
+
+	public function test_a_session_cookie_name_after_a_long_dotted_prefix_is_masked(): void {
+		$prefix = 'x.' . str_repeat( 'a', 60 ) . '.';
+
+		$this->assertText( $prefix . 'wordpress_logged_in_abc=[redacted]', $prefix . 'wordpress_logged_in_abc=admin|1700000000' );
+		$this->assertTrue( Redactor::is_sensitive_key( 'x.wordpress_sec_1' ) );
+		$this->assertTrue( Redactor::is_sensitive_key( 'a-wp-settings-1' ) );
+	}
+
+	public function test_database_account_with_spaces_or_at_signs_inside_quotes_is_masked(): void {
+		$this->assertText( "Access denied for user '[redacted]'@'[redacted]' (using password: [redacted])", "Access denied for user 'my user'@'localhost' (using password: YES)" );
+		$this->assertText( "for user '[redacted]'@'[redacted]'", "for user 'a@b'@'10.0.0.5'" );
+		$this->assertText( "for user '[redacted]'@'[redacted]'", "for user 'john@example.com'@'10.0.0.5'" );
+		$this->assertText( "for user '[redacted]'@'[redacted]'", "for user 'wp\"x'@'localhost'" );
+		$this->assertText( "for user '[redacted]'@'[redacted]'", "for user 'wp'@'my host'" );
+	}
+
+	public function test_database_account_in_mixed_quote_styles_is_masked(): void {
+		$this->assertText( 'for user "[redacted]"@\'[redacted]\'', 'for user "wp_user"@\'db.internal\'' );
+		$this->assertText( 'for user \'[redacted]\'@[redacted]', 'for user \'wp_user\'@db.internal' );
+		$this->assertText( 'for user [redacted]@\'[redacted]\'', 'for user wp_user@\'db.internal\'' );
+		$this->assertText( 'for user `[redacted]`@"[redacted]"', 'for user `wp`@"db"' );
+	}
+
+	public function test_database_account_quoted_with_single_quotes_gives_the_output_main_gave(): void {
+		$cases = array(
+			"Access denied for user 'wp_dbuser'@'db-prod-7.internal' (using password: YES)" => "Access denied for user '[redacted]'@'[redacted]' (using password: [redacted])",
+			"Access denied for user 'wp'@'localhost'" => "Access denied for user '[redacted]'@'[redacted]'",
+			"for user 'a'@'b'"                        => "for user '[redacted]'@'[redacted]'",
+		);
+
+		foreach ( $cases as $input => $expected ) {
+			$this->assertText( $expected, $input );
+		}
+	}
+
 	public function test_inputs_for_the_changed_rules_finish_quickly(): void {
 		$size   = 200000;
 		$inputs = array(
-			'long key run'               => str_repeat( 'a', $size ) . '=x',
-			'dotted key run'             => str_repeat( 'a.', intdiv( $size, 2 ) ) . '=x',
-			'many commas'                => 'password=' . str_repeat( 'a,', intdiv( $size, 2 ) ),
-			'commas, semicolons, parens' => 'password=' . str_repeat( 'a,;)', intdiv( $size, 4 ) ),
-			'many backslashes'           => 'password=' . str_repeat( '\\', $size ),
-			'backslashes before a key'   => str_repeat( '\\', $size ) . 'password=x',
-			'unterminated escaped quote' => '{\"password\":\"' . str_repeat( 'a', $size ),
-			'escaped pairs'              => str_repeat( '\"password\":\"x', intdiv( $size, 16 ) ),
-			'unterminated quote'         => 'password="' . str_repeat( 'a\"', intdiv( $size, 2 ) ),
-			'letters-only basic token'   => 'Basic ' . str_repeat( 'Ab', intdiv( $size, 2 ) ),
-			'repeated basic'             => str_repeat( 'Basic ', intdiv( $size, 6 ) ),
+			'long key run'                 => str_repeat( 'a', $size ) . '=x',
+			'dotted key run'               => str_repeat( 'a.', intdiv( $size, 2 ) ) . '=x',
+			'dotted key run, no separator' => str_repeat( 'a.', intdiv( $size, 2 ) ),
+			'dashed key run, no separator' => str_repeat( 'a-', intdiv( $size, 2 ) ),
+			'repeated database account'    => str_repeat( 'for user a@b ', intdiv( $size, 14 ) ),
+			'run of escaped quote pairs'   => str_repeat( '\\"', intdiv( $size, 3 ) ),
+			'many commas'                  => 'password=' . str_repeat( 'a,', intdiv( $size, 2 ) ),
+			'commas, semicolons, parens'   => 'password=' . str_repeat( 'a,;)', intdiv( $size, 4 ) ),
+			'many backslashes'             => 'password=' . str_repeat( '\\', $size ),
+			'backslashes before a key'     => str_repeat( '\\', $size ) . 'password=x',
+			'unterminated escaped quote'   => '{\"password\":\"' . str_repeat( 'a', $size ),
+			'escaped pairs'                => str_repeat( '\"password\":\"x', intdiv( $size, 16 ) ),
+			'unterminated quote'           => 'password="' . str_repeat( 'a\"', intdiv( $size, 2 ) ),
+			'letters-only basic token'     => 'Basic ' . str_repeat( 'Ab', intdiv( $size, 2 ) ),
+			'repeated basic'               => str_repeat( 'Basic ', intdiv( $size, 6 ) ),
 		);
 
 		foreach ( $inputs as $name => $input ) {

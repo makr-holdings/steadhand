@@ -22,19 +22,21 @@ defined( 'ABSPATH' ) || exit;
  *
  * What text() masks: HTTP Authorization and Cookie header values; URL userinfo, up to the last @ before the host;
  * authentication schemes (Basic, Bearer, Negotiate, Digest) wherever they appear, including a Basic, Bearer or
- * Negotiate token of letters only when it has both upper and lower case letters; sensitive query, form, JSON, PHP
- * array-dump and serialized key/value pairs, with bracketed and collection values masked whole; pairs written with
- * backslash-escaped quotes (JSON inside a JSON string), whose value is masked to its closing escaped quote; unquoted
- * values, which run past a comma, semicolon or closing parenthesis that is not followed by whitespace; key names of up
- * to 255 characters, with a leading digit allowed, and a longer run of key characters treated as sensitive; compound
- * key names such as passcode, authkey, privkey and privatekey; the cookies WordPress uses for a session; JSON Web
- * Tokens; PEM private-key blocks; password hashes (phpass, bcrypt, WordPress bcrypt, argon2 and crypt); GitHub, AWS,
- * Slack, Stripe, Google, GitLab, Twilio, Mailgun, SendGrid, npm, Hugging Face, OpenAI and Anthropic tokens; WordPress
- * application passwords, with spaces or other single separators; the value of a define() constant whose name is
- * sensitive, including values with quotes; long opaque strings of letters and digits (32 characters or more); payment
- * card numbers that pass the Luhn check (as [card]); the database user and host in connection errors, whether quoted,
- * backticked or unquoted; and email addresses, including internationalised domains (replaced with an email marker,
- * because they are personal data in logs). Control characters and ANSI escape sequences are removed.
+ * Negotiate token of letters only that has an upper-case letter after its first letter; sensitive query, form, JSON,
+ * PHP array-dump and serialized key/value pairs, with bracketed and collection values masked whole; keys in quotes,
+ * backslash-escaped quotes included, after any character; values under a backslash-escaped quote, which are masked to
+ * the same escaped quote at any depth, or to the end of their line when unclosed; unquoted values, which run past a
+ * comma, semicolon or closing parenthesis that is not followed by whitespace; key names of up to 255 characters, with
+ * a leading digit allowed, and a longer run of key characters, wherever it starts, treated as sensitive; compound key
+ * names such as passcode, authkey, privkey and privatekey; the cookies WordPress uses for a session, wherever their
+ * name appears in a key; JSON Web Tokens; PEM private-key blocks; password hashes (phpass, bcrypt, WordPress bcrypt,
+ * argon2 and crypt); GitHub, AWS, Slack, Stripe, Google, GitLab, Twilio, Mailgun, SendGrid, npm, Hugging Face, OpenAI
+ * and Anthropic tokens; WordPress application passwords, with spaces or other single separators; the value of a
+ * define() constant whose name is sensitive, including values with quotes; long opaque strings of letters and digits
+ * (32 characters or more); payment card numbers that pass the Luhn check (as [card]); the database user and host in
+ * connection errors, each in single, double or backtick quotes (any characters but that quote) or unquoted; and email
+ * addresses, including internationalised domains (replaced with an email marker, because they are personal data in
+ * logs). Control characters and ANSI escape sequences are removed.
  *
  * Known not caught, so callers must not rely on the rules for these:
  * - an unlabelled short password in free text, such as "the password is hunter2";
@@ -148,7 +150,7 @@ final class Redactor {
 	/**
 	 * The name of a cookie that WordPress uses for a session. Its whole value is masked, the user name included.
 	 */
-	private const COOKIE_NAME = '~^(?:wordpress_logged_in_|wordpress_sec_|wp-settings-|wordpress_test_cookie)~i';
+	private const COOKIE_NAME = '~(?:wordpress_logged_in_|wordpress_sec_|wp-settings-|wordpress_test_cookie)~i';
 
 	/**
 	 * A double-quoted string, with backslash escapes. Possessive, so it is linear.
@@ -173,8 +175,8 @@ final class Redactor {
 	 * The first branch reads a key of up to MAX_KEY_LENGTH characters. The second branch reads a longer run, and starts
 	 * only where the run starts (no key character before it, not even . or -), so each run is scanned once.
 	 */
-	private const KEY = '~(?|(?<![A-Za-z0-9_])(\\\\{0,8}["\']|)([A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}+)'
-		. '|(?<![A-Za-z0-9_.\-])(\\\\{0,8}["\']|)([A-Za-z0-9_][A-Za-z0-9_.\-]{255,}+))\1(\]?)([ \t]*(?:=>|=|:)[ \t]*)~';
+	private const KEY = '~(?|(?:(?<![A-Za-z0-9_])|(?=\\\\{0,8}["\']))(\\\\{0,8}["\']|)([A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}+)'
+		. '|(?:(?<![A-Za-z0-9_.\-])|(?=\\\\{0,8}["\']))(\\\\{0,8}["\']|)([A-Za-z0-9_.\-]{256,}+))\1(\]?)([ \t]*(?:=>|=|:)[ \t]*)~';
 
 	/**
 	 * A backslash-escaped quote that opens a value, as in a JSON string inside a JSON string.
@@ -206,6 +208,17 @@ final class Redactor {
 	 * A serialized pair with a string value. Groups: 1 the key and the value's opening, 2 key, 3 value, 4 closing.
 	 */
 	private const SERIALIZED = '~(s:\d{1,10}:"([A-Za-z0-9_.\-]{1,255})";s:\d{1,10}:")((?:[^"\\\\\r\n]|\\\\.)*+)(";)~';
+
+	/**
+	 * A database user name in a connection error: single, double or backtick quoted (any character but its own quote,
+	 * up to 128 characters), or unquoted (no whitespace, quotes, backticks or @).
+	 */
+	private const DATABASE_NAME = '(?:\'[^\'\r\n]{1,128}\'|"[^"\r\n]{1,128}"|`[^`\r\n]{1,128}`|[^\s\'"`@\r\n]{1,128})';
+
+	/**
+	 * A database host in a connection error, in the same forms as DATABASE_NAME, up to 255 characters.
+	 */
+	private const DATABASE_HOST = '(?:\'[^\'\r\n]{1,255}\'|"[^"\r\n]{1,255}"|`[^`\r\n]{1,255}`|[^\s\'"`@\r\n]{1,255})';
 
 	/**
 	 * A UUID, which is kept even though it is a long run of letters, digits and hyphens.
@@ -374,8 +387,9 @@ final class Redactor {
 
 		// Authentication schemes outside a header: a credential-shaped token, or the rest of a Digest parameter list.
 		$text = self::replace( '#\b(?:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z0-9+\/._~=\-]*?[0-9+\/=._~])[A-Za-z0-9+\/._~\-]{8,1024}+=*+#i', self::MASK, $text );
-		// A token of letters only, which must have an upper and a lower case letter, so that "Basic authentication failed" stays readable.
-		$text = self::replace( '#\b(?i:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z]*?[A-Z])(?=[A-Za-z]*?[a-z])[A-Za-z]{8,}+(?![A-Za-z0-9+\/._~=\-])#', self::MASK, $text );
+		// A token of 8 or more letters with an upper-case letter after its first letter, so that a capitalised word such as
+		// "Authentication" stays readable while "ABCDefgh" and "dXNlcjpTZWNyZXQ" do not.
+		$text = self::replace( '#\b(?i:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z][A-Za-z]*?[A-Z])[A-Za-z]{8,}+(?![A-Za-z0-9+\/._~=\-])#', self::MASK, $text );
 		$text = self::replace( '~\bDigest[ \t]++(?=[A-Za-z]{1,32}=)[^\r\n]++~i', self::MASK, $text );
 
 		foreach ( self::token_patterns() as $pattern ) {
@@ -389,7 +403,7 @@ final class Redactor {
 		$text = self::replace( '~\$[1562]\$[./0-9A-Za-z=,$]{11,200}+~', self::MASK, $text );
 
 		// Database user and host in connection errors, in the forms MySQL, PDO and the resolver print.
-		$text = self::replace_callback( "~(\\bfor user )(['\"`]?)([^\\s'\"`@\\r\\n]{1,128})\\2@(['\"`]?)([^\\s'\"`@\\r\\n]{1,255})\\4~", array( self::class, 'database_account' ), $text );
+		$text = self::replace_callback( '~(\bfor user )(' . self::DATABASE_NAME . ')@(' . self::DATABASE_HOST . ')~', array( self::class, 'database_account' ), $text );
 		$text = self::replace( "~(\\bserver host )'[^'\\r\\n]{1,255}'~i", "\${1}'" . self::MASK . "'", $text );
 		$text = self::replace( "~(\\bMySQL server on )'[^'\\r\\n]{1,255}'~", "\${1}'" . self::MASK . "'", $text );
 		$text = self::replace( '~(\bgetaddrinfo for )' . self::HOST . '~i', '${1}' . self::MASK, $text );
@@ -465,7 +479,7 @@ final class Redactor {
 				}
 
 				$value  = $v[0][0];
-				$closed = strlen( $value ) >= 2 * strlen( $escaped ) && str_ends_with( $value, $escaped );
+				$closed = isset( $v[1] ) && '' !== $v[1][0];
 				$out   .= $escaped . self::MASK . ( $closed ? $escaped : '' );
 				$pos   += strlen( $value );
 				continue;
@@ -498,27 +512,46 @@ final class Redactor {
 	}
 
 	/**
-	 * The pattern for a value that opens with an escaped quote. It runs to the same escaped quote, or to the end of the
-	 * line when there is none, and it is linear: each character is tested once against the closing quote.
+	 * The pattern for a value that opens with an escaped quote. Its closer is the same backslashes and quote, and only
+	 * when no other backslash comes before them, so a deeper escaped quote is content. With no closer it runs to
+	 * the end of the line. Each character is tested once, so it is linear. Group 1 is the closer, or empty.
 	 *
 	 * @param string $opener The escaped opening quote, which is also the closing quote.
 	 * @return string A PCRE pattern anchored at the offset.
 	 */
 	private static function escaped_value_pattern( string $opener ): string {
-		$quoted = preg_quote( $opener, '~' );
+		$backslashes = strlen( $opener ) - 1;
+		$quote       = preg_quote( substr( $opener, -1 ), '~' );
+		$opening     = str_repeat( '\\\\', $backslashes ) . $quote;
+		$closer      = '(?<!\\\\)' . $opening;
 
-		return '~\G' . $quoted . '(?:(?!' . $quoted . ')[^\r\n])*+(?:' . $quoted . '|(?=[\r\n]|\z))~';
+		return '~\G' . $opening . '(?:(?!' . $closer . ')[^\r\n])*+(' . $closer . '|(?=[\r\n]|\z))~';
 	}
 
 	/**
-	 * Callback for a database account in a connection error: "for user 'name'@'host'", with or without the quotes, in
-	 * single quotes, double quotes or backticks. Both names are masked and the quotes are kept.
+	 * Callback for a database account in a connection error: "for user 'name'@'host'", with each part quoted in single
+	 * quotes, double quotes or backticks, or unquoted. Each part is masked and keeps its quotes.
 	 *
-	 * @param array<int, string> $m Match groups: 1 prefix, 2 user quote, 3 user, 4 host quote, 5 host.
+	 * @param array<int, string> $m Match groups: 1 prefix, 2 user, 3 host.
 	 * @return string Replacement for the match.
 	 */
 	private static function database_account( array $m ): string {
-		return $m[1] . $m[2] . self::MASK . $m[2] . '@' . $m[4] . self::MASK . $m[4];
+		return $m[1] . self::mask_quoted( $m[2] ) . '@' . self::mask_quoted( $m[3] );
+	}
+
+	/**
+	 * Masks a token that may be wrapped in one matching quote, keeping the quote.
+	 *
+	 * @param string $token A quoted or unquoted token.
+	 * @return string The token with its content replaced by MASK.
+	 */
+	private static function mask_quoted( string $token ): string {
+		$quote = $token[0] ?? '';
+		if ( strlen( $token ) >= 2 && in_array( $quote, array( "'", '"', '`' ), true ) && str_ends_with( $token, $quote ) ) {
+			return $quote . self::MASK . $quote;
+		}
+
+		return self::MASK;
 	}
 
 	/**
