@@ -204,7 +204,7 @@ final class Redactor {
 	 * The separator after a key that a value swallowed, with the spaces and tabs around it. The key may end in a closing
 	 * quote or bracket (token"=, token] =>), which the key pattern also allows. Used by swallowed_key_at().
 	 */
-	private const SWALLOWED_SEPARATOR = '~\G(?:\\{0,8}["\'])?\]?[ \t]*+(?:=>|=|:)[ \t]*+~';
+	private const SWALLOWED_SEPARATOR = '~\G(?:\\\\{0,8}["\'])?\]?[ \t]*+(?:=>|=|:)[ \t]*+~';
 
 	private const VALUE_BACKSLASHES = '~\G\\\\++~';
 
