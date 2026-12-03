@@ -666,12 +666,7 @@ final class UpdateMenu extends Ability {
 
 		$after = $this->read_back( (int) $written['id'], (int) $menu->term_id );
 		if ( is_wp_error( $after ) ) {
-			return MenuWriter::added_partial(
-				(int) $written['id'],
-				(int) $menu->term_id,
-				/* translators: %d: the new menu item's ID. */
-				sprintf( __( 'Menu item %d was created, but Steadhand could not read it back to confirm it.', 'steadhand' ), (int) $written['id'] )
-			);
+			return $this->added_unconfirmed( (int) $written['id'], (int) $menu->term_id );
 		}
 
 		return $this->result( $input, $menu, $after, null, true );
@@ -892,7 +887,7 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * Reads the item after the write, in the shape get-menu returns. A failure to read it means the call cannot say what it did.
+	 * Reads the item's row after the write, fresh. A failure to read it means the call cannot say what it did.
 	 *
 	 * @param int $item_id Item ID.
 	 * @param int $menu_id Menu ID.
@@ -910,16 +905,10 @@ final class UpdateMenu extends Ability {
 			return self::partial();
 		}
 
-		// An item whose linked post is trashed or missing is still read back. Core marks it _invalid, but its title and state are the
-		// stored ones, so a change to it is reported as made.
-		// Core runs the_title, nav_menu_attr_title, nav_menu_description and the setup filters here. They see a read, not the write grant.
-		// The cache clear and the get_post() above still run first, so the item is read fresh.
-		$setup = Pipeline::as_read( static fn(): mixed => wp_setup_nav_menu_item( clone $post ) );
-		if ( ! $setup instanceof \WP_Post ) {
-			return self::partial();
-		}
-
-		return array( 'item' => $setup );
+		// The row itself is returned, and only its ID is used. The output's item comes from get-menu's list (listed_item_for()) or, for an
+		// item get-menu does not list, from the stored fields (stored_item_read()). wp_setup_nav_menu_item() is not run here, so an item
+		// whose linked post is trashed or missing is still read back, and nothing derived from the linked object is carried along.
+		return array( 'item' => $post );
 	}
 
 	/**
@@ -953,12 +942,10 @@ final class UpdateMenu extends Ability {
 		$item_id = (int) $after['item']->ID;
 		$item    = $this->listed_item_for( $menu, $item_id, false );
 		if ( null === $item ) {
-			$row = MenuRules::fresh_state( $item_id );
-			if ( null === $row ) {
-				return self::partial();
+			$item = $this->stored_item_read( $item_id );
+			if ( null === $item ) {
+				return $this->unlisted_read_failed( $input, $menu, $item_id );
 			}
-
-			$item = MenuReader::stored_item_of( $row['post'] );
 		}
 
 		$warnings = $this->warnings( (string) $input['op'], (int) $menu->term_id, $changed );
@@ -1066,6 +1053,58 @@ final class UpdateMenu extends Ability {
 		$listed = $this->listed_item_for( $menu, $item_id, true );
 
 		return null === $listed ? 0 : (int) $listed['order'];
+	}
+
+	/**
+	 * The item get-menu does not list, built from its stored fields inside the read bracket (Pipeline::as_read()), so a filter that runs
+	 * here sees no write grant. A throw is caught, as listed_item_for() catches one. Null when the row cannot be read.
+	 *
+	 * @param int $item_id Item ID.
+	 * @return array<string, mixed>|null
+	 */
+	private function stored_item_read( int $item_id ): ?array {
+		try {
+			return Pipeline::as_read(
+				static function () use ( $item_id ): ?array {
+					$row = MenuRules::fresh_state( $item_id );
+
+					return null === $row ? null : MenuReader::stored_item_of( $row['post'] );
+				}
+			);
+		} catch ( \Throwable ) {
+			return null;
+		}
+	}
+
+	/**
+	 * The failure for a call whose item could not be read back for the output. An add names the item it created, so the error data carries
+	 * its ID and the change log names it, as add() does for a failed read back. Every other operation keeps the generic partial error.
+	 *
+	 * @param array<string, mixed> $input   Validated input.
+	 * @param \WP_Term             $menu    The menu.
+	 * @param int                  $item_id The item.
+	 */
+	private function unlisted_read_failed( array $input, \WP_Term $menu, int $item_id ): \WP_Error {
+		if ( 'add' !== (string) ( $input['op'] ?? '' ) ) {
+			return self::partial();
+		}
+
+		return Pipeline::as_read( fn(): \WP_Error => $this->added_unconfirmed( $item_id, (int) $menu->term_id ) );
+	}
+
+	/**
+	 * The failure for an add whose new item could not be read back to confirm it. The message names the item; the error data carries its ID.
+	 *
+	 * @param int $item_id Item ID.
+	 * @param int $menu_id Menu ID.
+	 */
+	private function added_unconfirmed( int $item_id, int $menu_id ): \WP_Error {
+		return MenuWriter::added_partial(
+			$item_id,
+			$menu_id,
+			/* translators: %d: the new menu item's ID. */
+			sprintf( __( 'Menu item %d was created, but Steadhand could not read it back to confirm it.', 'steadhand' ), $item_id )
+		);
 	}
 
 	/**

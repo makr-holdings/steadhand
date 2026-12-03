@@ -287,7 +287,7 @@ final class MenuReader {
 	/**
 	 * The item an update-menu output gives for one get-menu does not list. Pure: it reads only the row and the meta it is given, and never
 	 * the linked object, so the title and address of a trashed, missing or filtered-out object cannot reach it. The title is the label stored
-	 * on the item (the row's post_title, cut and cleaned as previous.title is), which is '' when the item has none. url is always ''. type,
+	 * on the item (the row's post_title, cleaned and cut as item() cleans a title, with label_text()), which is '' when the item has none. url is always ''. type,
 	 * object and object_id are the stored meta, with the custom-link mapping of item(). target, classes and description are empty, and
 	 * order is 0, because get-menu gives the item no position. hidden is the stored status, and parent is the stored parent, parsed as
 	 * item() parses it.
@@ -302,7 +302,7 @@ final class MenuReader {
 
 		return array(
 			'id'          => (int) $row->ID,
-			'title'       => PostReader::cut_utf8( PostReader::utf8( self::scalar_text( $row->post_title ) ), self::MAX_TITLE_BYTES ),
+			'title'       => PostReader::label_text( self::scalar_text( $row->post_title ), self::MAX_TITLE_BYTES ),
 			'url'         => '',
 			'type'        => $type,
 			'object'      => $custom ? '' : PostReader::utf8( self::scalar_text( $meta['_menu_item_object'] ?? '' ) ),

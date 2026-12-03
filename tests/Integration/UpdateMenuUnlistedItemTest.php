@@ -225,9 +225,11 @@ final class UpdateMenuUnlistedItemTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * A show of an item the agent hid while its page was live, after the page was trashed, is refused, and the refusal reveals nothing.
+	 * Regression test: it passed before the fix, and it guards the show path. An item the agent hid while its page was live is shown
+	 * after the page is trashed. The one outcome that happens is the refusal: the linked post is no longer published, so show does not
+	 * run. The refusal reveals nothing of the page.
 	 */
-	public function test_show_of_an_item_whose_page_was_trashed_reveals_nothing_in_the_refusal(): void {
+	public function test_regression_show_after_the_page_is_trashed_is_refused_and_reveals_nothing(): void {
 		$menu = $this->classic_menu( 'Trashed show ' . wp_generate_password( 6, false ) );
 		$page = $this->secret_page();
 		$item = $this->page_item( $menu, $page );
@@ -237,13 +239,8 @@ final class UpdateMenuUnlistedItemTest extends MenuWriteTestCase {
 		wp_trash_post( $page );
 		$result = $this->call( $menu, 'show', $item );
 
-		if ( is_array( $result ) ) {
-			$this->assertFalse( $result['item']['hidden'] );
-			$this->assert_own_label_only( $result, $item, '' );
-		} else {
-			$this->assertWPError( $result );
-		}
-		$this->assert_no_secret( $result instanceof \WP_Error ? array( $result->get_error_code(), $result->get_error_message(), $result->get_error_data() ) : $result, 'the show output' );
+		$this->assert_refused( $result, 'steadhand_refused_link_target' );
+		$this->assert_no_secret( array( $result->get_error_code(), $result->get_error_message(), $result->get_error_data() ), 'the refusal' );
 	}
 
 	/**
@@ -275,9 +272,10 @@ final class UpdateMenuUnlistedItemTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * A title on an unlabelled item linked to a trashed page is refused, because the item could not be put back. The refusal reveals nothing.
+	 * Regression test: it passed before the fix, and it guards the title path. A title on an unlabelled item linked to a trashed page is
+	 * refused, because the item could not be put back, and the refusal reveals nothing of the page.
 	 */
-	public function test_title_on_an_unlabelled_item_linked_to_a_trashed_page_is_refused_and_reveals_nothing(): void {
+	public function test_regression_title_on_an_unlabelled_item_linked_to_a_trashed_page_is_refused_and_reveals_nothing(): void {
 		$menu = $this->classic_menu( 'Trashed title ' . wp_generate_password( 6, false ) );
 		$page = $this->secret_page();
 		$item = $this->page_item( $menu, $page );
@@ -286,7 +284,7 @@ final class UpdateMenuUnlistedItemTest extends MenuWriteTestCase {
 		$this->menu_agent();
 		$result = $this->call( $menu, 'update', $item, array( 'title' => 'Fresh label' ) );
 
-		$this->assertWPError( $result );
+		$this->assert_refused( $result, 'steadhand_refused_title_not_plain' );
 		$this->assert_no_secret( array( $result->get_error_code(), $result->get_error_message(), $result->get_error_data() ), 'the refusal' );
 	}
 
@@ -552,5 +550,329 @@ final class UpdateMenuUnlistedItemTest extends MenuWriteTestCase {
 		$odd = MenuReader::stored_item( $row, array( MenuRules::PARENT_META => array( '3' ) ) );
 		$this->assertSame( 0, $odd['parent'] );
 		$this->assertSame( '', $odd['type'] );
+	}
+
+	/**
+	 * The stored read of an item get-menu does not list runs inside the read bracket: a get_post_metadata filter that runs there sees
+	 * no edit or assign grant. Without the bracket, this read sees the write grant.
+	 */
+	public function test_the_stored_read_of_an_unlisted_item_sees_no_write_grant(): void {
+		$menu = $this->classic_menu( 'Stored read ' . wp_generate_password( 6, false ) );
+		$page = $this->secret_page();
+		$item = $this->page_item( $menu, $page );
+		wp_trash_post( $page );
+
+		$this->menu_agent();
+		// The reads before the write (the menu's rows, the object check) run under the write grant by design. Only the reads after the
+		// write, which build the output, are the stored read under test, so the probe records from the menu announcement on.
+		$written = false;
+		$this->on(
+			'wp_update_nav_menu',
+			static function () use ( &$written ): void {
+				$written = true;
+			},
+			10,
+			2
+		);
+		$seen = array();
+		$this->on(
+			'get_post_metadata',
+			function ( mixed $value, int $object_id, string $key ) use ( &$seen, &$written, $menu, $item ): mixed {
+				if ( $written && $object_id === $item && '_menu_item_type' === $key ) {
+					$seen[] = array(
+						'edit'   => current_user_can( 'edit_post', $item ),
+						'assign' => current_user_can( 'assign_term', $menu ),
+					);
+				}
+
+				return $value;
+			},
+			10,
+			3
+		);
+
+		$result = $this->call( $menu, 'hide', $item );
+
+		$this->assertIsArray( $result );
+		$this->assertNotEmpty( $seen, 'The stored read must reach the metadata filter, so the probe is meaningful.' );
+		foreach ( $seen as $answers ) {
+			$this->assertFalse( $answers['edit'], 'The stored read saw edit_post.' );
+			$this->assertFalse( $answers['assign'], 'The stored read saw assign_term.' );
+		}
+	}
+
+	/**
+	 * The title of a stored label is cleaned as get-menu cleans it: entities are decoded and tags removed.
+	 */
+	public function test_stored_item_title_is_cleaned_as_get_menu_cleans_it(): void {
+		$stored = new \WP_Post(
+			(object) array(
+				'ID'          => 43,
+				'post_type'   => 'nav_menu_item',
+				'post_status' => 'publish',
+				'post_title'  => 'A &amp; <b>B</b>',
+			)
+		);
+		$listed = (object) array(
+			'ID'          => 43,
+			'post_type'   => 'nav_menu_item',
+			'post_status' => 'publish',
+			'title'       => 'A &amp; <b>B</b>',
+			'type'        => 'custom',
+			'object'      => 'custom',
+			'object_id'   => 43,
+			'url'         => '',
+			'menu_order'  => 1,
+		);
+
+		$item = MenuReader::stored_item( $stored, array( '_menu_item_type' => 'custom' ) );
+
+		$this->assertSame( 'A & B', $item['title'] );
+		$this->assertSame( MenuReader::item( new \WP_Post( $listed ) )['title'], $item['title'] );
+	}
+
+	/**
+	 * An add whose new item is removed by a filter gives the item's own empty label and no address, and the page's title and permalink
+	 * appear nowhere, in the output or the change log row.
+	 */
+	public function test_add_of_a_post_link_a_filter_removes_returns_no_derived_title_or_address(): void {
+		$menu = $this->classic_menu( 'Add removed ' . wp_generate_password( 6, false ) );
+		$page = $this->secret_page();
+		$this->on(
+			'wp_get_nav_menu_items',
+			static fn( array $items ): array => array_values( array_filter( $items, static fn( $entry ): bool => (int) $entry->object_id !== $page ) ),
+			10,
+			3
+		);
+
+		$agent  = $this->menu_agent();
+		$result = $this->execute_ability(
+			self::ABILITY,
+			array(
+				'kind'    => 'classic',
+				'menu'    => $menu,
+				'op'      => 'add',
+				'type'    => 'post',
+				'post_id' => $page,
+				'title'   => '',
+			)
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertTrue( $result['changed'] );
+		$this->assert_own_label_only( $result, (int) $result['item']['id'], '' );
+		$this->assert_no_secret( $result, 'the output' );
+		$this->assert_no_secret( $this->latest_row( $agent ), 'the change log row' );
+	}
+
+	/**
+	 * An add whose linked page's filter throws: the call still succeeds, the new item has its own empty label and no address, and the
+	 * page's title and permalink appear nowhere.
+	 */
+	public function test_add_of_a_post_link_with_a_throwing_filter_returns_no_derived_title_or_address(): void {
+		$menu = $this->classic_menu( 'Add throws ' . wp_generate_password( 6, false ) );
+		$page = $this->secret_page();
+		$this->on(
+			'wp_get_nav_menu_items',
+			static function (): array {
+				throw new \RuntimeException( 'Filter failed' );
+			},
+			10,
+			3
+		);
+
+		$this->menu_agent();
+		$result = $this->execute_ability(
+			self::ABILITY,
+			array(
+				'kind'    => 'classic',
+				'menu'    => $menu,
+				'op'      => 'add',
+				'type'    => 'post',
+				'post_id' => $page,
+				'title'   => '',
+			)
+		);
+
+		$this->assertIsArray( $result );
+		$this->assert_own_label_only( $result, (int) $result['item']['id'], '' );
+		$this->assert_no_secret( $result, 'the output' );
+	}
+
+	/**
+	 * An add whose new item cannot be read for the output (a filter removes it and suspends cache invalidation, so the fresh read is
+	 * refused) fails with the add's partial error, which names the new item by its ID in the error data, and the change log names it.
+	 */
+	public function test_an_add_whose_new_item_cannot_be_read_names_the_item_in_the_error_and_the_log(): void {
+		$menu = $this->classic_menu( 'Add unread ' . wp_generate_password( 6, false ) );
+		$page = $this->secret_page();
+		$this->on(
+			'wp_get_nav_menu_items',
+			static function ( array $items ) use ( $page ): array {
+				wp_suspend_cache_invalidation( true );
+
+				return array_values( array_filter( $items, static fn( $entry ): bool => (int) $entry->object_id !== $page ) );
+			},
+			10,
+			3
+		);
+
+		$agent  = $this->menu_agent();
+		$result = $this->execute_ability(
+			self::ABILITY,
+			array(
+				'kind'    => 'classic',
+				'menu'    => $menu,
+				'op'      => 'add',
+				'type'    => 'post',
+				'post_id' => $page,
+				'title'   => '',
+			)
+		);
+		wp_suspend_cache_invalidation( false );
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'steadhand_update_partial', $result->get_error_code() );
+		$item = (int) ( $result->get_error_data()['item'] ?? 0 );
+		$this->assertGreaterThan( 0, $item, 'The error data must name the new item.' );
+		$this->assert_no_secret( array( $result->get_error_code(), $result->get_error_message(), $result->get_error_data() ), 'the error' );
+		$this->assertSame( $item, (int) $this->latest_row( $agent )['object_id'], 'The change log must name the new item.' );
+	}
+
+	/**
+	 * A hide of an item that is already hidden, linked to a trashed page: nothing changes, and the output has the item's own empty label
+	 * and no address.
+	 */
+	public function test_hide_of_an_already_hidden_item_linked_to_a_trashed_page_changes_nothing_and_reveals_nothing(): void {
+		$menu = $this->classic_menu( 'Hidden trashed ' . wp_generate_password( 6, false ) );
+		$page = $this->secret_page();
+		$item = $this->page_item( $menu, $page, '', 'draft' );
+		wp_trash_post( $page );
+
+		$this->menu_agent();
+		$result = $this->call( $menu, 'hide', $item );
+
+		$this->assertIsArray( $result );
+		$this->assertFalse( $result['changed'] );
+		$this->assertTrue( $result['item']['hidden'] );
+		$this->assert_own_label_only( $result, $item, '' );
+		$this->assert_no_secret( $result, 'the output' );
+	}
+
+	/**
+	 * An update whose item's filter throws: the item is treated as unlisted, so the output has the new label it was given and no address,
+	 * and the linked page's title does not appear.
+	 */
+	public function test_update_with_a_throwing_filter_returns_the_label_and_no_derived_title_or_address(): void {
+		$menu = $this->classic_menu( 'Update throws ' . wp_generate_password( 6, false ) );
+		$page = $this->secret_page();
+		$item = $this->page_item( $menu, $page, 'Label' );
+		$this->on(
+			'wp_get_nav_menu_items',
+			static function (): array {
+				throw new \RuntimeException( 'Filter failed' );
+			},
+			10,
+			3
+		);
+
+		$this->menu_agent();
+		$result = $this->call( $menu, 'update', $item, array( 'title' => 'Renamed' ) );
+
+		$this->assertIsArray( $result );
+		$this->assert_own_label_only( $result, $item, 'Renamed' );
+		$this->assert_no_secret( $result, 'the output' );
+	}
+
+	/**
+	 * A move whose item's filter throws: the item has its own empty label and no address, and the linked page's title and permalink
+	 * appear nowhere. The page is live, so nothing but the stored fields could have carried it.
+	 */
+	public function test_move_with_a_throwing_filter_returns_no_derived_title_or_address(): void {
+		$menu   = $this->classic_menu( 'Move throws ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Visible parent', 'https://example.com/parent' );
+		$page   = $this->secret_page();
+		$item   = $this->page_item( $menu, $page );
+		$this->on(
+			'wp_get_nav_menu_items',
+			static function (): array {
+				throw new \RuntimeException( 'Filter failed' );
+			},
+			10,
+			3
+		);
+
+		$this->menu_agent();
+		$result = $this->call(
+			$menu,
+			'move',
+			$item,
+			array(
+				'parent' => $parent,
+				'after'  => 0,
+			)
+		);
+
+		$this->assertIsArray( $result );
+		$this->assert_own_label_only( $result, $item, '' );
+		$this->assert_no_secret( $result, 'the output' );
+	}
+
+	/**
+	 * A custom link that a filter removes: its output has no address, and the stored URL appears nowhere in the output.
+	 */
+	public function test_a_custom_link_a_filter_removes_returns_no_address(): void {
+		$menu   = $this->classic_menu( 'Custom removed ' . wp_generate_password( 6, false ) );
+		$custom = $this->custom_item( $menu, 'Plain', 'https://example.com/private-link' );
+		$this->on(
+			'wp_get_nav_menu_items',
+			static fn( array $items ): array => array_values( array_filter( $items, static fn( $entry ): bool => (int) $entry->ID !== $custom ) ),
+			10,
+			3
+		);
+
+		$this->menu_agent();
+		$result = $this->call( $menu, 'hide', $custom );
+
+		$this->assertIsArray( $result );
+		$this->assert_own_label_only( $result, $custom, 'Plain' );
+		$this->assert_no_secret( $result, 'the output' );
+	}
+
+	/**
+	 * Control: a listed item's output after a move is get-menu's entry for it.
+	 */
+	public function test_control_a_listed_items_output_after_a_move_equals_get_menus_entry(): void {
+		$menu   = $this->classic_menu( 'Control move ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		$custom = $this->custom_item( $menu, 'Plain', 'https://example.com/plain' );
+
+		$this->menu_agent();
+		$result = $this->call(
+			$menu,
+			'move',
+			$custom,
+			array(
+				'parent' => $parent,
+				'after'  => 0,
+			)
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( $this->get_menu_entry( $menu, $custom ), $result['item'] );
+	}
+
+	/**
+	 * Control: a listed item's output after a rename is get-menu's entry for it.
+	 */
+	public function test_control_a_listed_items_output_after_an_update_equals_get_menus_entry(): void {
+		$menu   = $this->classic_menu( 'Control update ' . wp_generate_password( 6, false ) );
+		$custom = $this->custom_item( $menu, 'Plain', 'https://example.com/plain' );
+
+		$this->menu_agent();
+		$result = $this->call( $menu, 'update', $custom, array( 'title' => 'Renamed' ) );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( $this->get_menu_entry( $menu, $custom ), $result['item'] );
 	}
 }
