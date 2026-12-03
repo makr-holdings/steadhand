@@ -21,20 +21,28 @@ defined( 'ABSPATH' ) || exit;
  * sensitive word is treated as sensitive, and a matching string of letters and digits is masked.
  *
  * What text() masks: HTTP Authorization and Cookie header values; URL userinfo, up to the last @ before the host;
- * authentication schemes (Basic, Bearer, Negotiate, Digest) wherever they appear; sensitive query, form, JSON, PHP
- * array-dump and serialized key/value pairs, with bracketed and collection values masked whole; the cookies WordPress
- * uses for a session; JSON Web Tokens; PEM private-key blocks; password hashes (phpass, bcrypt, WordPress bcrypt,
- * argon2 and crypt); GitHub, AWS, Slack, Stripe, Google, GitLab, Twilio, Mailgun, SendGrid, npm, Hugging Face, OpenAI
- * and Anthropic tokens; WordPress application passwords, with spaces or other single separators; the value of a
- * define() constant whose name is sensitive, including values with quotes; long opaque strings of letters and digits
- * (32 characters or more); payment card numbers that pass the Luhn check (as [card]); the database user and host in
- * connection errors; and email addresses, including internationalised domains (replaced with an email marker, because
- * they are personal data in logs). Control characters and ANSI escape sequences are removed.
+ * authentication schemes (Basic, Bearer, Negotiate, Digest) wherever they appear, including a Basic, Bearer or
+ * Negotiate token of letters only when it has both upper and lower case letters; sensitive query, form, JSON, PHP
+ * array-dump and serialized key/value pairs, with bracketed and collection values masked whole; pairs written with
+ * backslash-escaped quotes (JSON inside a JSON string), whose value is masked to its closing escaped quote; unquoted
+ * values, which run past a comma, semicolon or closing parenthesis that is not followed by whitespace; key names of up
+ * to 255 characters, with a leading digit allowed, and a longer run of key characters treated as sensitive; compound
+ * key names such as passcode, authkey, privkey and privatekey; the cookies WordPress uses for a session; JSON Web
+ * Tokens; PEM private-key blocks; password hashes (phpass, bcrypt, WordPress bcrypt, argon2 and crypt); GitHub, AWS,
+ * Slack, Stripe, Google, GitLab, Twilio, Mailgun, SendGrid, npm, Hugging Face, OpenAI and Anthropic tokens; WordPress
+ * application passwords, with spaces or other single separators; the value of a define() constant whose name is
+ * sensitive, including values with quotes; long opaque strings of letters and digits (32 characters or more); payment
+ * card numbers that pass the Luhn check (as [card]); the database user and host in connection errors, whether quoted,
+ * backticked or unquoted; and email addresses, including internationalised domains (replaced with an email marker,
+ * because they are personal data in logs). Control characters and ANSI escape sequences are removed.
  *
  * Known not caught, so callers must not rely on the rules for these:
  * - an unlabelled short password in free text, such as "the password is hunter2";
  * - a secret under a key in a non-Latin script, or under a key with look-alike or zero-width characters;
  * - a key whose name is URL-encoded (password%3D);
+ * - a key name that contains none of the sensitive words or fragments;
+ * - an unquoted value with a space in it: only the part before the space is masked;
+ * - a define() constant or serialized key whose name is longer than 255 characters;
  * - a password given to curl with -u user:pass, or any other command-line form without a key;
  * - base64 of user:pass without a scheme name in front of it;
  * - the short lines of a PGP private key block, which are not in the PEM form the block rule matches;
@@ -128,6 +136,11 @@ final class Redactor {
 		'sessid',
 		'nonce',
 		'passphrase',
+		'passcode',
+		'authkey',
+		'accesskey',
+		'privatekey',
+		'privkey',
 		'connstr',
 		'connectionstring',
 	);
@@ -148,33 +161,51 @@ final class Redactor {
 	private const SQ = '\'(?:[^\'\\\\\r\n]|\\\\.)*+\'';
 
 	/**
-	 * A key, found first and on its own. Groups: 1 quote that opens the key (or ''), 2 key, 3 optional closing bracket
-	 * of a PHP array key (or ''), 4 separator. The key's closing quote is group 1 again.
+	 * The longest key name the key pattern reads in full. A longer run of key characters is still a key, and is treated
+	 * as sensitive, so its value is masked.
 	 */
-	private const KEY = '~(?<![A-Za-z0-9_])(["\']?)([A-Za-z_][A-Za-z0-9_.\-]{0,63})\1(\]?)([ \t]*(?:=>|=|:)[ \t]*)~';
+	private const MAX_KEY_LENGTH = 255;
+
+	/**
+	 * A key, found first and on its own. Groups: 1 quote that opens the key (or ''; a backslash-escaped quote, as in a
+	 * JSON string inside a JSON string, is allowed), 2 key, 3 optional closing bracket of a PHP array key (or ''),
+	 * 4 separator. The key's closing quote is group 1 again. A key starts after a character that is not a key character.
+	 * The first branch reads a key of up to MAX_KEY_LENGTH characters. The second branch reads a longer run, and starts
+	 * only where the run starts (no key character before it, not even . or -), so each run is scanned once.
+	 */
+	private const KEY = '~(?|(?<![A-Za-z0-9_])(\\\\{0,8}["\']|)([A-Za-z0-9_][A-Za-z0-9_.\-]{0,254}+)'
+		. '|(?<![A-Za-z0-9_.\-])(\\\\{0,8}["\']|)([A-Za-z0-9_][A-Za-z0-9_.\-]{255,}+))\1(\]?)([ \t]*(?:=>|=|:)[ \t]*)~';
+
+	/**
+	 * A backslash-escaped quote that opens a value, as in a JSON string inside a JSON string.
+	 */
+	private const ESCAPED_OPENER = '~\G\\\\{1,8}["\']~';
 
 	/**
 	 * The value after a sensitive key, anchored where the key ended. A quoted value is masked to its quotes, however
-	 * long it is. A bracketed or collection value is masked whole, with its brackets. Anything else runs to whitespace
-	 * or a delimiter, and may hold = : ? and #. A bracket with no closing bracket is masked to the end of the line.
+	 * long it is. A bracketed or collection value is masked whole, with its brackets. Anything else runs to whitespace,
+	 * a quote, & or a bracket. A comma, semicolon or closing parenthesis belongs to the value unless whitespace or the
+	 * end of the text follows it, so "ab,cd" is one value and "ab, cd" is not. A bracket with no closing bracket is
+	 * masked to the end of the line, and so is a quote with no closing quote.
 	 */
 	private const VALUE = '~\G(?:' . self::DQ . '|' . self::SQ
 		. '|(?:array\s*+)?+\((?:[^()\r\n]++|\([^()\r\n]*+\))*+\)'
 		. '|\[(?:[^\[\]\r\n]++|\[[^\[\]\r\n]*+\])*+\]'
 		. '|\{(?:[^{}\r\n]++|\{[^{}\r\n]*+\})*+\}'
-		. '|[^\s&;,\'")\[\]}]++'
-		. '|[\[({][^\r\n]*+)~';
+		. '|(?:[^\s&;,\'")\[\]}]|[,;)](?=\S))++'
+		. '|[\[({][^\r\n]*+'
+		. '|["\'][^\r\n]*+)~';
 
 	/**
 	 * A define() of a constant with a value. Groups: 1 prefix, 2 quote of the name, 3 name, 4 separator, 5 the value
 	 * with its quotes.
 	 */
-	private const DEFINE = '~(\bdefine\(\s{0,8})([\'"])([A-Za-z0-9_]{1,64})\2(\s{0,8},\s{0,8})(' . self::DQ . '|' . self::SQ . ')~i';
+	private const DEFINE = '~(\bdefine\(\s{0,8})([\'"])([A-Za-z0-9_]{1,255})\2(\s{0,8},\s{0,8})(' . self::DQ . '|' . self::SQ . ')~i';
 
 	/**
 	 * A serialized pair with a string value. Groups: 1 the key and the value's opening, 2 key, 3 value, 4 closing.
 	 */
-	private const SERIALIZED = '~(s:\d{1,10}:"([A-Za-z0-9_.\-]{1,64})";s:\d{1,10}:")((?:[^"\\\\\r\n]|\\\\.)*+)(";)~';
+	private const SERIALIZED = '~(s:\d{1,10}:"([A-Za-z0-9_.\-]{1,255})";s:\d{1,10}:")((?:[^"\\\\\r\n]|\\\\.)*+)(";)~';
 
 	/**
 	 * A UUID, which is kept even though it is a long run of letters, digits and hyphens.
@@ -343,6 +374,8 @@ final class Redactor {
 
 		// Authentication schemes outside a header: a credential-shaped token, or the rest of a Digest parameter list.
 		$text = self::replace( '#\b(?:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z0-9+\/._~=\-]*?[0-9+\/=._~])[A-Za-z0-9+\/._~\-]{8,1024}+=*+#i', self::MASK, $text );
+		// A token of letters only, which must have an upper and a lower case letter, so that "Basic authentication failed" stays readable.
+		$text = self::replace( '#\b(?i:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z]*?[A-Z])(?=[A-Za-z]*?[a-z])[A-Za-z]{8,}+(?![A-Za-z0-9+\/._~=\-])#', self::MASK, $text );
 		$text = self::replace( '~\bDigest[ \t]++(?=[A-Za-z]{1,32}=)[^\r\n]++~i', self::MASK, $text );
 
 		foreach ( self::token_patterns() as $pattern ) {
@@ -356,7 +389,7 @@ final class Redactor {
 		$text = self::replace( '~\$[1562]\$[./0-9A-Za-z=,$]{11,200}+~', self::MASK, $text );
 
 		// Database user and host in connection errors, in the forms MySQL, PDO and the resolver print.
-		$text = self::replace( "~(\\bfor user )'[^'\\r\\n]{1,128}'@'[^'\\r\\n]{1,255}'~", "\${1}'" . self::MASK . "'@'" . self::MASK . "'", $text );
+		$text = self::replace_callback( "~(\\bfor user )(['\"`]?)([^\\s'\"`@\\r\\n]{1,128})\\2@(['\"`]?)([^\\s'\"`@\\r\\n]{1,255})\\4~", array( self::class, 'database_account' ), $text );
 		$text = self::replace( "~(\\bserver host )'[^'\\r\\n]{1,255}'~i", "\${1}'" . self::MASK . "'", $text );
 		$text = self::replace( "~(\\bMySQL server on )'[^'\\r\\n]{1,255}'~", "\${1}'" . self::MASK . "'", $text );
 		$text = self::replace( '~(\bgetaddrinfo for )' . self::HOST . '~i', '${1}' . self::MASK, $text );
@@ -420,7 +453,21 @@ final class Redactor {
 			$out          .= substr( $text, $pos, $separator_end - $pos );
 			$pos           = $separator_end;
 
-			if ( ! self::is_sensitive_key( $m[2][0] ) ) {
+			// A key longer than MAX_KEY_LENGTH is treated as sensitive, because the pattern cannot judge its words.
+			if ( strlen( $m[2][0] ) <= self::MAX_KEY_LENGTH && ! self::is_sensitive_key( $m[2][0] ) ) {
+				continue;
+			}
+
+			$escaped = self::escaped_opener_at( $text, $pos );
+			if ( '' !== $escaped ) {
+				if ( 1 !== self::match_at( self::escaped_value_pattern( $escaped ), $text, $v, $pos ) ) {
+					continue;
+				}
+
+				$value  = $v[0][0];
+				$closed = strlen( $value ) >= 2 * strlen( $escaped ) && str_ends_with( $value, $escaped );
+				$out   .= $escaped . self::MASK . ( $closed ? $escaped : '' );
+				$pos   += strlen( $value );
 				continue;
 			}
 
@@ -428,13 +475,50 @@ final class Redactor {
 				continue;
 			}
 
-			$value = $v[0][0];
-			$quote = ( '"' === $value[0] || "'" === $value[0] ) ? $value[0] : '';
-			$out  .= $quote . self::MASK . $quote;
-			$pos  += strlen( $value );
+			$value  = $v[0][0];
+			$quote  = ( '"' === $value[0] || "'" === $value[0] ) ? $value[0] : '';
+			$closed = '' !== $quote && strlen( $value ) >= 2 && str_ends_with( $value, $quote );
+			$out   .= $quote . self::MASK . ( $closed ? $quote : '' );
+			$pos   += strlen( $value );
 		}
 
 		return $out . substr( $text, $pos );
+	}
+
+	/**
+	 * The backslash-escaped quote that opens a value at an offset, such as \" or \\\", or '' when there is none.
+	 *
+	 * @param string $text   Text to search.
+	 * @param int    $offset Byte offset where the value would start.
+	 * @return string The opener, or ''.
+	 * @throws \RuntimeException If the regular expression fails.
+	 */
+	private static function escaped_opener_at( string $text, int $offset ): string {
+		return 1 === self::match_at( self::ESCAPED_OPENER, $text, $o, $offset ) ? $o[0][0] : '';
+	}
+
+	/**
+	 * The pattern for a value that opens with an escaped quote. It runs to the same escaped quote, or to the end of the
+	 * line when there is none, and it is linear: each character is tested once against the closing quote.
+	 *
+	 * @param string $opener The escaped opening quote, which is also the closing quote.
+	 * @return string A PCRE pattern anchored at the offset.
+	 */
+	private static function escaped_value_pattern( string $opener ): string {
+		$quoted = preg_quote( $opener, '~' );
+
+		return '~\G' . $quoted . '(?:(?!' . $quoted . ')[^\r\n])*+(?:' . $quoted . '|(?=[\r\n]|\z))~';
+	}
+
+	/**
+	 * Callback for a database account in a connection error: "for user 'name'@'host'", with or without the quotes, in
+	 * single quotes, double quotes or backticks. Both names are masked and the quotes are kept.
+	 *
+	 * @param array<int, string> $m Match groups: 1 prefix, 2 user quote, 3 user, 4 host quote, 5 host.
+	 * @return string Replacement for the match.
+	 */
+	private static function database_account( array $m ): string {
+		return $m[1] . $m[2] . self::MASK . $m[2] . '@' . $m[4] . self::MASK . $m[4];
 	}
 
 	/**

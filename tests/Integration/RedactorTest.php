@@ -525,8 +525,8 @@ final class RedactorTest extends TestCase {
 		$this->assertText( '[redacted]', 'Digest username="bob", realm="x", response="abc123"' );
 	}
 
-	public function test_an_authentication_word_followed_by_plain_words_is_kept(): void {
-		$this->assertText( 'Basic Authentication required', 'Basic Authentication required' );
+	public function test_an_authentication_word_with_capitals_followed_by_plain_words_is_masked(): void {
+		$this->assertText( '[redacted] required', 'Basic Authentication required' );
 	}
 
 	public function test_url_userinfo_with_an_at_sign_in_the_password_is_masked_to_the_last_at(): void {
@@ -712,5 +712,160 @@ final class RedactorTest extends TestCase {
 
 		$this->assertSame( 'getaddrinfo for [redacted] failed', $result );
 		$this->assertEncodable( $result );
+	}
+
+	public function test_escaped_quoted_key_and_value_are_masked(): void {
+		$this->assertText( '{\"password\":\"[redacted]\"}', '{\"password\":\"hunter2secret\"}' );
+		$this->assertText( '{\"api_key\": \"[redacted]\"}', '{\"api_key\": \"abc\"}' );
+	}
+
+	public function test_doubly_escaped_quoted_key_and_value_are_masked(): void {
+		$this->assertText( '\\\\\\"password\\\\\\":\\\\\\"[redacted]\\\\\\"', '\\\\\\"password\\\\\\":\\\\\\"x\\\\\\"' );
+	}
+
+	public function test_escaped_quoted_value_under_a_plain_key_is_masked_to_its_closing_quote(): void {
+		$this->assertText( 'password=\"[redacted]\"', 'password=\"hunter2\"' );
+		$this->assertText( 'x=1 password=\"[redacted]\" y=2', 'x=1 password=\"hunter2\" y=2' );
+	}
+
+	public function test_an_unterminated_quoted_value_is_masked_to_the_end_of_its_line(): void {
+		$this->assertText( 'password="[redacted]', 'password="hunter2' );
+		$this->assertText( '{\"password\":\"[redacted]', '{\"password\":\"hunter2' );
+		$this->assertText( "password='[redacted]\nnext line", "password='hunter2\nnext line" );
+	}
+
+	public function test_escaped_quote_inside_an_escaped_value_does_not_end_it(): void {
+		$this->assertText( 'password="[redacted]', 'password="hun\"ter2' );
+	}
+
+	public function test_a_letters_only_basic_bearer_or_negotiate_token_is_masked(): void {
+		$this->assertText( 'got [redacted] here', 'got Basic dXNlcjpTZWNyZXQ here' );
+		$this->assertText( 'got [redacted] here', 'got Bearer dXNlcjpTZWNyZXQ here' );
+		$this->assertText( 'got [redacted] here', 'got Negotiate dXNlcjpTZWNyZXQ here' );
+	}
+
+	public function test_a_scheme_word_followed_by_plain_lower_case_words_or_a_short_token_is_kept(): void {
+		$this->assertText( 'Basic authentication failed', 'Basic authentication failed' );
+		$this->assertText( 'Bearer tokenvalue here', 'Bearer tokenvalue here' );
+		$this->assertText( 'Basic AbCdEfG here', 'Basic AbCdEfG here' );
+	}
+
+	public function test_unquoted_value_runs_past_a_comma_semicolon_or_parenthesis_not_followed_by_space(): void {
+		$this->assertText( 'password=[redacted]', 'password=ab,cd' );
+		$this->assertText( 'pwd=[redacted]', 'pwd=ab;cd' );
+		$this->assertText( 'secret=[redacted]', 'secret=a)b' );
+		$this->assertText( 'token: [redacted]', 'token: abc,def' );
+	}
+
+	public function test_unquoted_value_stops_at_a_comma_semicolon_or_parenthesis_followed_by_space_or_the_end(): void {
+		$this->assertText( 'password=[redacted], user=bob', 'password=abc, user=bob' );
+		$this->assertText( 'password=[redacted]; user=bob', 'password=abc; user=bob' );
+		$this->assertText( 'password=[redacted]) done', 'password=abc) done' );
+		$this->assertText( 'password=[redacted],', 'password=abc,' );
+	}
+
+	public function test_a_key_value_pair_after_a_comma_with_no_space_is_masked_too(): void {
+		$this->assertText( 'password=[redacted]', 'password=abc,user=bob' );
+	}
+
+	public function test_a_key_longer_than_64_characters_is_read_and_its_value_masked(): void {
+		$this->assertText( str_repeat( 'a', 70 ) . '_password=[redacted]', str_repeat( 'a', 70 ) . '_password=secret' );
+	}
+
+	public function test_a_run_of_key_characters_longer_than_255_is_treated_as_sensitive(): void {
+		$this->assertText( str_repeat( 'a', 300 ) . '=[redacted]', str_repeat( 'a', 300 ) . '=hunter2x' );
+		$this->assertText( str_repeat( 'a.', 150 ) . '=[redacted]', str_repeat( 'a.', 150 ) . '=hunter2x' );
+	}
+
+	public function test_a_key_that_starts_with_a_digit_is_read(): void {
+		$this->assertText( '2fa_secret=[redacted]', '2fa_secret=abc' );
+		$this->assertText( '1password_token: [redacted]', '1password_token: x' );
+	}
+
+	public function test_a_number_before_a_separator_is_never_a_sensitive_key(): void {
+		$this->assertText( 'time=12:30:45', 'time=12:30:45' );
+		$this->assertText( '12:30:45 x=1', '12:30:45 x=1' );
+		$this->assertText( 'host:8080', 'host:8080' );
+		$this->assertText( '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z' );
+		$this->assertText( '2001:db8::1', '2001:db8::1' );
+		$this->assertText( 'ratio 3/4 and 1234=abc', 'ratio 3/4 and 1234=abc' );
+		$this->assertText( '2024=ok', '2024=ok' );
+		$this->assertFalse( Redactor::is_sensitive_key( '1234' ) );
+	}
+
+	public function test_compound_key_names_without_a_separator_are_masked(): void {
+		$keys = array( 'passcode', 'authkey', 'accesskey', 'privkey', 'privatekey', 'secretkey', 'apisecret', 'authtoken', 'accesstoken', 'my_plugin_passcode' );
+
+		foreach ( $keys as $key ) {
+			$this->assertText( "$key=[redacted]", "$key=hunter2x" );
+			$this->assertTrue( Redactor::is_sensitive_key( $key ), "$key must be sensitive." );
+		}
+	}
+
+	public function test_compound_key_names_that_only_look_similar_are_not_sensitive(): void {
+		$this->assertFalse( Redactor::is_sensitive_key( 'accessibility' ) );
+		$this->assertFalse( Redactor::is_sensitive_key( 'keyboard' ) );
+		$this->assertFalse( Redactor::is_sensitive_key( 'privateer' ) );
+		$this->assertText( 'accessibility=on keyboard=us', 'accessibility=on keyboard=us' );
+	}
+
+	public function test_value_masks_compound_key_names(): void {
+		$this->assertSame(
+			array(
+				'privatekey' => self::MASK,
+				'title'      => 'Hello',
+			),
+			Redactor::value(
+				array(
+					'privatekey' => 'x',
+					'title'      => 'Hello',
+				)
+			)
+		);
+	}
+
+	public function test_database_account_in_double_quotes_or_backticks_is_masked(): void {
+		$this->assertText( 'Access denied for user "[redacted]"@"[redacted]"', 'Access denied for user "wp_user"@"db.internal"' );
+		$this->assertText( 'Access denied for user `[redacted]`@`[redacted]`', 'Access denied for user `wp_user`@`db.internal`' );
+	}
+
+	public function test_database_account_with_no_quotes_or_mixed_quotes_is_masked(): void {
+		$this->assertText( 'Access denied for user [redacted]@[redacted]', 'Access denied for user wp_user@db.internal' );
+		$this->assertText( 'Access denied for user [redacted]@[redacted]', 'Access denied for user wp_user@localhost' );
+		$this->assertText( "Access denied for user '[redacted]'@[redacted]", "Access denied for user 'wp_user'@db.internal" );
+	}
+
+	public function test_ordinary_text_around_the_new_rules_is_kept(): void {
+		$this->assertText( 'url=https://example.com/a,b', 'url=https://example.com/a,b' );
+		$this->assertText( 'title: value, other: thing', 'title: value, other: thing' );
+		$this->assertText( 'key: [redacted], other: thing', 'key: value, other: thing' );
+		$this->assertText( 'author=Jane; editor=Bob', 'author=Jane; editor=Bob' );
+		$this->assertText( '{"color":"red","margin":"0 auto"}', '{"color":"red","margin":"0 auto"}' );
+		$this->assertText( 'user=bob', 'user=bob' );
+	}
+
+	public function test_inputs_for_the_changed_rules_finish_quickly(): void {
+		$size   = 200000;
+		$inputs = array(
+			'long key run'               => str_repeat( 'a', $size ) . '=x',
+			'dotted key run'             => str_repeat( 'a.', intdiv( $size, 2 ) ) . '=x',
+			'many commas'                => 'password=' . str_repeat( 'a,', intdiv( $size, 2 ) ),
+			'commas, semicolons, parens' => 'password=' . str_repeat( 'a,;)', intdiv( $size, 4 ) ),
+			'many backslashes'           => 'password=' . str_repeat( '\\', $size ),
+			'backslashes before a key'   => str_repeat( '\\', $size ) . 'password=x',
+			'unterminated escaped quote' => '{\"password\":\"' . str_repeat( 'a', $size ),
+			'escaped pairs'              => str_repeat( '\"password\":\"x', intdiv( $size, 16 ) ),
+			'unterminated quote'         => 'password="' . str_repeat( 'a\"', intdiv( $size, 2 ) ),
+			'letters-only basic token'   => 'Basic ' . str_repeat( 'Ab', intdiv( $size, 2 ) ),
+			'repeated basic'             => str_repeat( 'Basic ', intdiv( $size, 6 ) ),
+		);
+
+		foreach ( $inputs as $name => $input ) {
+			$start  = microtime( true );
+			$result = Redactor::text( $input );
+
+			$this->assertLessThan( 1.0, microtime( true ) - $start, "The $name input is too slow." );
+			$this->assertSame( 1, preg_match( '//u', $result ), "The $name result must be valid UTF-8." );
+		}
 	}
 }
