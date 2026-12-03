@@ -758,8 +758,8 @@ final class RedactorTest extends TestCase {
 	}
 
 	public function test_a_key_value_pair_after_a_comma_with_no_space_is_masked_too(): void {
-		$this->assertText( 'password=[redacted],user=bob', 'password=abc,user=bob' );
-		$this->assertText( 'password=[redacted],x=1,y=2', 'password=abc,x=1,y=2' );
+		$this->assertText( 'password=[redacted]', 'password=abc,user=bob' );
+		$this->assertText( 'password=[redacted]', 'password=abc,x=1,y=2' );
 	}
 
 	public function test_a_key_longer_than_64_characters_is_read_and_its_value_masked(): void {
@@ -917,17 +917,17 @@ final class RedactorTest extends TestCase {
 	}
 
 	public function test_a_quoted_or_bracketed_value_glued_after_a_comma_is_masked_with_the_pair(): void {
-		$this->assertText( 'password=[redacted],token="[redacted]"', 'password=abc,token="secret value"' );
-		$this->assertText( "password=[redacted],token='[redacted]'", "password=abc,token='secret value'" );
-		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token=[secret value]' );
-		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token={secret value}' );
-		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token=(secret value)' );
-		$this->assertText( 'user=bob;password=[redacted],api_key="[redacted]"', 'user=bob;password=abc,api_key="sk live value"' );
-		$this->assertText( 'pw=[redacted],secret="[redacted]"', 'pw=x,y,secret="a b"' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token="secret value"' );
+		$this->assertText( 'password=[redacted]', "password=abc,token='secret value'" );
+		$this->assertText( 'password=[redacted]', 'password=abc,token=[secret value]' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token={secret value}' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token=(secret value)' );
+		$this->assertText( 'user=bob;password=[redacted]', 'user=bob;password=abc,api_key="sk live value"' );
+		$this->assertText( 'pw=[redacted]', 'pw=x,y,secret="a b"' );
 		$this->assertText( 'password=[redacted]', 'password=abc,"x y"' );
-		$this->assertText( 'password=[redacted];token=\"[redacted]\"', 'password=abc;token=\"s v\"' );
+		$this->assertText( 'password=[redacted]', 'password=abc;token=\"s v\"' );
 		$this->assertText( 'secret=[redacted]', 'secret=a(b c)d' );
-		$this->assertText( 'password=[redacted],token="[redacted]', 'password=abc,token="unterminated' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token="unterminated' );
 		$this->assertText( 'password=[redacted]', 'password=ab,cd' );
 	}
 
@@ -980,17 +980,45 @@ final class RedactorTest extends TestCase {
 		}
 	}
 
+	public function test_a_value_that_runs_over_a_key_masks_the_value_after_that_key(): void {
+		$this->assertText( 'password=[redacted] = [redacted]', 'password=abc;$token = hunter9' );
+		$this->assertText( '$password=[redacted] = [redacted]', '$password=abc;$secret = hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,@token: hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,-token: hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,.token: hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,#token: hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,?token: hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,`token: hunter9' );
+		$this->assertText( '(using password: [redacted]: [redacted]', '(using password: YES)-token: hunter9' );
+		$this->assertText( 'password=[redacted]', 'password=ab,cd=hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,token: hunter9' );
+		$this->assertText( 'password=[redacted] = [redacted]', 'password=abc,token = hunter9' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token="secret value"' );
+		$this->assertText( 'password=[redacted]', 'password=abc,user=bob' );
+		$this->assertText( 'password=[redacted]', 'password=abc,x=1,y=2' );
+	}
+
+	public function test_separators_that_are_not_glued_to_a_value_or_that_stay_inside_one_are_kept(): void {
+		$this->assertText( 'password=[redacted], user=bob', 'password=abc, user=bob' );
+		$this->assertText( "password: [redacted]\nname: x", "password: abc\nname: x" );
+		$this->assertText( 'token=[redacted]', 'token=https://example.com/a:b' );
+		$this->assertText( 'time=12:30:45', 'time=12:30:45' );
+		$this->assertText( 'password=[redacted]&user=bob', 'password=abc&user=bob' );
+		$this->assertText( 'password=[redacted]', 'password=abc:' );
+		$this->assertText( 'password=[redacted]', 'password=dGVzdA==' );
+	}
+
 	public function test_a_key_and_separator_after_a_delimiter_starts_a_new_pair(): void {
-		$this->assertText( 'password=[redacted],token: [redacted]', 'password=abc,token: hunter9' );
-		$this->assertText( 'password=[redacted];token: [redacted]', 'password=abc;token: hunter9' );
-		$this->assertText( 'password=[redacted],token = [redacted]', 'password=abc,token = hunter9' );
-		$this->assertText( 'password=[redacted],api_key => [redacted]', 'password=abc,api_key => hunter9' );
-		$this->assertText( 'db_password=[redacted];db_token : [redacted]', 'db_password=abc;db_token : hunter9' );
-		$this->assertText( 'user=x&password=[redacted],secret: [redacted]', 'user=x&password=abc,secret: hunter9' );
-		$this->assertText( '(using password: [redacted])token: [redacted]', '(using password: YES)token: hunter9' );
-		$this->assertText( 'password=[redacted],user=bob', 'password=abc,user=bob' );
-		$this->assertText( 'password=[redacted],token="[redacted]"', 'password=abc,token="secret value"' );
-		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token=[secret value]' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc,token: hunter9' );
+		$this->assertText( 'password=[redacted]: [redacted]', 'password=abc;token: hunter9' );
+		$this->assertText( 'password=[redacted] = [redacted]', 'password=abc,token = hunter9' );
+		$this->assertText( 'password=[redacted] => [redacted]', 'password=abc,api_key => hunter9' );
+		$this->assertText( 'db_password=[redacted] : [redacted]', 'db_password=abc;db_token : hunter9' );
+		$this->assertText( 'user=x&password=[redacted]: [redacted]', 'user=x&password=abc,secret: hunter9' );
+		$this->assertText( '(using password: [redacted]: [redacted]', '(using password: YES)token: hunter9' );
+		$this->assertText( 'password=[redacted]', 'password=abc,user=bob' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token="secret value"' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token=[secret value]' );
 		$this->assertText( 'password=[redacted]', 'password=ab,cd' );
 	}
 
@@ -1081,6 +1109,16 @@ final class RedactorTest extends TestCase {
 			array( 'password=abc,user=bob', 'abc' ),
 			array( 'password=abc,token=(secret value)', 'secret value' ),
 			array( '\'password\' => array ( \'a\' => \'b\' )', '\'b\'' ),
+			array( 'password=abc;$token = hunter9', 'hunter9' ),
+			array( '$password=abc;$secret = hunter9', 'hunter9' ),
+			array( 'password=abc,@token: hunter9', 'hunter9' ),
+			array( 'password=abc,-token: hunter9', 'hunter9' ),
+			array( 'password=abc,.token: hunter9', 'hunter9' ),
+			array( 'password=abc,#token: hunter9', 'hunter9' ),
+			array( '(using password: YES)-token: hunter9', 'hunter9' ),
+			array( 'password=ab,cd=hunter9', 'hunter9' ),
+			array( 'password=abc,?token: hunter9', 'hunter9' ),
+			array( 'password=abc,`token: hunter9', 'hunter9' ),
 		);
 
 		foreach ( $rows as $row ) {
@@ -1109,6 +1147,7 @@ final class RedactorTest extends TestCase {
 		$ordinary  = array( 'user', 'title', 'author', 'page', 'color' );
 		$delims    = array( ', ', ',', '; ', ';', ' & ', '&', ' ' );
 		$seps      = array( '=', ': ', ' = ', ' => ', ':', ' : ' );
+		$prefixes  = array( '', '$', '@', '-', '.', '#', '`', '?' );
 		$key_forms = array( '%s', '"%s"', "'%s'", '\"%s\"', '%s]' );
 		$wraps     = array(
 			array( '', '' ),
@@ -1128,18 +1167,23 @@ final class RedactorTest extends TestCase {
 			$input = '';
 
 			for ( $j = $random( 2 ); $j > 0; $j-- ) {
-				$input .= $key( $pick( $ordinary ) ) . $pick( $seps ) . 'w' . $random( 99999 ) . $pick( $delims );
+				$input .= $key( $pick( $ordinary ) ) . $pick( $seps ) . 'w' . $random( 99999 ) . $pick( $delims ) . $pick( $prefixes );
 			}
 
 			if ( 0 === $random( 2 ) ) {
-				$input .= $key( $pick( $sensitive ) ) . $pick( $seps ) . 'p' . $random( 999 ) . $pick( $delims );
+				$input .= $key( $pick( $sensitive ) ) . $pick( $seps ) . 'p' . $random( 999 ) . $pick( $delims ) . $pick( $prefixes );
 			}
 
 			$wrap   = $pick( $wraps );
 			$input .= $key( $pick( $sensitive ) ) . $pick( $seps ) . $wrap[0] . $marker . $wrap[1];
 
+			if ( 0 === $random( 2 ) ) {
+				$next_wrap = $pick( $wraps );
+				$input    .= $pick( $delims ) . $pick( $prefixes ) . $key( $pick( $sensitive ) ) . $pick( $seps ) . $next_wrap[0] . $marker . $next_wrap[1];
+			}
+
 			for ( $j = $random( 2 ); $j > 0; $j-- ) {
-				$input .= $pick( $delims ) . $key( $pick( $ordinary ) ) . $pick( $seps ) . 'w' . $random( 99999 );
+				$input .= $pick( $delims ) . $pick( $prefixes ) . $key( $pick( $ordinary ) ) . $pick( $seps ) . 'w' . $random( 99999 );
 			}
 
 			$this->assertStringNotContainsString( $marker, Redactor::text( $input ), "The marker survived in: $input" );
@@ -1166,6 +1210,9 @@ final class RedactorTest extends TestCase {
 			'unterminated quote'               => 'password="' . str_repeat( 'a\"', intdiv( $size, 2 ) ),
 			'letters-only basic token'         => 'Basic ' . str_repeat( 'Ab', intdiv( $size, 2 ) ),
 			'repeated basic'                   => str_repeat( 'Basic ', intdiv( $size, 6 ) ),
+			'pw=x,a: repeats'                  => str_repeat( 'pw=x,a: ', intdiv( $size, 8 ) ),
+			'pw=a = repeats'                   => str_repeat( 'pw=a = ', intdiv( $size, 7 ) ),
+			'pw=a: then colons'                => 'pw=a:' . str_repeat( ':', $size ),
 		);
 
 		foreach ( $inputs as $name => $input ) {

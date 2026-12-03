@@ -29,8 +29,9 @@ defined( 'ABSPATH' ) || exit;
  * backslash-escaped quotes included, after any character; values under a backslash-escaped quote, masked to the same
  * escaped quote (up to eight backslashes in front of it, which covers JSON nested three levels deep) or to the end of
  * their line when unclosed; unquoted values, which run past a comma, semicolon or closing parenthesis that is not
- * followed by whitespace or by another key and separator, and take in a quoted or bracketed group that is glued to
- * them; key names of up to 255 characters, with a leading digit allowed, and a longer run of key characters, wherever
+ * followed by whitespace, and take in a quoted or bracketed group that is glued to them; a value that runs over a key
+ * (a separator follows it, or it ends in one) also masks the value after that separator; key names of up to 255
+ * characters, with a leading digit allowed, and a longer run of key characters, wherever
  * it starts, treated as sensitive; compound key names such as passcode, authkey, privkey and privatekey; the cookies
  * WordPress uses for a session, wherever their name appears in a key; JSON Web Tokens; PEM private-key blocks;
  * password hashes (phpass, bcrypt, WordPress bcrypt, argon2 and crypt); GitHub, AWS, Slack, Stripe, Google, GitLab,
@@ -58,8 +59,8 @@ defined( 'ABSPATH' ) || exit;
  * MASK for the whole string. Every pattern is written to run in linear time on hostile input: bounded repetitions, no
  * nested quantifiers, and possessive matching where a run could otherwise backtrack. A key and its value are found in
  * two steps. A key that is not sensitive is passed over, and the search goes on from its separator. A sensitive
- * value runs over the parts glued to it, but ends before a delimiter that is followed by another key and separator
- * (abc,token=x), so that pair is masked under its own key name. A serialized pair keeps its s:N length
+ * value runs over the parts glued to it, so a pair glued after a comma is masked with it (abc,token=x is one value). A
+ * value that runs over a key (abc;token = x, abc,token: x) has the value after that separator masked too. A serialized pair keeps its s:N length
  * label as it was: the masked value no longer has that length, and the label is not a secret, so it is not recomputed.
  */
 final class Redactor {
@@ -191,15 +192,19 @@ final class Redactor {
 	/**
 	 * The parts of an unquoted value under a sensitive key. The value is a run of parts with nothing between them. BARE
 	 * is plain text. A comma, semicolon or closing parenthesis is part of it unless whitespace or the end of the text
-	 * follows, or another key and separator follows (KEY_SHAPE). It stops at whitespace, &, a quote, a backslash, a bracket or a brace. BACKSLASHES is a backslash run
+	 * follows. It stops at whitespace, &, a quote, a backslash, a bracket or a brace. BACKSLASHES is a backslash run
 	 * that does not open an escaped quote. QUOTED is a double or single quoted string (a quote with no closing quote runs
 	 * to the end of the line). BRACKET is a bracketed group, which runs to its closing bracket or to the end of the line.
 	 * A backslash-escaped quote is a part of its own (value_item()), because its closer depends on its length. Every
 	 * part consumes at least one character, and no two parts overlap, so the walk is linear.
 	 */
-	private const KEY_SHAPE = '\\\\{0,8}["\']?[A-Za-z0-9_][A-Za-z0-9_.\-]*+(?:\\\\{0,8}["\'])?\]?[ \t]*+(?:=>|=|:)';
+	private const VALUE_BARE = '~\G(?:[^\s&;,\'"\\\\\[\](){}]|[,;)](?=\S))++~';
 
-	private const VALUE_BARE = '~\G(?:[^\s&;,\'"\\\\\[\](){}]|[,;)](?=\S)(?!' . self::KEY_SHAPE . '))++~';
+	/**
+	 * The separator after a key that a value swallowed, with the spaces and tabs around it. The key may end in a closing
+	 * quote or bracket (token"=, token] =>), which the key pattern also allows. Used by swallowed_key_at().
+	 */
+	private const SWALLOWED_SEPARATOR = '~\G(?:\\{0,8}["\'])?\]?[ \t]*+(?:=>|=|:)[ \t]*+~';
 
 	private const VALUE_BACKSLASHES = '~\G\\\\++~';
 
@@ -482,10 +487,11 @@ final class Redactor {
 
 	/**
 	 * Walks the text for key/value pairs. A pair whose key is not sensitive is passed over at its separator, so the search
-	 * goes on from there. A sensitive key has its value masked. The value runs over the glued parts described at
-	 * VALUE_BARE, but it ends before a delimiter that is followed by another key and separator (abc,token=x), so that pair
-	 * is found next and masked under its own name. A value that is one quoted string keeps its quotes (an escaped quote
-	 * keeps its backslashes).
+	 * goes on from there. A sensitive key has its value masked (mask_value()). A value runs past a comma, semicolon or
+	 * closing parenthesis that is not followed by whitespace, so a pair glued after one is masked with the value. A value
+	 * that runs over a key is different: when a separator follows it (abc;$token = x), or it ends in one (abc,token: x),
+	 * the next value is masked as well. A value that is one quoted string keeps its quotes (an escaped quote keeps its
+	 * backslashes).
 	 *
 	 * @param string $text Text to redact.
 	 * @return string Result.
@@ -505,21 +511,88 @@ final class Redactor {
 				continue;
 			}
 
-			$end = self::value_span( $text, $pos, $only );
-			if ( $end === $pos ) {
-				continue;
-			}
-
-			$quoted = null !== $only && in_array( $only['kind'], array( 'escaped', 'quoted' ), true ) && '' !== $only['opener'];
-			if ( $quoted ) {
-				$out .= $only['opener'] . self::MASK . ( $only['closed'] ? $only['opener'] : '' );
-			} else {
-				$out .= self::MASK;
-			}
-			$pos = $end;
+			$pos = self::mask_value( $text, $pos, $out );
 		}
 
 		return $out . substr( $text, $pos );
+	}
+
+	/**
+	 * Masks the value at an offset, and every value that the value swallowed a key for (see swallowed_key_at()). The
+	 * masked text is appended to $out, and the separators that were kept are copied as they are.
+	 *
+	 * @param string $text Text.
+	 * @param int    $pos  Offset where the value starts.
+	 * @param string $out  Output so far; the masked value is appended to it.
+	 * @return int Offset where the walk goes on. The offset is $pos when there is no value.
+	 * @throws \RuntimeException If a regular expression fails.
+	 */
+	private static function mask_value( string $text, int $pos, string &$out ): int {
+		for ( ;; ) {
+			$end = self::value_span( $text, $pos, $only );
+			if ( $end === $pos ) {
+				return $pos;
+			}
+
+			$swallowed = self::swallowed_key_at( $text, $pos, $end );
+			if ( null === $swallowed ) {
+				$quoted = null !== $only && in_array( $only['kind'], array( 'escaped', 'quoted' ), true ) && '' !== $only['opener'];
+				if ( $quoted ) {
+					$out .= $only['opener'] . self::MASK . ( $only['closed'] ? $only['opener'] : '' );
+				} else {
+					$out .= self::MASK;
+				}
+
+				return $end;
+			}
+
+			// The value ends before the separator. The separator and the spaces after it are kept as they are, and the
+			// value after them is masked the same way, so the loop goes on from there.
+			[ $cut, $next ] = $swallowed;
+			$out           .= ( $cut === $end && null !== $only && 'quoted' === $only['kind'] && '' !== $only['opener'] )
+				? $only['opener'] . self::MASK . ( $only['closed'] ? $only['opener'] : '' )
+				: self::MASK;
+			$out           .= substr( $text, $cut, $next - $cut );
+			$pos            = $next;
+		}
+	}
+
+	/**
+	 * Decides whether the value that runs from $pos to $end has swallowed a key. It has when a key separator follows the
+	 * value after optional spaces or tabs (abc;$token = x), or when the value itself ends in a separator (abc,token: x),
+	 * and another value follows that separator. Only the separator and the spaces after it are looked at, so the check
+	 * costs no more than the value it follows.
+	 *
+	 * @param string $text Text.
+	 * @param int    $pos  Offset where the value starts.
+	 * @param int    $end  Offset where the value ends.
+	 * @return array{0: int, 1: int}|null The offset where the masked value ends, and the offset where the next value
+	 *                                    starts; null when the value did not swallow a key.
+	 * @throws \RuntimeException If a regular expression fails.
+	 */
+	private static function swallowed_key_at( string $text, int $pos, int $end ): ?array {
+		$tail = 0;
+		if ( $end - 2 >= $pos && '=>' === substr( $text, $end - 2, 2 ) ) {
+			$tail = 2;
+		} elseif ( $end - 1 > $pos && ( ':' === $text[ $end - 1 ] || '=' === $text[ $end - 1 ] ) ) {
+			$tail = 1;
+		}
+
+		if ( 0 !== $tail && 1 === self::match_at( self::SWALLOWED_SEPARATOR, $text, $s, $end - $tail ) ) {
+			$next = $end - $tail + strlen( $s[0][0] );
+			if ( null !== self::value_item( $text, $next ) ) {
+				return array( $end - $tail, $next );
+			}
+		}
+
+		if ( 1 === self::match_at( self::SWALLOWED_SEPARATOR, $text, $s, $end ) ) {
+			$next = $end + strlen( $s[0][0] );
+			if ( null !== self::value_item( $text, $next ) ) {
+				return array( $end, $next );
+			}
+		}
+
+		return null;
 	}
 
 	/**
