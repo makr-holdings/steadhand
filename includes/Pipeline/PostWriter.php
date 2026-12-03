@@ -176,6 +176,16 @@ final class PostWriter {
 			return $post;
 		}
 
+		// The lock is decided once for this write. A slug change by a locked post is refused (live_children_refusal()), and a
+		// locked post keeps its slug in the save (save() pins it).
+		$locked = self::locked( $post );
+		$status = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
+		$moves  = array_key_exists( 'post_name', $fields ) && self::slug_would_change( $post, (string) $fields['post_name'], $status );
+		$child  = self::live_children_refusal( $post, $moves, $locked );
+		if ( null !== $child ) {
+			return $child;
+		}
+
 		// The stored value of each field the call does not send, as the raw row holds it.
 		$keep = array();
 		foreach ( array_keys( self::KSES_FILTERS ) as $field ) {
@@ -184,7 +194,7 @@ final class PostWriter {
 			}
 		}
 
-		return self::save( $post, $fields, $keep );
+		return self::save( $post, $fields, $keep, $locked );
 	}
 
 	/**
@@ -717,6 +727,12 @@ final class PostWriter {
 			return $sticky;
 		}
 
+		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()).
+		$child = self::live_children_refusal( $post, true );
+		if ( null !== $child ) {
+			return $child;
+		}
+
 		// wp_trash_post() saves the post again through the save filters, as an update does, so the text is kept as it is stored.
 		// It fires wp_trash_post after core's pre_trash_post filter has passed, and before it writes its own keys. There
 		// trash_starting() removes the stale core keys of an earlier trash and the earlier markers, so the new trash leaves
@@ -864,6 +880,12 @@ final class PostWriter {
 
 		if ( ! $still_allowed( $post ) ) {
 			return self::not_found();
+		}
+
+		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()).
+		$child = self::live_children_refusal( $post, true );
+		if ( null !== $child ) {
+			return $child;
 		}
 
 		if ( null === TrashRules::stored_status( $post_id ) ) {
@@ -1218,6 +1240,93 @@ final class PostWriter {
 	}
 
 	/**
+	 * Whether the caller may write a live post (published, scheduled or private) with the given ID: the steadhand_publish capability
+	 * and the native publish_post check. update-post's status rule and the live-children rule both ask this, so there is one
+	 * definition of it.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	public static function may_write_live( int $post_id ): bool {
+		return Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) && current_user_can( 'publish_post', $post_id );
+	}
+
+	/**
+	 * Whether a save that sets the post's slug to $slug, with the status $status, would store a slug other than the one the post has.
+	 * The slug is the one WordPress would store: a draft, pending or auto-draft post gets the held slug (held_slug(), the one the slug
+	 * guard gives it), and any other status gets core's own uniqueness check. Nothing is written.
+	 *
+	 * @param \WP_Post $post   The post as read for the write.
+	 * @param string   $slug   The slug the call sends.
+	 * @param string   $status The status the post has after the write.
+	 * @return bool True when the stored slug would change, and also when the slug the call sends is empty, which is refused as a change.
+	 */
+	public static function slug_would_change( \WP_Post $post, string $slug, string $status ): bool {
+		$candidate = sanitize_title( $slug, '' );
+		if ( '' === $candidate ) {
+			return true;
+		}
+
+		// The slug the post already has is not a move, even when another post uses it: the held slug is only for a different one.
+		if ( $candidate === (string) $post->post_name ) {
+			return false;
+		}
+
+		if ( in_array( $status, self::DRAFT_LIKE, true ) ) {
+			$would = self::held_slug( $candidate, (int) $post->ID, (string) $post->post_type, (int) $post->post_parent );
+		} else {
+			$would = wp_unique_post_slug( $candidate, (int) $post->ID, $status, (string) $post->post_type, (int) $post->post_parent );
+		}
+
+		return $would !== (string) $post->post_name;
+	}
+
+	/**
+	 * Whether a post is locked: it has a live descendant, and the caller may not write live posts. A locked post keeps its slug in every
+	 * save (save() pins it), and a write that would change the slug, trash the post or restore it is refused. Only a hierarchical type can
+	 * be locked, and the walk stops at the first live descendant. Each write asks this once.
+	 *
+	 * @param \WP_Post $post The post as read for the write.
+	 * @return bool
+	 */
+	public static function locked( \WP_Post $post ): bool {
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
+			return false;
+		}
+
+		return TrashRules::has_live_children( $post );
+	}
+
+	/**
+	 * The refusal for a write that would change the address of a live child page, or null when the write may go on.
+	 *
+	 * A child's URL contains the slugs of all its ancestors whatever their status, so a draft or pending parent with a published child
+	 * must not change: changing its slug, trashing it or restoring it would move the child's address. The write is refused when it
+	 * changes the slug, trashes the post or restores it, the post is of a hierarchical type, the caller may not write live posts,
+	 * and the post has a live descendant (TrashRules::has_live_children()). Nothing is written when it refuses.
+	 *
+	 * @param \WP_Post  $post      The post as read for the write.
+	 * @param bool      $moves_url Whether the write changes the post's stored slug, trashes it or restores it.
+	 * @param bool|null $locked    Whether the post is locked, when the caller has already decided it, or null to decide it here.
+	 * @return \WP_Error|null
+	 */
+	public static function live_children_refusal( \WP_Post $post, bool $moves_url, ?bool $locked = null ): ?\WP_Error {
+		if ( ! $moves_url ) {
+			return null;
+		}
+
+		if ( ! ( $locked ?? self::locked( $post ) ) ) {
+			return null;
+		}
+
+		return new \WP_Error(
+			'steadhand_refused_live_children',
+			__( 'This page has published child pages. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.', 'steadhand' ),
+			array( 'status' => 409 )
+		);
+	}
+
+	/**
 	 * The refusal for a protected page, or null when the post is not one (see TrashRules::protected_page()).
 	 *
 	 * @param int $post_id Post ID.
@@ -1273,11 +1382,20 @@ final class PostWriter {
 	 * @param \WP_Post              $post   The post as read for this write.
 	 * @param array<string, string> $fields Fields to set.
 	 * @param array<string, string> $keep   Values to put back, by field.
+	 * @param bool|null             $locked Whether the post is locked, when the caller has decided it, or null to decide it here.
 	 * @return int|\WP_Error
 	 */
-	private static function save( \WP_Post $post, array $fields, array $keep ): int|\WP_Error {
+	private static function save( \WP_Post $post, array $fields, array $keep, ?bool $locked = null ): int|\WP_Error {
+		$locked   ??= self::locked( $post );
 		$data       = self::dated( $fields );
 		$data['ID'] = $post->ID;
+
+		// A locked post keeps its stored slug in this save, whatever core or a plugin derives for it. Core blanks the slug of a pending
+		// post whose caller may not publish, so the pin is what keeps a live child's address. The slug guard is not applied to a locked
+		// post, because its slug does not change; the pin is the last word on post_name. The pin stays armed for every save of this
+		// post inside the write, so a nested save from a save_post listener is pinned too.
+		$pin = $locked ? (string) $post->post_name : null;
+		unset( $keep['post_name'] );
 
 		// Core gives a draft that has no date the time it is published. edit_date makes core use the date it is given, so it
 		// is set only when the caller sends one. Otherwise a draft published later keeps no old date.
@@ -1288,14 +1406,23 @@ final class PostWriter {
 		$target_id = (int) $post->ID;
 		$post_type = (string) $post->post_type;
 		$armed     = true;
-		$restore   = static function ( array $data, array $postarr, array $unsanitized_postarr, bool $update ) use ( &$armed, $target_id, $post_type, $keep ): array {
+		$restore   = static function ( array $data, array $postarr, array $unsanitized_postarr, bool $update ) use ( &$armed, $target_id, $post_type, $keep, $pin ): array {
 			unset( $unsanitized_postarr );
 
-			if ( ! $armed || ! $update || (int) ( $postarr['ID'] ?? 0 ) !== $target_id || ( $data['post_type'] ?? null ) !== $post_type ) {
+			if ( ! $update || (int) ( $postarr['ID'] ?? 0 ) !== $target_id || ( $data['post_type'] ?? null ) !== $post_type ) {
 				return $data;
 			}
 
-			// Once only: a nested update of this post, from a save_post listener, must not get these values again.
+			// Every pass for this post, nested ones included: core's blanking of a pending slug runs before this filter, so this is the last word.
+			if ( null !== $pin && array_key_exists( 'post_name', $data ) ) {
+				$data['post_name'] = wp_slash( $pin );
+			}
+
+			if ( ! $armed ) {
+				return $data;
+			}
+
+			// Once only: a nested update of this post, from a save_post listener, must not get the other values again.
 			$armed = false;
 			foreach ( $keep as $field => $value ) {
 				if ( array_key_exists( $field, $data ) ) {
@@ -1317,7 +1444,7 @@ final class PostWriter {
 
 		add_filter( 'wp_insert_post_data', $restore, PHP_INT_MAX, 4 );
 		try {
-			return self::with_filters_added(
+			$saved = self::with_filters_added(
 				self::bracket_filters(),
 				static fn(): int|\WP_Error => self::with_revision_mirror(
 					$target_id,
@@ -1325,7 +1452,7 @@ final class PostWriter {
 						$target_id,
 						$post_type,
 						$token,
-						array_key_exists( 'post_name', $fields ),
+						array_key_exists( 'post_name', $fields ) && ! $locked,
 						static fn(): int|\WP_Error => wp_update_post( $args, true )
 					)
 				)
@@ -1333,6 +1460,20 @@ final class PostWriter {
 		} finally {
 			remove_filter( 'wp_insert_post_data', $restore, PHP_INT_MAX );
 		}
+
+		// The row must still hold the stored slug. Read again, uncached, after the save.
+		if ( $locked && is_int( $saved ) ) {
+			$after = self::read_row( $target_id );
+			if ( null === $after || (string) $after->post_name !== (string) $post->post_name ) {
+				return new \WP_Error(
+					'steadhand_update_partial',
+					__( 'WordPress changed the slug of a page that has published child pages during the save, so the change was at least partly applied. Check the page before you continue.', 'steadhand' ),
+					array( 'status' => 500 )
+				);
+			}
+		}
+
+		return $saved;
 	}
 
 	/**
