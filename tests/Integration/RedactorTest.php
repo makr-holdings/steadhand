@@ -934,24 +934,181 @@ final class RedactorTest extends TestCase {
 		}
 	}
 
+	public function test_a_quoted_or_bracketed_value_glued_after_a_comma_is_masked_with_the_pair(): void {
+		$this->assertText( 'password=[redacted]', 'password=abc,token="secret value"' );
+		$this->assertText( 'password=[redacted]', "password=abc,token='secret value'" );
+		$this->assertText( 'password=[redacted]', 'password=abc,token=[secret value]' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token={secret value}' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token=(secret value)' );
+		$this->assertText( 'user=bob;password=[redacted]', 'user=bob;password=abc,api_key="sk live value"' );
+		$this->assertText( 'pw=[redacted]', 'pw=x,y,secret="a b"' );
+		$this->assertText( 'password=[redacted]', 'password=abc,"x y"' );
+		$this->assertText( 'password=[redacted]', 'password=abc;token=\"s v\"' );
+		$this->assertText( 'secret=[redacted]', 'secret=a(b c)d' );
+		$this->assertText( 'password=[redacted]', 'password=abc,token="unterminated' );
+	}
+
+	public function test_a_closing_bracket_the_value_did_not_open_still_ends_it(): void {
+		$this->assertText( 'password=[redacted]}', 'password=abc}' );
+		$this->assertText( '{"a":{password=[redacted]}}', '{"a":{password=abc}}' );
+		$this->assertText( 'password=[redacted] "next"', 'password=abc "next"' );
+	}
+
+	public function test_a_basic_key_name_is_left_to_the_key_rule(): void {
+		$this->assertText( 'Bearer accessToken: [redacted]', 'Bearer accessToken: hunter9x' );
+		$this->assertText( 'using Bearer refreshToken: [redacted]', 'using Bearer refreshToken: hunter9x' );
+		$this->assertText( 'Basic authToken => [redacted]', 'Basic authToken => hunter9x' );
+	}
+
+	public function test_mixed_case_and_all_upper_case_letter_tokens_are_masked(): void {
+		$this->assertText( 'x [redacted] y', 'x Basic Ytwoabcdefg y' );
+		$this->assertText( 'x [redacted] y', 'x Basic ABCDEFGH y' );
+	}
+
+	public function test_all_lower_case_letter_tokens_and_listed_plain_words_are_kept(): void {
+		$this->assertText( 'x Basic abcdefghijk y', 'x Basic abcdefghijk y' );
+		$this->assertText( 'Bearer Authentication failed', 'Bearer Authentication failed' );
+		$this->assertText( 'Basic Authorization failed', 'Basic Authorization failed' );
+		$this->assertText( 'Negotiate Credentials ok', 'Negotiate Credentials ok' );
+	}
+
+	public function test_a_database_user_with_a_key_style_token_is_left_to_the_key_rule(): void {
+		$this->assertText( 'connect for user token:[redacted]', 'connect for user token:abc@host' );
+		$this->assertText( 'connect for user token:[redacted] secret`', 'connect for user token:abc@host`x secret`' );
+	}
+
+	/**
+	 * Every input that main masked (the secret below is absent from main's output and must stay absent here). The
+	 * outputs were taken from main's Redactor before this change.
+	 *
+	 * @return void
+	 */
+	public function test_every_secret_that_main_masked_stays_masked(): void {
+		$rows = array(
+			array( 'password=abc,token="secret value"', 'secret value' ),
+			array( 'password=abc,token=\'secret value\'', 'secret value' ),
+			array( 'password=abc,token=[secret value]', 'secret value' ),
+			array( 'password=abc,token={secret value}', 'secret value' ),
+			array( 'password=abc,token=(secret value)', 'secret value' ),
+			array( 'user=bob;password=abc,api_key="sk live value"', 'sk live value' ),
+			array( 'pw=x,y,secret="a b"', 'a b' ),
+			array( 'Bearer accessToken: hunter9x', 'hunter9x' ),
+			array( 'using Bearer refreshToken: hunter9x', 'hunter9x' ),
+			array( 'Basic authToken => hunter9x', 'hunter9x' ),
+			array( 'connect for user token:abc@host', 'abc@host' ),
+			array( 'password=abc}', 'abc' ),
+			array( 'password=hunter2', 'hunter2' ),
+			array( 'password: hunter2', 'hunter2' ),
+			array( 'user=bob password=hunter2', 'hunter2' ),
+			array( 'token=abc123', 'abc123' ),
+			array( '{"api_key":"abc123xyz","n":1}', 'abc123xyz' ),
+			array( '{"secret":"two words here"}', 'two words here' ),
+			array( '\'secret\' => \'hunter2\'', 'hunter2' ),
+			array( '[\'token\'] => \'abc\'', 'abc' ),
+			array( 'password="hun\\"ter2x"', 'ter2x' ),
+			array( 'password=\'it\\\'s-hun7er\'', 'hun7er' ),
+			array( 'https://x.test/?token=abc&x=1', 'abc' ),
+			array( 'https://u:LIVESECRET1@example.com/path', 'LIVESECRET1' ),
+			array( 'Authorization: Basic dXNlcjpzM2NyZXQ=', 'dXNlcjpzM2NyZXQ' ),
+			array( 'password=abc, user=bob', 'abc' ),
+			array( '_password=hunter2x', 'hunter2x' ),
+			array( 'Access denied for user wp_user@db.internal', 'wp_user' ),
+			array( 'Access denied for user \'my user\'@\'localhost\' (using password: YES)', 'my user' ),
+			array( 'for user \'a@b\'@\'10.0.0.5\'', 'a@b' ),
+			array( 'for user \'john@example.com\'@\'10.0.0.5\'', 'john@example.com' ),
+			array( 'for user \'wp"x\'@\'localhost\'', 'wp"x' ),
+			array( 'for user \'wp\'@\'my host\'', 'my host' ),
+			array( 'Access denied for user \'wp_dbuser\'@\'db-prod-7.internal\' (using password: YES)', 'db-prod-7.internal' ),
+			array( 'Bearer dXNlcjpTZWNyZXQ9', 'dXNlcjpTZWNyZXQ' ),
+			array( 'key=abc&password=hunter2', 'hunter2' ),
+			array( 'password="x" token=hunter3', 'hunter3' ),
+			array( 'authorization: Token t0k3nValue', 't0k3nValue' ),
+			array( 'session=abc123xyz789', 'abc123xyz789' ),
+			array( 'wp_user_pass=hunter2x', 'hunter2x' ),
+			array( 'define("DB_PASSWORD", "hunter2x");', 'hunter2x' ),
+			array( 'api_key="sk_live_abc"', 'sk_live_abc' ),
+			array( 'x=1 secret=a}b', 'a}b' ),
+			array( 'password=abc&user=bob', 'abc' ),
+			array( 'secret=alpha beta', 'alpha' ),
+			array( 'password=abc\'def', 'abc' ),
+			array( 'token=a(b)c', 'a(b)c' ),
+			array( 'cookie=wp_session_val; path=/', 'wp_session_val' ),
+		);
+
+		foreach ( $rows as $row ) {
+			[ $input, $secret ] = $row;
+			$this->assertStringNotContainsString( $secret, Redactor::text( $input ), "A secret main masked is exposed: $input" );
+		}
+	}
+
+	/**
+	 * Random glue of pairs around a marker secret, with fixed seed. A well-formed pair under a sensitive key must never
+	 * let the marker through, whatever separators and wrappers surround it.
+	 */
+	public function test_random_glued_pairs_never_expose_a_marker_under_a_sensitive_key(): void {
+		$state  = 20261203;
+		$random = static function ( int $max ) use ( &$state ): int {
+			$state = ( $state * 1103515245 + 12345 ) & 0x7fffffff;
+
+			return $state % ( $max + 1 );
+		};
+
+		$marker    = 'ZqSecret9x';
+		$sensitive = array( 'password', 'token', 'secret', 'api_key', 'pwd' );
+		$ordinary  = array( 'user', 'title', 'author', 'page', 'color' );
+		$seps      = array( ', ', ',', '; ', ';', ' & ', '&', ' ' );
+		$wraps     = array(
+			array( '', '' ),
+			array( '"', '"' ),
+			array( "'", "'" ),
+			array( '[', ']' ),
+			array( '{', '}' ),
+			array( '(', ')' ),
+			array( '\"', '\"' ),
+			array( '\\\\\\"', '\\\\\\"' ),
+		);
+
+		$pair = static function ( string $key, string $value ): string {
+			return $key . '=' . $value;
+		};
+
+		for ( $i = 0; $i < 400; $i++ ) {
+			$input = '';
+			for ( $j = $random( 2 ); $j > 0; $j-- ) {
+				$input .= $pair( $ordinary[ $random( count( $ordinary ) - 1 ) ], 'w' . $random( 99999 ) ) . $seps[ $random( count( $seps ) - 1 ) ];
+			}
+
+			$wrap   = $wraps[ $random( count( $wraps ) - 1 ) ];
+			$input .= $pair( $sensitive[ $random( count( $sensitive ) - 1 ) ], $wrap[0] . $marker . $wrap[1] );
+
+			for ( $j = $random( 2 ); $j > 0; $j-- ) {
+				$input .= $seps[ $random( count( $seps ) - 1 ) ] . $pair( $ordinary[ $random( count( $ordinary ) - 1 ) ], 'w' . $random( 99999 ) );
+			}
+
+			$this->assertStringNotContainsString( $marker, Redactor::text( $input ), "The marker survived in: $input" );
+		}
+	}
+
 	public function test_inputs_for_the_changed_rules_finish_quickly(): void {
 		$size   = 200000;
 		$inputs = array(
-			'long key run'                 => str_repeat( 'a', $size ) . '=x',
-			'dotted key run'               => str_repeat( 'a.', intdiv( $size, 2 ) ) . '=x',
-			'dotted key run, no separator' => str_repeat( 'a.', intdiv( $size, 2 ) ),
-			'dashed key run, no separator' => str_repeat( 'a-', intdiv( $size, 2 ) ),
-			'repeated database account'    => str_repeat( 'for user a@b ', intdiv( $size, 14 ) ),
-			'run of escaped quote pairs'   => str_repeat( '\\"', intdiv( $size, 3 ) ),
-			'many commas'                  => 'password=' . str_repeat( 'a,', intdiv( $size, 2 ) ),
-			'commas, semicolons, parens'   => 'password=' . str_repeat( 'a,;)', intdiv( $size, 4 ) ),
-			'many backslashes'             => 'password=' . str_repeat( '\\', $size ),
-			'backslashes before a key'     => str_repeat( '\\', $size ) . 'password=x',
-			'unterminated escaped quote'   => '{\"password\":\"' . str_repeat( 'a', $size ),
-			'escaped pairs'                => str_repeat( '\"password\":\"x', intdiv( $size, 16 ) ),
-			'unterminated quote'           => 'password="' . str_repeat( 'a\"', intdiv( $size, 2 ) ),
-			'letters-only basic token'     => 'Basic ' . str_repeat( 'Ab', intdiv( $size, 2 ) ),
-			'repeated basic'               => str_repeat( 'Basic ', intdiv( $size, 6 ) ),
+			'long key run'                     => str_repeat( 'a', $size ) . '=x',
+			'dotted key run'                   => str_repeat( 'a.', intdiv( $size, 2 ) ) . '=x',
+			'dotted key run, no separator'     => str_repeat( 'a.', intdiv( $size, 2 ) ),
+			'dashed key run, no separator'     => str_repeat( 'a-', intdiv( $size, 2 ) ),
+			'repeated database account'        => str_repeat( 'for user a@b ', intdiv( $size, 14 ) ),
+			'run of escaped quote pairs'       => str_repeat( '\\"', intdiv( $size, 3 ) ),
+			'glued quoted values after commas' => str_repeat( 'password=a,"b",', intdiv( $size, 15 ) ),
+			'glued brackets after a pair'      => str_repeat( 'pw=a(', intdiv( $size, 5 ) ),
+			'many commas'                      => 'password=' . str_repeat( 'a,', intdiv( $size, 2 ) ),
+			'commas, semicolons, parens'       => 'password=' . str_repeat( 'a,;)', intdiv( $size, 4 ) ),
+			'many backslashes'                 => 'password=' . str_repeat( '\\', $size ),
+			'backslashes before a key'         => str_repeat( '\\', $size ) . 'password=x',
+			'unterminated escaped quote'       => '{\"password\":\"' . str_repeat( 'a', $size ),
+			'escaped pairs'                    => str_repeat( '\"password\":\"x', intdiv( $size, 16 ) ),
+			'unterminated quote'               => 'password="' . str_repeat( 'a\"', intdiv( $size, 2 ) ),
+			'letters-only basic token'         => 'Basic ' . str_repeat( 'Ab', intdiv( $size, 2 ) ),
+			'repeated basic'                   => str_repeat( 'Basic ', intdiv( $size, 6 ) ),
 		);
 
 		foreach ( $inputs as $name => $input ) {
