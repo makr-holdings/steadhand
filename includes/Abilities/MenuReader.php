@@ -256,6 +256,76 @@ final class MenuReader {
 	}
 
 	/**
+	 * The stored meta keys stored_item_of() reads: the item's type, object and object ID, and its parent.
+	 */
+	private const STORED_META = array(
+		'_menu_item_type',
+		'_menu_item_object',
+		'_menu_item_object_id',
+		MenuRules::PARENT_META,
+	);
+
+	/**
+	 * The item update-menu returns for an item get-menu does not list: its own stored fields, read from a fresh row, and never the linked
+	 * object. The row's stored meta is read uncached first (see stored_item()).
+	 *
+	 * @param \WP_Post $row A fresh nav_menu_item row, from MenuRules::fresh_state().
+	 * @return array<string, mixed>
+	 */
+	public static function stored_item_of( \WP_Post $row ): array {
+		$id   = (int) $row->ID;
+		$meta = array();
+
+		wp_cache_delete( $id, 'post_meta' );
+		foreach ( self::STORED_META as $key ) {
+			$meta[ $key ] = get_post_meta( $id, $key, true );
+		}
+
+		return self::stored_item( $row, $meta );
+	}
+
+	/**
+	 * The item an update-menu output gives for one get-menu does not list. Pure: it reads only the row and the meta it is given, and never
+	 * the linked object, so the title and address of a trashed, missing or filtered-out object cannot reach it. The title is the label stored
+	 * on the item (the row's post_title, cleaned and cut as item() cleans a title, with label_text()), which is '' when the item has none. url is always ''. type,
+	 * object and object_id are the stored meta, with the custom-link mapping of item(). target, classes and description are empty, and
+	 * order is 0, because get-menu gives the item no position. hidden is the stored status, and parent is the stored parent, parsed as
+	 * item() parses it.
+	 *
+	 * @param \WP_Post             $row  The item's row, with its stored post_title, post_status and ID.
+	 * @param array<string, mixed> $meta The stored meta by key. A missing key counts as '', and a value that is not a scalar counts as ''.
+	 * @return array<string, mixed>
+	 */
+	public static function stored_item( \WP_Post $row, array $meta ): array {
+		$type   = PostReader::utf8( self::scalar_text( $meta['_menu_item_type'] ?? '' ) );
+		$custom = 'custom' === $type;
+
+		return array(
+			'id'          => (int) $row->ID,
+			'title'       => PostReader::label_text( self::scalar_text( $row->post_title ), self::MAX_TITLE_BYTES ),
+			'url'         => '',
+			'type'        => $type,
+			'object'      => $custom ? '' : PostReader::utf8( self::scalar_text( $meta['_menu_item_object'] ?? '' ) ),
+			'object_id'   => $custom ? 0 : (int) self::scalar_text( $meta['_menu_item_object_id'] ?? '' ),
+			'parent'      => max( 0, MenuRules::parse_parent( $meta[ MenuRules::PARENT_META ] ?? '' ) ),
+			'order'       => 0,
+			'target'      => '',
+			'classes'     => array(),
+			'description' => '',
+			'hidden'      => 'draft' === self::scalar_text( $row->post_status ),
+		);
+	}
+
+	/**
+	 * A value as text when it is a scalar, and '' otherwise, so that a stored array or object is never converted to text.
+	 *
+	 * @param mixed $value The value.
+	 */
+	private static function scalar_text( mixed $value ): string {
+		return is_scalar( $value ) ? (string) $value : '';
+	}
+
+	/**
 	 * The CSS classes of an item, as plain strings.
 	 *
 	 * @param mixed $classes Value stored on the item.
