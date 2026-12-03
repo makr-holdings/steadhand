@@ -757,15 +757,9 @@ final class RedactorTest extends TestCase {
 		$this->assertText( 'token: [redacted]', 'token: abc,def' );
 	}
 
-	public function test_unquoted_value_stops_at_a_comma_semicolon_or_parenthesis_followed_by_space_or_the_end(): void {
-		$this->assertText( 'password=[redacted], user=bob', 'password=abc, user=bob' );
-		$this->assertText( 'password=[redacted]; user=bob', 'password=abc; user=bob' );
-		$this->assertText( 'password=[redacted]) done', 'password=abc) done' );
-		$this->assertText( 'password=[redacted],', 'password=abc,' );
-	}
-
 	public function test_a_key_value_pair_after_a_comma_with_no_space_is_masked_too(): void {
-		$this->assertText( 'password=[redacted]', 'password=abc,user=bob' );
+		$this->assertText( 'password=[redacted],user=bob', 'password=abc,user=bob' );
+		$this->assertText( 'password=[redacted],x=1,y=2', 'password=abc,x=1,y=2' );
 	}
 
 	public function test_a_key_longer_than_64_characters_is_read_and_its_value_masked(): void {
@@ -922,30 +916,19 @@ final class RedactorTest extends TestCase {
 		$this->assertText( 'for user `[redacted]`@"[redacted]"', 'for user `wp`@"db"' );
 	}
 
-	public function test_database_account_quoted_with_single_quotes_gives_the_output_main_gave(): void {
-		$cases = array(
-			"Access denied for user 'wp_dbuser'@'db-prod-7.internal' (using password: YES)" => "Access denied for user '[redacted]'@'[redacted]' (using password: [redacted])",
-			"Access denied for user 'wp'@'localhost'" => "Access denied for user '[redacted]'@'[redacted]'",
-			"for user 'a'@'b'"                        => "for user '[redacted]'@'[redacted]'",
-		);
-
-		foreach ( $cases as $input => $expected ) {
-			$this->assertText( $expected, $input );
-		}
-	}
-
 	public function test_a_quoted_or_bracketed_value_glued_after_a_comma_is_masked_with_the_pair(): void {
-		$this->assertText( 'password=[redacted]', 'password=abc,token="secret value"' );
-		$this->assertText( 'password=[redacted]', "password=abc,token='secret value'" );
-		$this->assertText( 'password=[redacted]', 'password=abc,token=[secret value]' );
-		$this->assertText( 'password=[redacted]', 'password=abc,token={secret value}' );
-		$this->assertText( 'password=[redacted]', 'password=abc,token=(secret value)' );
-		$this->assertText( 'user=bob;password=[redacted]', 'user=bob;password=abc,api_key="sk live value"' );
-		$this->assertText( 'pw=[redacted]', 'pw=x,y,secret="a b"' );
+		$this->assertText( 'password=[redacted],token="[redacted]"', 'password=abc,token="secret value"' );
+		$this->assertText( "password=[redacted],token='[redacted]'", "password=abc,token='secret value'" );
+		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token=[secret value]' );
+		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token={secret value}' );
+		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token=(secret value)' );
+		$this->assertText( 'user=bob;password=[redacted],api_key="[redacted]"', 'user=bob;password=abc,api_key="sk live value"' );
+		$this->assertText( 'pw=[redacted],secret="[redacted]"', 'pw=x,y,secret="a b"' );
 		$this->assertText( 'password=[redacted]', 'password=abc,"x y"' );
-		$this->assertText( 'password=[redacted]', 'password=abc;token=\"s v\"' );
+		$this->assertText( 'password=[redacted];token=\"[redacted]\"', 'password=abc;token=\"s v\"' );
 		$this->assertText( 'secret=[redacted]', 'secret=a(b c)d' );
-		$this->assertText( 'password=[redacted]', 'password=abc,token="unterminated' );
+		$this->assertText( 'password=[redacted],token="[redacted]', 'password=abc,token="unterminated' );
+		$this->assertText( 'password=[redacted]', 'password=ab,cd' );
 	}
 
 	public function test_a_closing_bracket_the_value_did_not_open_still_ends_it(): void {
@@ -975,6 +958,56 @@ final class RedactorTest extends TestCase {
 	public function test_a_database_user_with_a_key_style_token_is_left_to_the_key_rule(): void {
 		$this->assertText( 'connect for user token:[redacted]', 'connect for user token:abc@host' );
 		$this->assertText( 'connect for user token:[redacted] secret`', 'connect for user token:abc@host`x secret`' );
+	}
+
+	public function test_unquoted_value_stops_at_a_comma_semicolon_or_parenthesis_followed_by_space_or_the_end(): void {
+		$this->assertText( 'password=[redacted], user=bob', 'password=abc, user=bob' );
+		$this->assertText( 'password=[redacted]; user=bob', 'password=abc; user=bob' );
+		$this->assertText( 'password=[redacted]) done', 'password=abc) done' );
+		$this->assertText( 'password=[redacted],', 'password=abc,' );
+	}
+
+
+	public function test_database_account_quoted_with_single_quotes_gives_the_output_main_gave(): void {
+		$cases = array(
+			"Access denied for user 'wp_dbuser'@'db-prod-7.internal' (using password: YES)" => "Access denied for user '[redacted]'@'[redacted]' (using password: [redacted])",
+			"Access denied for user 'wp'@'localhost'" => "Access denied for user '[redacted]'@'[redacted]'",
+			"for user 'a'@'b'"                        => "for user '[redacted]'@'[redacted]'",
+		);
+
+		foreach ( $cases as $input => $expected ) {
+			$this->assertText( $expected, $input );
+		}
+	}
+
+	public function test_a_key_and_separator_after_a_delimiter_starts_a_new_pair(): void {
+		$this->assertText( 'password=[redacted],token: [redacted]', 'password=abc,token: hunter9' );
+		$this->assertText( 'password=[redacted];token: [redacted]', 'password=abc;token: hunter9' );
+		$this->assertText( 'password=[redacted],token = [redacted]', 'password=abc,token = hunter9' );
+		$this->assertText( 'password=[redacted],api_key => [redacted]', 'password=abc,api_key => hunter9' );
+		$this->assertText( 'db_password=[redacted];db_token : [redacted]', 'db_password=abc;db_token : hunter9' );
+		$this->assertText( 'user=x&password=[redacted],secret: [redacted]', 'user=x&password=abc,secret: hunter9' );
+		$this->assertText( '(using password: [redacted])token: [redacted]', '(using password: YES)token: hunter9' );
+		$this->assertText( 'password=[redacted],user=bob', 'password=abc,user=bob' );
+		$this->assertText( 'password=[redacted],token="[redacted]"', 'password=abc,token="secret value"' );
+		$this->assertText( 'password=[redacted],token=[redacted]', 'password=abc,token=[secret value]' );
+		$this->assertText( 'password=[redacted]', 'password=ab,cd' );
+	}
+
+	public function test_an_array_group_with_whitespace_before_its_bracket_is_one_value(): void {
+		$this->assertText( "'password' => [redacted]", "'password' => array ( 'secret' )" );
+		$this->assertText( "'password' => [redacted]", "'password' => array( 'a' => 'b' )" );
+		$this->assertText( 'password = [redacted]', 'password = Array ( [0] => secret9 )' );
+		$this->assertText( 'password=[redacted]', "password=array \t( secret9 )" );
+	}
+
+	public function test_a_key_after_a_scheme_word_is_left_to_the_key_rule_even_with_a_closing_bracket(): void {
+		$this->assertText( 'Bearer accessToken]=[redacted]', 'Bearer accessToken]=hunter9' );
+	}
+
+	public function test_a_letters_only_token_followed_by_a_separator_that_is_not_a_key_is_masked(): void {
+		$this->assertText( '[redacted]: rejected', 'Basic dXNlcjpTZWNyZXQ: rejected' );
+		$this->assertText( 'Authorization scheme was [redacted]: rejected', 'Authorization scheme was Basic dXNlcjpTZWNyZXQ: rejected' );
 	}
 
 	/**
@@ -1033,6 +1066,21 @@ final class RedactorTest extends TestCase {
 			array( 'password=abc\'def', 'abc' ),
 			array( 'token=a(b)c', 'a(b)c' ),
 			array( 'cookie=wp_session_val; path=/', 'wp_session_val' ),
+			array( 'password=abc,token: hunter9', 'hunter9' ),
+			array( 'password=abc;token: hunter9', 'hunter9' ),
+			array( 'password=abc,token = hunter9', 'hunter9' ),
+			array( 'password=abc,api_key => hunter9', 'hunter9' ),
+			array( 'db_password=abc;db_token : hunter9', 'hunter9' ),
+			array( 'user=x&password=abc,secret: hunter9', 'hunter9' ),
+			array( '(using password: YES)token: hunter9', 'hunter9' ),
+			array( '\'password\' => array ( \'secret\' )', 'secret' ),
+			array( '\'password\' => array( \'a\' => \'secret9\' )', 'secret9' ),
+			array( 'Bearer accessToken]=hunter9', 'hunter9' ),
+			array( 'password=abc,token="secret value"', 'secret value' ),
+			array( 'password=abc,token=[secret value]', 'secret value' ),
+			array( 'password=abc,user=bob', 'abc' ),
+			array( 'password=abc,token=(secret value)', 'secret value' ),
+			array( '\'password\' => array ( \'a\' => \'b\' )', '\'b\'' ),
 		);
 
 		foreach ( $rows as $row ) {
@@ -1042,8 +1090,8 @@ final class RedactorTest extends TestCase {
 	}
 
 	/**
-	 * Random glue of pairs around a marker secret, with fixed seed. A well-formed pair under a sensitive key must never
-	 * let the marker through, whatever separators and wrappers surround it.
+	 * Random glue of pairs around a marker secret, with a fixed seed, so every run is the same. A well-formed pair under a
+	 * sensitive key must never let the marker through, whatever separators, key forms and wrappers surround it.
 	 */
 	public function test_random_glued_pairs_never_expose_a_marker_under_a_sensitive_key(): void {
 		$state  = 20261203;
@@ -1052,11 +1100,16 @@ final class RedactorTest extends TestCase {
 
 			return $state % ( $max + 1 );
 		};
+		$pick   = static function ( array $items ) use ( $random ): mixed {
+			return $items[ $random( count( $items ) - 1 ) ];
+		};
 
 		$marker    = 'ZqSecret9x';
 		$sensitive = array( 'password', 'token', 'secret', 'api_key', 'pwd' );
 		$ordinary  = array( 'user', 'title', 'author', 'page', 'color' );
-		$seps      = array( ', ', ',', '; ', ';', ' & ', '&', ' ' );
+		$delims    = array( ', ', ',', '; ', ';', ' & ', '&', ' ' );
+		$seps      = array( '=', ': ', ' = ', ' => ', ':', ' : ' );
+		$key_forms = array( '%s', '"%s"', "'%s'", '\"%s\"', '%s]' );
 		$wraps     = array(
 			array( '', '' ),
 			array( '"', '"' ),
@@ -1066,23 +1119,27 @@ final class RedactorTest extends TestCase {
 			array( '(', ')' ),
 			array( '\"', '\"' ),
 			array( '\\\\\\"', '\\\\\\"' ),
+			array( 'array (', ')' ),
+			array( 'array( ', ' )' ),
 		);
 
-		$pair = static function ( string $key, string $value ): string {
-			return $key . '=' . $value;
-		};
-
-		for ( $i = 0; $i < 400; $i++ ) {
+		for ( $i = 0; $i < 3000; $i++ ) {
+			$key   = static fn ( string $name ): string => sprintf( $pick( $key_forms ), $name );
 			$input = '';
+
 			for ( $j = $random( 2 ); $j > 0; $j-- ) {
-				$input .= $pair( $ordinary[ $random( count( $ordinary ) - 1 ) ], 'w' . $random( 99999 ) ) . $seps[ $random( count( $seps ) - 1 ) ];
+				$input .= $key( $pick( $ordinary ) ) . $pick( $seps ) . 'w' . $random( 99999 ) . $pick( $delims );
 			}
 
-			$wrap   = $wraps[ $random( count( $wraps ) - 1 ) ];
-			$input .= $pair( $sensitive[ $random( count( $sensitive ) - 1 ) ], $wrap[0] . $marker . $wrap[1] );
+			if ( 0 === $random( 2 ) ) {
+				$input .= $key( $pick( $sensitive ) ) . $pick( $seps ) . 'p' . $random( 999 ) . $pick( $delims );
+			}
+
+			$wrap   = $pick( $wraps );
+			$input .= $key( $pick( $sensitive ) ) . $pick( $seps ) . $wrap[0] . $marker . $wrap[1];
 
 			for ( $j = $random( 2 ); $j > 0; $j-- ) {
-				$input .= $seps[ $random( count( $seps ) - 1 ) ] . $pair( $ordinary[ $random( count( $ordinary ) - 1 ) ], 'w' . $random( 99999 ) );
+				$input .= $pick( $delims ) . $key( $pick( $ordinary ) ) . $pick( $seps ) . 'w' . $random( 99999 );
 			}
 
 			$this->assertStringNotContainsString( $marker, Redactor::text( $input ), "The marker survived in: $input" );

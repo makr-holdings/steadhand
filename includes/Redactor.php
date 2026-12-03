@@ -23,22 +23,23 @@ defined( 'ABSPATH' ) || exit;
  * What text() masks: HTTP Authorization and Cookie header values; URL userinfo, up to the last @ before the host;
  * authentication schemes (Basic, Bearer, Negotiate, Digest) wherever they appear, including a Basic, Bearer or
  * Negotiate token of 8 or more letters with an upper-case letter in it, unless it is a plain word such as
- * Authentication or Credentials (a key that follows such a scheme word is left to the key rule); sensitive query,
- * form, JSON, PHP array-dump and serialized key/value pairs, with bracketed and collection values masked whole; keys
- * in quotes, backslash-escaped quotes included, after any character; values under a backslash-escaped quote, masked
- * to the same escaped quote (up to eight backslashes in front of it, which covers JSON nested three levels deep) or
- * to the end of their line when unclosed; unquoted values, which run past a comma, semicolon or closing parenthesis
- * that is not followed by whitespace, and take in a quoted or bracketed group that is glued to them; key names of up
- * to 255 characters, with a leading digit allowed, and a longer run of key characters, wherever it starts, treated as
- * sensitive; compound key names such as passcode, authkey, privkey and privatekey; the cookies WordPress uses for a
- * session, wherever their name appears in a key; JSON Web Tokens; PEM private-key blocks; password hashes (phpass,
- * bcrypt, WordPress bcrypt, argon2 and crypt); GitHub, AWS, Slack, Stripe, Google, GitLab, Twilio, Mailgun, SendGrid,
- * npm, Hugging Face, OpenAI and Anthropic tokens; WordPress application passwords, with spaces or other single
- * separators; the value of a define() constant whose name is sensitive, including values with quotes; long opaque
- * strings of letters and digits (32 characters or more); payment card numbers that pass the Luhn check (as [card]);
- * the database user and host in connection errors, each in single, double or backtick quotes (any characters but that
- * quote) or unquoted; and email addresses, including internationalised domains (replaced with an email marker,
- * because they are personal data in logs). Control characters and ANSI escape sequences are removed.
+ * Authentication or Credentials (a sensitive key name after the scheme word, followed by a separator, is left to the
+ * key rule); sensitive query, form, JSON, PHP array-dump and serialized key/value pairs, with bracketed and
+ * collection values masked whole, and an array group with a space before its bracket as one value; keys in quotes,
+ * backslash-escaped quotes included, after any character; values under a backslash-escaped quote, masked to the same
+ * escaped quote (up to eight backslashes in front of it, which covers JSON nested three levels deep) or to the end of
+ * their line when unclosed; unquoted values, which run past a comma, semicolon or closing parenthesis that is not
+ * followed by whitespace or by another key and separator, and take in a quoted or bracketed group that is glued to
+ * them; key names of up to 255 characters, with a leading digit allowed, and a longer run of key characters, wherever
+ * it starts, treated as sensitive; compound key names such as passcode, authkey, privkey and privatekey; the cookies
+ * WordPress uses for a session, wherever their name appears in a key; JSON Web Tokens; PEM private-key blocks;
+ * password hashes (phpass, bcrypt, WordPress bcrypt, argon2 and crypt); GitHub, AWS, Slack, Stripe, Google, GitLab,
+ * Twilio, Mailgun, SendGrid, npm, Hugging Face, OpenAI and Anthropic tokens; WordPress application passwords, with
+ * spaces or other single separators; the value of a define() constant whose name is sensitive, including values with
+ * quotes; long opaque strings of letters and digits (32 characters or more); payment card numbers that pass the Luhn
+ * check (as [card]); the database user and host in connection errors, each in single, double or backtick quotes (any
+ * characters but that quote) or unquoted; and email addresses, including internationalised domains (replaced with an
+ * email marker, because they are personal data in logs). Control characters and ANSI escape sequences are removed.
  *
  * Known not caught, so callers must not rely on the rules for these:
  * - an unlabelled short password in free text, such as "the password is hunter2";
@@ -57,8 +58,8 @@ defined( 'ABSPATH' ) || exit;
  * MASK for the whole string. Every pattern is written to run in linear time on hostile input: bounded repetitions, no
  * nested quantifiers, and possessive matching where a run could otherwise backtrack. A key and its value are found in
  * two steps. A key that is not sensitive is passed over, and the search goes on from its separator. A sensitive
- * value is taken whole, with the parts glued to it, so a pair inside it (abc,token=x after a sensitive key) is masked
- * with it. A serialized pair keeps its s:N length
+ * value runs over the parts glued to it, but ends before a delimiter that is followed by another key and separator
+ * (abc,token=x), so that pair is masked under its own key name. A serialized pair keeps its s:N length
  * label as it was: the masked value no longer has that length, and the label is not a secret, so it is not recomputed.
  */
 final class Redactor {
@@ -190,19 +191,21 @@ final class Redactor {
 	/**
 	 * The parts of an unquoted value under a sensitive key. The value is a run of parts with nothing between them. BARE
 	 * is plain text. A comma, semicolon or closing parenthesis is part of it unless whitespace or the end of the text
-	 * follows. It stops at whitespace, &, a quote, a backslash, a bracket or a brace. BACKSLASHES is a backslash run
+	 * follows, or another key and separator follows (KEY_SHAPE). It stops at whitespace, &, a quote, a backslash, a bracket or a brace. BACKSLASHES is a backslash run
 	 * that does not open an escaped quote. QUOTED is a double or single quoted string (a quote with no closing quote runs
 	 * to the end of the line). BRACKET is a bracketed group, which runs to its closing bracket or to the end of the line.
 	 * A backslash-escaped quote is a part of its own (value_item()), because its closer depends on its length. Every
 	 * part consumes at least one character, and no two parts overlap, so the walk is linear.
 	 */
-	private const VALUE_BARE = '~\G(?:[^\s&;,\'"\\\\\[\](){}]|[,;)](?=\S))++~';
+	private const KEY_SHAPE = '\\\\{0,8}["\']?[A-Za-z0-9_][A-Za-z0-9_.\-]*+(?:\\\\{0,8}["\'])?\]?[ \t]*+(?:=>|=|:)';
+
+	private const VALUE_BARE = '~\G(?:[^\s&;,\'"\\\\\[\](){}]|[,;)](?=\S)(?!' . self::KEY_SHAPE . '))++~';
 
 	private const VALUE_BACKSLASHES = '~\G\\\\++~';
 
 	private const VALUE_QUOTED = '~\G(?:' . self::DQ . '|' . self::SQ . '|["\'][^\r\n]*+)~';
 
-	private const VALUE_BRACKET = '~\G(?:(?:array\s*+)?+\((?:[^()\r\n]++|\([^()\r\n]*+\))*+\)|\[(?:[^\[\]\r\n]++|\[[^\[\]\r\n]*+\])*+\]|\{(?:[^{}\r\n]++|\{[^{}\r\n]*+\})*+\}|[\[({][^\r\n]*+)~';
+	private const VALUE_BRACKET = '~\G(?:(?:(?i:array)[ \t]*+)?+\((?:[^()\r\n]++|\([^()\r\n]*+\))*+\)|\[(?:[^\[\]\r\n]++|\[[^\[\]\r\n]*+\])*+\]|\{(?:[^{}\r\n]++|\{[^{}\r\n]*+\})*+\}|[\[({][^\r\n]*+)~';
 
 	/**
 	 * Words that may follow Basic, Bearer or Negotiate in log text and are not a credential, although they are 8 or
@@ -413,8 +416,8 @@ final class Redactor {
 		// Authentication schemes outside a header: a credential-shaped token, or the rest of a Digest parameter list.
 		$text = self::replace( '#\b(?:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z0-9+\/._~=\-]*?[0-9+\/=._~])[A-Za-z0-9+\/._~\-]{8,1024}+=*+#i', self::MASK, $text );
 		// A token of 8 or more letters with an upper-case letter (mixed or all upper case), unless it is a plain word
-		// (scheme_token()) or is followed by a key separator, which the key rule handles.
-		$text = self::replace_callback( '#\b(?i:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z]*?[A-Z])([A-Za-z]{8,}+)(?![A-Za-z0-9+\/._~=\-])(?![ \t]*+[=:])#', array( self::class, 'scheme_token' ), $text );
+		// (scheme_token()), or when it is a sensitive key name followed by a separator, which the key rule handles.
+		$text = self::replace_callback( '#\b(?i:Basic|Bearer|Negotiate)[ \t]++(?=[A-Za-z]*?[A-Z])([A-Za-z]{8,}+)(?![A-Za-z0-9+\/._~=\-])(?=(\\\\{0,8}["\']?\]?[ \t]*+(?:=>|[=:]))|)#', array( self::class, 'scheme_token' ), $text );
 		$text = self::replace( '~\bDigest[ \t]++(?=[A-Za-z]{1,32}=)[^\r\n]++~i', self::MASK, $text );
 
 		foreach ( self::token_patterns() as $pattern ) {
@@ -479,9 +482,10 @@ final class Redactor {
 
 	/**
 	 * Walks the text for key/value pairs. A pair whose key is not sensitive is passed over at its separator, so the search
-	 * goes on from there. A sensitive key has its whole value masked: the value runs over the glued parts described at
-	 * VALUE_BARE, so a pair after a comma (abc,token=x) and a quoted or bracketed group glued to the value are masked with
-	 * it. A value that is one quoted string keeps its quotes (an escaped quote keeps its backslashes).
+	 * goes on from there. A sensitive key has its value masked. The value runs over the glued parts described at
+	 * VALUE_BARE, but it ends before a delimiter that is followed by another key and separator (abc,token=x), so that pair
+	 * is found next and masked under its own name. A value that is one quoted string keeps its quotes (an escaped quote
+	 * keeps its backslashes).
 	 *
 	 * @param string $text Text to redact.
 	 * @return string Result.
@@ -578,10 +582,10 @@ final class Redactor {
 		}
 
 		$parts = array(
-			'bare'        => self::VALUE_BARE,
-			'backslashes' => self::VALUE_BACKSLASHES,
-			'quoted'      => self::VALUE_QUOTED,
 			'bracket'     => self::VALUE_BRACKET,
+			'quoted'      => self::VALUE_QUOTED,
+			'backslashes' => self::VALUE_BACKSLASHES,
+			'bare'        => self::VALUE_BARE,
 		);
 		foreach ( $parts as $kind => $pattern ) {
 			if ( 1 !== self::match_at( $pattern, $text, $m, $offset ) ) {
@@ -604,13 +608,23 @@ final class Redactor {
 
 	/**
 	 * Callback for a Basic, Bearer or Negotiate token of 8 or more letters with an upper-case letter. A token from the plain
-	 * word list is kept. A token followed by a key separator is not matched (the key rule masks its value).
+	 * word list is kept. A sensitive key name followed by a key separator (Bearer accessToken: x) is kept for the key rule.
+	 * Any other token is masked, and the text after it is not touched.
 	 *
-	 * @param array<int, string> $m Match groups: 1 token.
-	 * @return string Replacement.
+	 * @param array<int, string> $m Match groups: 1 token, 2 the key-shaped suffix when there is one.
+	 * @return string Replacement for the scheme word and the token.
 	 */
 	private static function scheme_token( array $m ): string {
-		return in_array( strtolower( $m[1] ), self::SCHEME_PLAIN_WORDS, true ) ? $m[0] : self::MASK;
+		if ( in_array( strtolower( $m[1] ), self::SCHEME_PLAIN_WORDS, true ) ) {
+			return $m[0];
+		}
+
+		$key_shaped = isset( $m[2] ) && '' !== $m[2];
+		if ( $key_shaped && self::is_sensitive_key( $m[1] ) ) {
+			return $m[0];
+		}
+
+		return self::MASK;
 	}
 
 	/**
