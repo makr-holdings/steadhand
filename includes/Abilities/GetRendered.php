@@ -422,7 +422,10 @@ final class GetRendered extends Ability {
 	 *   during rendering). It is omitted at the top level, and inside a wrapper block its render still runs, so
 	 *   pre_update_option_wp_calendar_block_has_published_posts (render_guards()) keeps the option unchanged.
 	 * - core/latest-posts and core/archives query posts of the post type post, and core/page-list queries pages. None of
-	 *   their attributes changes the type, so each is omitted unless that type is allowed.
+	 *   their attributes changes the type, so each is omitted unless that type is allowed. core/latest-posts also passes
+	 *   postsToShow straight to posts_per_page with no bound (-1 loads every post), so it is omitted when postsToShow is
+	 *   present and is not an integer, or a string of digits, from 1 to MAX_QUERY_POSTS. An absent postsToShow (core's
+	 *   default, 5) is unchanged.
 	 * - core/comments with a truthy legacy attribute, and the deprecated core/post-comments block, run the theme's
 	 *   comments.php, which prints the comment form (with a logout link, and an unfiltered-HTML nonce for a user who
 	 *   has unfiltered_html). They are omitted. A non-legacy core/comments keeps its inner blocks, and its comment form
@@ -453,7 +456,9 @@ final class GetRendered extends Ability {
 	 *   Steadhand's (block-bindings/post-data.php and term-data.php). Those two sources are not omitted on other blocks:
 	 *   core/post-date reads core/post-data for the current post, which the agent can already read.
 	 * - core/navigation-link and core/navigation-submenu with a numeric id, and kind post-type or type post or page, make
-	 *   core load that post and render the block only when it is published (block_core_shared_navigation_item_should_render()).
+	 *   core load that post and render the block only when it is published. The check is in core's render code for the
+	 *   block, through block_core_shared_navigation_item_should_render() from WordPress 7.0; on 6.9 the same check is
+	 *   inline in each block's render function.
 	 *   Whether the block appears would tell the agent that a published post with that ID exists, of any type, so the block
 	 *   is omitted unless PostReader::readable_post() returns the post. A block without an id, or of another kind, is not
 	 *   affected (navigation_post_is_unreadable()).
@@ -495,6 +500,8 @@ final class GetRendered extends Ability {
 				return ! empty( $attrs['legacy'] );
 
 			case 'core/latest-posts':
+				return ! PostTypes::is_allowed( 'post' ) || ! self::posts_to_show_is_bounded( $attrs );
+
 			case 'core/archives':
 				return ! PostTypes::is_allowed( 'post' );
 
@@ -582,9 +589,11 @@ final class GetRendered extends Ability {
 	 * The query a core query loop block builds, or one that matches nothing when it names a post type that is not
 	 * allowed. WP_Query reads post_type as post when the key is absent, so the same default applies here.
 	 *
-	 * It also caps the count. When posts_per_page is present, a numeric value from 1 to MAX_QUERY_POSTS is kept as an
-	 * integer, and any other value (above the cap, below 1, or not numeric) becomes MAX_QUERY_POSTS. A present nopaging
-	 * is set to false, so WP_Query does not load every post. A query with no posts_per_page keeps the site's setting.
+	 * It also caps the count, so a query loop runs with at most MAX_QUERY_POSTS posts. The count is posts_per_page when
+	 * that is numeric and at least 1. Otherwise (absent, 0, negative or not numeric) it is the site's posts_per_page
+	 * setting, as WP_Query would use it. A count from 1 to MAX_QUERY_POSTS is kept as an integer; any other count (above
+	 * the cap, or a site setting below 1 such as -1, or not numeric) becomes MAX_QUERY_POSTS. posts_per_page is always
+	 * set afterwards. A present nopaging is set to false, so WP_Query does not load every post.
 	 *
 	 * @param mixed $query Query arguments from the query_loop_block_query_vars filter.
 	 */
@@ -610,12 +619,16 @@ final class GetRendered extends Ability {
 			$query['nopaging'] = false;
 		}
 
-		if ( array_key_exists( 'posts_per_page', $query ) ) {
-			$count                   = $query['posts_per_page'];
-			$query['posts_per_page'] = is_numeric( $count ) && $count >= 1 && $count <= self::MAX_QUERY_POSTS
-				? (int) $count
-				: self::MAX_QUERY_POSTS;
+		// WP_Query uses the site's posts_per_page when the requested count is empty, so that is the count a query with
+		// 0, a negative number, no value or a non-numeric value runs with. The cap then applies to whichever count it is.
+		$count = $query['posts_per_page'] ?? null;
+		if ( ! is_numeric( $count ) || $count < 1 ) {
+			$count = get_option( 'posts_per_page' );
 		}
+
+		$query['posts_per_page'] = is_numeric( $count ) && $count >= 1 && $count <= self::MAX_QUERY_POSTS
+			? (int) $count
+			: self::MAX_QUERY_POSTS;
 
 		return $query;
 	}
@@ -752,6 +765,26 @@ final class GetRendered extends Ability {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether a core/latest-posts block's postsToShow is bounded. Core passes it straight to posts_per_page, so -1 would
+	 * load every post. An absent value is core's default (5) and passes. A present value must be an integer, or a string
+	 * of digits, from 1 to MAX_QUERY_POSTS; anything else (a float, null, a negative number, a larger number) fails.
+	 *
+	 * @param array<string, mixed> $attrs Block attributes.
+	 */
+	private static function posts_to_show_is_bounded( array $attrs ): bool {
+		if ( ! array_key_exists( 'postsToShow', $attrs ) ) {
+			return true;
+		}
+
+		$value = $attrs['postsToShow'];
+		if ( is_string( $value ) && ctype_digit( $value ) ) {
+			$value = (int) $value;
+		}
+
+		return is_int( $value ) && $value >= 1 && $value <= self::MAX_QUERY_POSTS;
 	}
 
 	/**

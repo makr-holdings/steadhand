@@ -132,7 +132,8 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 = Unreleased =
 * Security: a navigation link or submenu that names a post by ID is omitted from get-rendered unless the agent may read that post, so its presence no longer shows whether a published post with that ID exists.
 * Security: a post navigation link with a taxonomy outside the allowlist is omitted from get-rendered, so it no longer shows the neighbouring posts that share a term in that taxonomy.
-* Security: get-rendered caps a query loop block at 100 posts, so one block can no longer load and render every post on the site.
+* Security: get-rendered caps a query loop block at 100 posts, so one block can no longer load and render every post on the site. A perPage of 0 or none uses the site's posts_per_page setting, capped the same way.
+* Security: get-rendered omits a latest-posts block whose postsToShow is not a number from 1 to 100, so one block can no longer load every post on the site.
 
 = 0.5.2 =
 * Fixed: block markup is read the way WordPress 7.2 reads it. Content that core reads as different blocks, such as a `-->` inside a block's JSON attributes, is refused by every write that could store it, and edit-blocks refuses a stored post that core reads differently.

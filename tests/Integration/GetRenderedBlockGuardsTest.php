@@ -2284,33 +2284,167 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * The clamp for each value a query can carry. Core's own perPage never reaches -1 or 0 unchanged (absint() makes them 1
-	 * and 0), so the values are checked on the method directly. A value below 1, a value above the cap and a value that is
-	 * not numeric all become the cap. A numeric value from 1 to the cap is kept as an integer. A query with no posts_per_page
-	 * is left alone, and nopaging is cleared.
+	 * A query loop with perPage 0 runs with the site's posts_per_page setting, as the front end does, not with the cap.
+	 */
+	public function test_a_query_loop_with_a_per_page_of_zero_runs_with_the_site_setting(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'ZERO-QUERY-TITLE-7731' ) );
+		$previous = get_option( 'posts_per_page' );
+		update_option( 'posts_per_page', 7 );
+
+		try {
+			$result = $this->rendered_recording_per_page(
+				$this->query_loop(
+					array(
+						'postType' => 'post',
+						'inherit'  => false,
+						'perPage'  => 0,
+					)
+				) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-ZERO' )
+			);
+		} finally {
+			update_option( 'posts_per_page', $previous );
+		}
+
+		$this->assertContains( 7, $result['per_page'], 'A perPage of 0 must run with the site setting.' );
+		$this->assertNotContains( 0, $result['per_page'], 'A perPage of 0 must not reach the query.' );
+		$this->assertStringContainsString( 'CONTROL-QUERY-ZERO', $result['html'] );
+	}
+
+	/**
+	 * A latest-posts block with postsToShow of -1 or 100000 is omitted, because core passes the count straight to
+	 * posts_per_page. The title of an allowed post stays out, and a control paragraph in the same post still renders.
+	 *
+	 * @param string $posts_to_show Attribute value as JSON, e.g. -1.
+	 */
+	private function latest_posts_with_count_is_omitted( string $posts_to_show ): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'LATEST-COUNT-TITLE-7731' ) );
+
+		$html = $this->rendered( '<!-- wp:latest-posts {"postsToShow":' . $posts_to_show . '} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-COUNT' ) );
+
+		$this->assertStringNotContainsString( 'LATEST-COUNT-TITLE-7731', $html, "postsToShow $posts_to_show must omit the block." );
+		$this->assertStringNotContainsString( 'wp-block-latest-posts', $html );
+		$this->assertStringContainsString( 'CONTROL-LATEST-COUNT', $html );
+	}
+
+	/**
+	 * A postsToShow of -1 would load every post, so the block is omitted.
+	 */
+	public function test_a_latest_posts_block_with_a_posts_to_show_of_minus_one_renders_nothing(): void {
+		$this->latest_posts_with_count_is_omitted( '-1' );
+	}
+
+	/**
+	 * A postsToShow above the cap is omitted.
+	 */
+	public function test_a_latest_posts_block_with_a_posts_to_show_of_one_hundred_thousand_renders_nothing(): void {
+		$this->latest_posts_with_count_is_omitted( '100000' );
+	}
+
+	/**
+	 * A postsToShow within the cap renders its posts.
+	 */
+	public function test_a_latest_posts_block_with_a_posts_to_show_of_three_renders_its_posts(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'LATEST-SMALL-TITLE-7731' ) );
+
+		$html = $this->rendered( '<!-- wp:latest-posts {"postsToShow":3} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-SMALL' ) );
+
+		$this->assertStringContainsString( 'LATEST-SMALL-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-LATEST-SMALL', $html );
+	}
+
+	/**
+	 * A navigation link whose id is a numeric string, or a float with the post's ID as its whole part, names the same
+	 * unreadable post. Core reads both as that ID, so both are omitted like the integer form.
+	 */
+	public function test_a_navigation_link_with_a_numeric_string_or_float_id_of_an_unreadable_post_renders_no_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$as_string = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-link',
+				array(
+					'label' => 'NAV-STRING-ID-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => (string) $secret,
+				)
+			)
+		);
+		// Top level, not inside core/navigation: pre_render_block omits the link before core's render code can call get_post()
+		// with a float, which core reports as incorrect usage.
+		$as_float = $this->rendered(
+			'<!-- wp:navigation-link ' . wp_json_encode(
+				array(
+					'label' => 'NAV-FLOAT-ID-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => $secret + 0.7,
+				)
+			) . ' /-->' . "\n\n" . $this->paragraph( 'CONTROL-NAV-ITEM' )
+		);
+
+		$this->assertStringNotContainsString( 'NAV-STRING-ID-7731', $as_string, 'A numeric string id of an unreadable post must omit the link.' );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $as_string );
+		$this->assertStringNotContainsString( 'NAV-FLOAT-ID-7731', $as_float, 'A float id of an unreadable post must omit the link.' );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $as_float );
+	}
+
+	/**
+	 * The clamp for each value a query can carry, checked on the method directly. A count that is absent, below 1 or not
+	 * numeric runs with the site's posts_per_page setting, as WP_Query would use it. The chosen count is then capped: a
+	 * value from 1 to 100 is kept as an integer, and anything else (above the cap, or a site setting below 1 or above
+	 * the cap) becomes 100. nopaging is cleared.
 	 */
 	public function test_the_query_cap_keeps_one_to_one_hundred_and_caps_every_other_value(): void {
 		$method = new \ReflectionMethod( \Steadhand\Abilities\GetRendered::class, 'query_loop_query_vars' );
 
-		$cases = array(
-			array( -1, 100 ),
-			array( 0, 100 ),
-			array( 0.5, 100 ),
-			array( 'abc', 100 ),
-			array( 100000, 100 ),
-			array( 100.5, 100 ),
-			array( 'NaN', 100 ),
-			array( 1, 1 ),
-			array( '5', 5 ),
-			array( 100, 100 ),
-		);
-		foreach ( $cases as [ $input, $expected ] ) {
-			$result = $method->invoke( null, array( 'posts_per_page' => $input ) );
-			$this->assertSame( $expected, $result['posts_per_page'], 'posts_per_page ' . (string) $input . ' must become ' . $expected . '.' );
-		}
+		$previous = get_option( 'posts_per_page' );
+		update_option( 'posts_per_page', 7 );
+		try {
+			// A count of 0, a negative number, a non-numeric value or no value runs with the site's setting (7 here).
+			$cases = array(
+				array( 0, 7 ),
+				array( -1, 7 ),
+				array( 0.5, 7 ),
+				array( 'abc', 7 ),
+				array( 'NaN', 7 ),
+				array( 100000, 100 ),
+				array( 100.5, 100 ),
+				array( 1, 1 ),
+				array( '5', 5 ),
+				array( 100, 100 ),
+			);
+			foreach ( $cases as [ $input, $expected ] ) {
+				$result = $method->invoke( null, array( 'posts_per_page' => $input ) );
+				$this->assertSame( $expected, $result['posts_per_page'], 'posts_per_page ' . (string) $input . ' must become ' . $expected . '.' );
+			}
 
-		$absent = $method->invoke( null, array( 'post_type' => 'post' ) );
-		$this->assertArrayNotHasKey( 'posts_per_page', $absent, 'A query with no posts_per_page is left alone.' );
+			$absent = $method->invoke( null, array( 'post_type' => 'post' ) );
+			$this->assertSame( 7, $absent['posts_per_page'], 'A query with no posts_per_page runs with the site setting.' );
+
+			// The site setting itself goes through the same cap: below 1 or above 100 becomes 100.
+			update_option( 'posts_per_page', -1 );
+			$this->assertSame( 100, $method->invoke( null, array() )['posts_per_page'], 'A site setting of -1 must become 100.' );
+			$this->assertSame( 100, $method->invoke( null, array( 'posts_per_page' => -1 ) )['posts_per_page'], 'A count of -1 with a site setting of -1 must become 100.' );
+			update_option( 'posts_per_page', 500 );
+			$this->assertSame( 100, $method->invoke( null, array() )['posts_per_page'], 'A site setting of 500 must become 100.' );
+		} finally {
+			update_option( 'posts_per_page', $previous );
+		}
 
 		$paged = $method->invoke(
 			null,
