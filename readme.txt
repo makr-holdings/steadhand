@@ -25,7 +25,7 @@ Each agent is a user whose only role is the agent role. An administrator turns o
 Built-in checks refuse a write before it runs, with a message the agent can act on, when:
 
 * the content is over 256 KB, has more than 2,000 blocks, nests deeper than 20 levels, is not valid UTF-8 or has malformed block comments
-* the agent makes more than 30 writes in a minute (the default), or more than 100 uploads in a day
+* the agent makes more than 30 writes in a minute (the default), more than 1,000 writes in a day (the default, uploads included), or more than 100 uploads in a day
 * another user has the post open in the block editor
 
 Block comments are checked for structure only. No check rewrites content.

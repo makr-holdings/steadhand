@@ -329,6 +329,7 @@ Runs on every write, before execution. Each rule has a **mode**: `block` (refuse
 | Block markup must re-validate (parse → serialize round-trip; block validation check) | block | Prevents "This block contains unexpected content" damage |
 | Post content size and nesting limits | block | Runaway or looping agents |
 | Rate limit per agent (writes/minute) | block | Runaway agents |
+| Daily write cap per agent (writes/24 hours) | block | Runaway or hijacked agents |
 | Never touch `wp_users`, roles, capabilities, `active_plugins`, `siteurl`/`home` | block (hard-coded, not configurable) | Privilege escalation and takeover |
 | A post that another user has open in the block editor (live `_edit_lock`); added in M2, not in the original table | block | Two people overwriting each other's open edit |
 

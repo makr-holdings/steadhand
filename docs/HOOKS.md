@@ -594,7 +594,7 @@ It does not throw for these cases. Rules run in the order they were added.
 
 These rules apply to every write. The order is fixed:
 
-1. The built-in rules that run first: `steadhand/rate-limit`, then `steadhand/daily-upload-limit`, then `steadhand/edit-lock`.
+1. The built-in rules that run first, in this order: `steadhand/rate-limit`, `steadhand/daily-write-limit`, `steadhand/daily-upload-limit`, `steadhand/edit-lock`, then `steadhand/protected-options`.
 2. The third-party rules, in the order they were added.
 3. The built-in rules that run last: `steadhand/content-limits`, then `steadhand/block-markup`.
 
