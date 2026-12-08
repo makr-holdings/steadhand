@@ -8,7 +8,8 @@
 # harmless look-alike word. Exit 0 only when every expectation holds.
 #
 # Planted material: the dev updater library in includes/Dev/vendor (run
-# `composer dev-updater:install` first). Needs zip, unzip, python3 and iconv.
+# `composer dev-updater:install` first). Needs zip, unzip, python3 and iconv for the cases, and the
+# tools bin/build.sh needs for the clean build: git, rsync, zip, unzip, composer and php.
 # Cases that need a non-root user (an unreadable file) are skipped when run as root.
 #
 # Usage: bin/test-wporg-gate.sh
@@ -26,7 +27,7 @@ die() {
 	exit 1
 }
 
-for tool in zip unzip python3 iconv; do
+for tool in git rsync zip unzip composer php python3 iconv; do
 	command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
 [[ -d "$lib_dir/Puc" ]] || die "the planted updater library is missing ($lib_dir). Run: composer dev-updater:install"
@@ -41,14 +42,14 @@ trap 'rm -rf -- "$work"' EXIT
 template="$work/template"
 git init -q "$template"
 while IFS= read -r -d '' f; do
-	[[ -e "$root/$f" ]] || die "tracked file missing from the checkout: $f"
+	[[ -e "$root/$f" || -L "$root/$f" ]] || die "tracked file missing from the checkout: $f"
 	mkdir -p -- "$template/$(dirname -- "$f")"
-	cp -p -- "$root/$f" "$template/$f"
+	cp -P -p -- "$root/$f" "$template/$f"
 done < <(git -C "$root" ls-files -z --cached)
-git -C "$template" add -A
+git -C "$template" -c core.autocrlf=false -c core.excludesFile=/dev/null add -f -A
 git -C "$template" -c user.name=steadhand-test -c user.email=test@localhost -c commit.gpgsign=false commit -q -m "template: the checkout's tracked files"
 sandbox="$work/sandbox"
-git clone -q -- "$template" "$sandbox"
+git -c core.autocrlf=false -c core.excludesFile=/dev/null clone -q -- "$template" "$sandbox"
 if ! build_log=$(cd -- "$sandbox" && bash bin/build.sh wporg 2>&1); then
 	echo "$build_log" >&2
 	die "bin/build.sh wporg failed on a clean copy of the tree, so there is no clean zip to test"

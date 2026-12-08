@@ -54,10 +54,10 @@ composer phpcs           # WordPress Coding Standards; must pass
 composer test            # PHPUnit, run inside wp-env's tests environment (tests-cli container)
 npx wp-env start         # local WordPress with the MCP Adapter
 composer dev-updater:install  # installs the dev-only updater library into includes/Dev/vendor (needed for the tests)
-bin/build.sh <dev|wporg> [version] [--allow-dirty]  # release zip into build/ from tracked files; refuses a dirty tree (--allow-dirty: local only, refused under CI)
+bin/build.sh <dev|wporg> [version] [--allow-dirty]  # release zip into build/ from HEAD's objects; refuses a dirty tree (--allow-dirty: local only, refused under CI or GITHUB_ACTIONS)
 bin/check-wporg-build.sh <zip-or-dir>  # fails if a WordPress.org build contains update-checker or dev/test code
 bin/test-wporg-gate.sh        # self-test: plants each known violation and checks the gate catches it (needs composer dev-updater:install)
-bin/test-build-clean.sh       # self-test: build refuses untracked, modified, staged and deleted files; --allow-dirty behaviour (works on a dirty checkout; never writes to it)
+bin/test-build-clean.sh       # self-test: clean zips match HEAD blob by blob; refusals for untracked, modified, staged, deleted and intent-to-add files, gitlinks, symlinks; env and config cases; --allow-dirty. Runs on a checkout with uncommitted changes (not one with a tracked file missing from disk); never writes to it
 bin/create-agent.sh [username] [label]  # local wp-env only: agent user + Application Password (password printed once)
 ```
 Update this section if they change.

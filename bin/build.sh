@@ -4,22 +4,34 @@
 # Usage: bin/build.sh <dev|wporg> [version] [--allow-dirty]
 #   dev     -> build/steadhand-dev-<version>.zip   (includes the dev-only updater)
 #   wporg   -> build/steadhand-<version>.zip       (no update-checker code; gated)
-#   --allow-dirty  for local work only (refused when CI or GITHUB_ACTIONS is set). See "Clean tree".
+#   --allow-dirty  local work only; refused when CI or GITHUB_ACTIONS is set (see "Dirty tree").
 #
-# Contents: the files git tracks (git ls-files --cached), minus .distignore. Untracked files are
-# never included, and neither are ignored local files (build/, vendor/, node_modules/, caches).
+# Contents. A clean build takes every file from the objects of HEAD, the commit the build names
+# ("Commit:" in the summary). Each file's bytes are the blob's bytes exactly as git stores them: no
+# working-tree copy is read, and no clean or smudge filter, end-of-line conversion or export
+# attribute applies. Each file's mode is 644, or 755 when HEAD says 755, set explicitly. The list
+# and .distignore come from HEAD too. Any symbolic link, submodule or other non-file entry in HEAD
+# refuses the build, whether or not .distignore lists it. Untracked and ignored files never ship.
+# The environment cannot redirect git: every GIT_* variable is unset at the start (that covers
+# GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
+# GIT_NAMESPACE, GIT_COMMON_DIR, GIT_CEILING_DIRECTORIES, GIT_ATTR_SOURCE, GIT_CONFIG and the rest),
+# and the repository's top level must be the directory that holds this script.
 #
-# Clean tree: the build refuses unless the working tree matches HEAD. It refuses an untracked file
-# that git does not ignore, and a tracked file that differs from HEAD (staged or not, deletions
-# included). A tracked file missing from the disk is always refused. --allow-dirty stages tracked
-# files as they are on disk and prints a loud warning that the zip then matches no commit. It still
-# never stages untracked files, and lists them in the warning as not included in the zip.
+# Dirty tree. The build also refuses when the working tree differs from HEAD: a tracked file that
+# differs (staged or not, intent-to-add included), a deletion, or an untracked file that git does not
+# ignore. This check is for the user's benefit, so uncommitted work is not taken for part of the
+# zip. It is not what keeps the content right; the objects are.
+# --allow-dirty stages the tracked files as they are on disk instead, prints a loud warning that the
+# zip matches no commit, and names the zip steadhand-<variant>-<version>-dirty.zip (or
+# steadhand-<version>-dirty.zip). Untracked files are never staged; they are listed as not included.
+# With --allow-dirty on a clean tree, the build is exactly a clean build.
 #
 # The version is read from the Version header of steadhand.php, which must match
-# STEADHAND_VERSION. An optional version argument (with or without a leading "v")
-# must equal it.
+# STEADHAND_VERSION, and readme.txt's Stable tag must match it. Both are checked in the staged copies,
+# so the version checked is the version shipped. An optional version argument (with or without a
+# leading "v") must equal it.
 #
-# A build that fails at any step leaves no zip behind.
+# A build that fails at any step leaves no zip and no stage directory behind.
 
 set -euo pipefail
 
@@ -33,6 +45,14 @@ die() {
 	exit 1
 }
 
+# Git reads its repository from these variables before it looks at the directory, so an environment
+# that sets one could point this build at another repository. Unset every GIT_* variable, and read
+# objects without replacement refs.
+while IFS= read -r git_var; do
+	unset "$git_var"
+done < <(compgen -e | grep '^GIT_' || true)
+export GIT_NO_REPLACE_OBJECTS=1
+
 allow_dirty=0
 positional=()
 for arg in "$@"; do
@@ -45,14 +65,13 @@ done
 ((${#positional[@]} >= 1 && ${#positional[@]} <= 2)) || usage
 variant=${positional[0]}
 arg_version_raw=${positional[1]:-}
-arg_version=$arg_version_raw
 case "$variant" in
 dev | wporg) ;;
 *) usage ;;
 esac
 
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-root=$(cd -- "$script_dir/.." && pwd)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(cd -- "$script_dir/.." && pwd -P)
 
 # --- Tools ------------------------------------------------------------------
 missing=()
@@ -63,21 +82,75 @@ if ((${#missing[@]} > 0)); then
 	die "missing required tool(s): ${missing[*]}"
 fi
 
-# --- Version ----------------------------------------------------------------
+# --- Repository and HEAD ----------------------------------------------------
 cd -- "$root"
-[[ -f steadhand.php ]] || die "steadhand.php not found in $root"
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "build.sh needs a git checkout: the zip is built from git's objects"
+toplevel=$(git rev-parse --show-toplevel)
+[[ "$toplevel" == "$root" ]] || die "the git repository that holds this script is $toplevel, not $root. Build from the plugin's own repository, not from a folder inside another one."
+head=$(git rev-parse --verify -q 'HEAD^{commit}') || die "this repository has no commit yet, so there is no HEAD to build from"
 
-header_version=$(sed -n -E '/^[[:space:]*]*Version:[[:space:]]*/{s/^[[:space:]*]*Version:[[:space:]]*([^[:space:]]+).*/\1/p;q}' steadhand.php)
-const_version=$(sed -n -E "/^define\( 'STEADHAND_VERSION'/{s/^define\( 'STEADHAND_VERSION', '([^']*)' \);.*/\1/p;q}" steadhand.php)
+# --- Output paths and cleanup -----------------------------------------------
+build_dir="$root/build"
+variant_dir="$build_dir/$variant"
+stage="$variant_dir/steadhand"
+scratch=""
+zip_clean=""
+zip_dirty=""
+zip_path=""
+finished=0
+on_exit() {
+	if ((finished == 0)); then
+		if [[ -n "$zip_clean" ]]; then
+			rm -f -- "$zip_clean" "$zip_dirty"
+		fi
+		# A failed build leaves neither a zip nor a stage behind. Only build/<variant>, never more.
+		if [[ "$variant_dir" == "$root/build/$variant" ]]; then
+			rm -rf -- "$variant_dir"
+		fi
+		echo "build.sh: the build did not finish; no zip or stage was left in $variant_dir" >&2
+	fi
+	# Only the scratch directory this script made with mktemp -d.
+	if [[ -n "$scratch" && -d "$scratch" && "$scratch" == */steadhand-build.* ]]; then
+		rm -rf -- "$scratch"
+	fi
+}
+trap on_exit EXIT
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/steadhand-build.XXXXXX")
 
+# --- Files from HEAD --------------------------------------------------------
+read_head_file() {
+	# read_head_file <path in HEAD> <destination>: the blob's bytes, or refuse.
+	git cat-file -e "$head:$1" 2>/dev/null || die "$1 is not in HEAD"
+	git cat-file blob "$head:$1" >"$2"
+}
+read_head_file steadhand.php "$scratch/steadhand.php"
+read_head_file readme.txt "$scratch/readme.txt"
+read_head_file .distignore "$scratch/distignore"
+
+# --- Version ----------------------------------------------------------------
 semver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
-[[ "$header_version" =~ $semver_re ]] || die "the Version header in steadhand.php is '$header_version'; it must be X.Y.Z digits"
-[[ "$const_version" =~ $semver_re ]] || die "STEADHAND_VERSION in steadhand.php is '$const_version'; it must be X.Y.Z digits"
-if [[ "$header_version" != "$const_version" ]]; then
-	die "steadhand.php disagrees with itself: Version header is $header_version but STEADHAND_VERSION is $const_version"
-fi
-version=$header_version
 
+# read_plugin_version <steadhand.php> <readme.txt>: sets file_version, or refuses.
+read_plugin_version() {
+	local php=$1 readme=$2 header const readme_stable
+	header=$(sed -n -E '/^[[:space:]*]*Version:[[:space:]]*/{s/^[[:space:]*]*Version:[[:space:]]*([^[:space:]]+).*/\1/p;q}' "$php")
+	const=$(sed -n -E "/^define\( 'STEADHAND_VERSION'/{s/^define\( 'STEADHAND_VERSION', '([^']*)' \);.*/\1/p;q}" "$php")
+	[[ "$header" =~ $semver_re ]] || die "the Version header in steadhand.php is '$header'; it must be X.Y.Z digits"
+	[[ "$const" =~ $semver_re ]] || die "STEADHAND_VERSION in steadhand.php is '$const'; it must be X.Y.Z digits"
+	if [[ "$header" != "$const" ]]; then
+		die "steadhand.php disagrees with itself: Version header is $header but STEADHAND_VERSION is $const"
+	fi
+	# readme.txt is the WordPress.org readme. It ships in both zips, and its Stable tag must be the version.
+	readme_stable=$(sed -n -E '/^Stable tag:[[:space:]]*/{s/^Stable tag:[[:space:]]*([^[:space:]]+).*/\1/p;q}' "$readme")
+	if [[ "$readme_stable" != "$header" ]]; then
+		die "readme.txt has Stable tag '$readme_stable' but the version is $header. Set Stable tag to $header."
+	fi
+	file_version=$header
+}
+
+read_plugin_version "$scratch/steadhand.php" "$scratch/readme.txt"
+version=$file_version
+arg_version=$arg_version_raw
 if [[ -n "$arg_version" ]]; then
 	arg_version=${arg_version#v}
 	[[ "$arg_version" =~ $semver_re ]] || die "version argument '$arg_version_raw' must be X.Y.Z digits (a leading v is allowed)"
@@ -86,55 +159,30 @@ if [[ -n "$arg_version" ]]; then
 	fi
 fi
 
-# --- readme.txt -------------------------------------------------------------
-# readme.txt is the WordPress.org readme. It ships in both zips, and its Stable tag must be the version being built.
-[[ -f "$root/readme.txt" ]] || die "readme.txt is missing. It is the WordPress.org readme and must ship in both zips."
-readme_stable=$(sed -n -E '/^Stable tag:[[:space:]]*/{s/^Stable tag:[[:space:]]*([^[:space:]]+).*/\1/p;q}' "$root/readme.txt")
-if [[ "$readme_stable" != "$version" ]]; then
-	die "readme.txt has Stable tag '$readme_stable' but the version is $version. Set Stable tag to $version."
-fi
-
-# --- Output paths and cleanup -----------------------------------------------
-build_dir="$root/build"
-variant_dir="$build_dir/$variant"
-stage="$variant_dir/steadhand"
 if [[ "$variant" == "dev" ]]; then
-	zip_name="steadhand-dev-$version.zip"
+	zip_base="steadhand-dev-$version"
 else
-	zip_name="steadhand-$version.zip"
+	zip_base="steadhand-$version"
 fi
-zip_path="$build_dir/$zip_name"
-
-# A zip from an earlier run must never survive into this one. Delete it before staging,
-# and delete it again if this run fails at any step.
-rm -f -- "$zip_path"
-finished=0
-scratch=""
-on_exit() {
-	if ((finished == 0)); then
-		rm -f -- "$zip_path"
-		echo "build.sh: the build did not finish; no zip was left at $zip_path" >&2
-	fi
-	# Only the scratch directory this script made with mktemp -d.
-	if [[ -n "$scratch" && -d "$scratch" && "$scratch" == */steadhand-build.* ]]; then
-		rm -rf -- "$scratch"
-	fi
-}
-trap on_exit EXIT
+zip_clean="$build_dir/$zip_base.zip"
+zip_dirty="$build_dir/$zip_base-dirty.zip"
 
 if [[ "$allow_dirty" == 1 ]] && [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
 	die "--allow-dirty is for local work and is refused when CI or GITHUB_ACTIONS is set"
 fi
 
-# --- Clean tree -------------------------------------------------------------
-# The stage is built from git's list of tracked files. Every list below is NUL-separated and goes
-# to a file in a scratch directory, so no name is split by a newline or re-read through a shell word.
-git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "build.sh needs a git checkout: the stage is built from git's file list"
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/steadhand-build.XXXXXX")
-git -C "$root" ls-files -z --cached >"$scratch/tracked"
-git -C "$root" ls-files -s -z >"$scratch/index"
-git -C "$root" ls-files -z --others --exclude-standard >"$scratch/untracked"
-git -C "$root" diff -z --name-only --no-renames HEAD >"$scratch/dirty"
+# A zip or stage from an earlier run must never survive into this one, whichever way this run ends.
+rm -f -- "$zip_clean" "$zip_dirty"
+[[ -n "$variant_dir" && "$variant_dir" == "$root/build/$variant" ]] || die "refusing to clean '$variant_dir'"
+rm -rf -- "$variant_dir"
+mkdir -p -- "$stage"
+
+# --- Listings and the dirty-tree check --------------------------------------
+# Every list is NUL-separated and goes to a file in the scratch directory.
+git ls-tree -r -z --full-tree "$head" >"$scratch/tree"
+git ls-files -s -z >"$scratch/index"
+git ls-files -z --others --exclude-standard >"$scratch/untracked"
+git diff -z --name-only --no-renames "$head" >"$scratch/dirty"
 
 # Lists the NUL-separated paths in a file, up to 20, with control characters shown as '?'.
 show_paths() {
@@ -153,56 +201,130 @@ count_nul() {
 	tr -cd '\0' <"$1" | wc -c | tr -d '[:space:]'
 }
 
-# A tracked file that is missing from the disk would make rsync fail with an unclear error.
-: >"$scratch/gone"
-while IFS= read -r -d '' f; do
-	if [[ ! -e "$root/$f" && ! -L "$root/$f" ]]; then
-		printf '%s\0' "$f" >>"$scratch/gone"
-	fi
-done <"$scratch/tracked"
-if [[ -s "$scratch/gone" ]]; then
-	echo "build.sh: error: tracked files are missing from the working tree (deleted, or their disk copy is gone). Restore them, or commit the deletion and build again:" >&2
-	show_paths "$scratch/gone"
-	exit 1
-fi
-
-# A submodule is a gitlink (mode 160000), not a set of files this build can stage.
+# A submodule staged in the index is refused in any case.
 if grep -aqz '^160000 ' "$scratch/index"; then
-	die "the index holds a submodule (mode 160000); a release zip cannot carry one"
+	sub=$(tr '\0' '\n' <"$scratch/index" | grep '^160000 ' | cut -f2- | sed -n '1p')
+	die "the index holds a submodule at $sub (mode 160000); a release zip cannot carry one"
 fi
 
 untracked_n=$(count_nul "$scratch/untracked")
 dirty_n=$(count_nul "$scratch/dirty")
-if [[ "$allow_dirty" == 1 ]]; then
+from_disk=0
+if ((untracked_n + dirty_n > 0)); then
+	if ((allow_dirty == 0)); then
+		echo "build.sh: error: the working tree is not clean, so the zip would not match a commit. Commit or remove these, then build again." >&2
+		if ((dirty_n > 0)); then
+			echo "  Tracked files that differ from HEAD ($dirty_n):" >&2
+			show_paths "$scratch/dirty"
+		fi
+		if ((untracked_n > 0)); then
+			echo "  Untracked files that git does not ignore ($untracked_n):" >&2
+			show_paths "$scratch/untracked"
+		fi
+		echo "  For local work only, bin/build.sh <variant> --allow-dirty stages the tracked files as they are on disk." >&2
+		exit 1
+	fi
+	from_disk=1
+	zip_path=$zip_dirty
 	if ((dirty_n > 0)); then
-		echo "build.sh: WARNING: --allow-dirty: this zip does NOT match any commit. Tracked files are staged as they are on disk ($dirty_n):" >&2
+		echo "build.sh: WARNING: --allow-dirty: this zip does NOT match any commit. Tracked files are staged as they are on disk, and the zip is named $(basename -- "$zip_dirty"). Files that differ from HEAD ($dirty_n):" >&2
 		show_paths "$scratch/dirty"
 	fi
 	if ((untracked_n > 0)); then
 		echo "build.sh: WARNING: --allow-dirty: these untracked files are not included in the zip ($untracked_n):" >&2
 		show_paths "$scratch/untracked"
 	fi
-	if ((dirty_n + untracked_n == 0)); then
-		echo "build.sh: note: --allow-dirty was given, but the working tree is clean; the zip matches HEAD." >&2
+else
+	zip_path=$zip_clean
+	if [[ "$allow_dirty" == 1 ]]; then
+		echo "build.sh: note: --allow-dirty was given, but the working tree is clean; this is a clean build from $head." >&2
 	fi
-elif ((untracked_n + dirty_n > 0)); then
-	echo "build.sh: error: the working tree is not clean, so the zip would not match a commit. Commit or remove these, then build again." >&2
-	if ((dirty_n > 0)); then
-		echo "  Tracked files that differ from HEAD ($dirty_n):" >&2
-		show_paths "$scratch/dirty"
-	fi
-	if ((untracked_n > 0)); then
-		echo "  Untracked files that git does not ignore ($untracked_n):" >&2
-		show_paths "$scratch/untracked"
-	fi
-	echo "  For local work only, bin/build.sh <variant> --allow-dirty stages the tracked files as they are on disk." >&2
-	exit 1
 fi
 
 # --- Stage ------------------------------------------------------------------
-[[ -n "$variant_dir" && "$variant_dir" == "$root/build/$variant" ]] || die "refusing to clean '$variant_dir'"
-rm -rf -- "$variant_dir"
-mkdir -p -- "$stage"
+# .distignore, read from HEAD: its entries are plain root-anchored paths ("/name"). Anything else is
+# refused rather than guessed at. rsync ignores its exclude rules for file lists, so this script
+# applies the list itself.
+excludes=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+	line=${line%$'\r'}
+	[[ -z "$line" || "$line" == \#* ]] && continue
+	[[ "$line" == /* ]] || die ".distignore entry '$line' must start with / (root-anchored paths only)"
+	[[ "$line" != *[*?[]* ]] || die ".distignore entry '$line' uses wildcards, which this script does not support"
+	excludes+=("${line#/}")
+done <"$scratch/distignore"
+
+excluded() {
+	# excluded <path>: true when .distignore lists the path or a folder above it.
+	local f=$1 pat
+	for pat in "${excludes[@]}"; do
+		if [[ "$f" == "$pat" || "$f" == "$pat"/* ]]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+check_path() {
+	local p=$1
+	[[ -n "$p" ]] || die "HEAD has an entry with an empty path"
+	[[ "$p" != /* ]] || die "HEAD has an absolute path: $p"
+	case "/$p/" in
+	*/../*) die "HEAD has a path with a .. component: $p" ;;
+	esac
+}
+
+stage_from_objects() {
+	local rec meta path mode type sha dest
+	while IFS= read -r -d '' rec; do
+		meta=${rec%%$'\t'*}
+		path=${rec#*$'\t'}
+		read -r mode type sha <<<"$meta"
+		check_path "$path"
+		case "$mode" in
+		120000) die "$path is a symbolic link in HEAD; a zip must not carry links" ;;
+		160000) die "$path is a submodule in HEAD; a zip cannot carry one" ;;
+		100644 | 100755) ;;
+		*) die "$path has mode $mode in HEAD; only regular files (644 or 755) can ship" ;;
+		esac
+		[[ "$type" == blob ]] || die "$path in HEAD is not a file ($type)"
+		if excluded "$path"; then
+			continue
+		fi
+		dest="$stage/$path"
+		mkdir -p -- "$(dirname -- "$dest")"
+		git cat-file blob "$sha" >"$dest"
+		if [[ "$mode" == 100755 ]]; then
+			chmod 755 -- "$dest"
+		else
+			chmod 644 -- "$dest"
+		fi
+	done <"$scratch/tree"
+}
+
+stage_from_disk() {
+	# --allow-dirty only: the tracked files as they are on disk.
+	local f
+	git ls-files -z --cached >"$scratch/tracked"
+	: >"$scratch/gone"
+	while IFS= read -r -d '' f; do
+		if [[ ! -e "$root/$f" && ! -L "$root/$f" ]]; then
+			printf '%s\0' "$f" >>"$scratch/gone"
+		fi
+	done <"$scratch/tracked"
+	if [[ -s "$scratch/gone" ]]; then
+		echo "build.sh: error: tracked files are missing from the working tree (deleted, or their disk copy is gone). Restore them, or commit the deletion and build again:" >&2
+		show_paths "$scratch/gone"
+		exit 1
+	fi
+	: >"$scratch/list"
+	while IFS= read -r -d '' f; do
+		if ! excluded "$f"; then
+			printf '%s\0' "$f" >>"$scratch/list"
+		fi
+	done <"$scratch/tracked"
+	rsync -a --from0 --files-from="$scratch/list" "$root/" "$stage/"
+}
 
 assert_no_symlinks() {
 	local links
@@ -214,41 +336,20 @@ assert_no_symlinks() {
 	fi
 }
 
-# The list is the tracked files, and never an untracked one. rsync ignores its exclude rules for
-# --files-from entries, so .distignore is applied to the list here. Its entries are plain
-# root-anchored paths ("/name"); anything else is refused rather than guessed at.
-excludes=()
-while IFS= read -r line || [[ -n "$line" ]]; do
-	line=${line%$'\r'}
-	[[ -z "$line" || "$line" == \#* ]] && continue
-	[[ "$line" == /* ]] || die ".distignore entry '$line' must start with / (root-anchored paths only)"
-	[[ "$line" != *[*?[]* ]] || die ".distignore entry '$line' uses wildcards, which this script does not support"
-	excludes+=("${line#/}")
-done <"$root/.distignore"
-
-filtered_list() {
-	local f pat skip
-	while IFS= read -r -d '' f; do
-		skip=0
-		for pat in "${excludes[@]}"; do
-			if [[ "$f" == "$pat" || "$f" == "$pat"/* ]]; then
-				skip=1
-				break
-			fi
-		done
-		if ((skip == 0)); then
-			printf '%s\0' "$f"
-		fi
-	done
-}
-
-filtered_list <"$scratch/tracked" |
-	rsync -a --from0 --files-from=- "$root/" "$stage/"
+if ((from_disk == 0)); then
+	stage_from_objects
+else
+	stage_from_disk
+fi
 assert_no_symlinks
 
+# The version and Stable tag that ship: checked in the staged copies, not in the HEAD copies alone.
+read_plugin_version "$stage/steadhand.php" "$stage/readme.txt"
+[[ "$file_version" == "$version" ]] || die "the staged steadhand.php has version $file_version, not $version"
+
 if [[ "$variant" == "dev" ]]; then
-	[[ -f "$stage/includes/Dev/Updater.php" ]] || die "dev build needs includes/Dev/Updater.php, which is not in the source tree yet. Add the dev updater and re-run."
-	[[ -f "$stage/includes/Dev/composer.lock" ]] || die "dev build needs includes/Dev/composer.lock, which is not in the source tree yet. Add it and re-run."
+	[[ -f "$stage/includes/Dev/Updater.php" ]] || die "dev build needs includes/Dev/Updater.php, which is not in HEAD. Add the dev updater and re-run."
+	[[ -f "$stage/includes/Dev/composer.lock" ]] || die "dev build needs includes/Dev/composer.lock, which is not in HEAD. Add it and re-run."
 fi
 
 if [[ "$variant" == "wporg" ]]; then
@@ -313,3 +414,8 @@ finished=1
 file_count=$(find "$stage" -type f | wc -l | tr -d '[:space:]')
 echo "Built $zip_path"
 echo "Variant: $variant  Version: $version  Files: $file_count"
+if ((from_disk == 1)); then
+	echo "Commit: $head (plus uncommitted changes, taken from disk: see the warning above)"
+else
+	echo "Commit: $head"
+fi
