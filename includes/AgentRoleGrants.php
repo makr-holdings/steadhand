@@ -114,18 +114,7 @@ final class AgentRoleGrants {
 			return $check;
 		}
 
-		if ( ! is_string( $meta_key ) || ! Agents::is_capability_key( $meta_key ) ) {
-			return $check;
-		}
-
-		if ( ! is_array( $meta_value ) || ! array_key_exists( Roles::ROLE, $meta_value ) ) {
-			return $check;
-		}
-
-		$user_id = (int) $object_id;
-		$stored  = get_user_meta( $user_id, $meta_key, true );
-		if ( is_array( $stored ) && array_key_exists( Roles::ROLE, $stored ) ) {
-			// The agent role was already granted. An unrelated change keeps it.
+		if ( ! is_string( $meta_key ) || ! Agents::is_capability_key( self::match_key( $meta_key ) ) ) {
 			return $check;
 		}
 
@@ -133,20 +122,77 @@ final class AgentRoleGrants {
 			return $check;
 		}
 
+		// Core writes a capability map only as an array. Anything else would make the map unreadable, and that locks the user.
+		if ( ! is_array( $meta_value ) ) {
+			return false;
+		}
+
+		if ( ! array_key_exists( Roles::ROLE, $meta_value ) ) {
+			return $check;
+		}
+
+		$user_id = (int) $object_id;
+		$stored  = self::stored_value( $user_id, $meta_key );
+		if ( is_array( $stored ) && array_key_exists( Roles::ROLE, $stored ) ) {
+			// The agent role was already granted. An unrelated change keeps it.
+			return $check;
+		}
+
+		// An add never overwrites: the map that is already there stays as it is.
+		if ( null === $prev_value ) {
+			return false;
+		}
+
 		unset( $meta_value[ Roles::ROLE ] );
+
+		// The agent key was the only change, so there is nothing to write.
+		if ( $meta_value === $stored ) {
+			return false;
+		}
 
 		self::$writing = true;
 		try {
-			if ( null === $prev_value ) {
-				$written = update_user_meta( $user_id, $meta_key, $meta_value );
-			} else {
-				$written = update_user_meta( $user_id, $meta_key, $meta_value, $prev_value );
-			}
+			$written = update_user_meta( $user_id, $meta_key, $meta_value, $prev_value );
 		} finally {
 			self::$writing = false;
 		}
 
 		return (bool) $written;
+	}
+
+	/**
+	 * The form of a meta key that the match uses. MySQL's default collations compare keys without regard to letter case and
+	 * trailing spaces (and some other characters), so the key is lower-cased and everything but a-z, 0-9 and underscore is
+	 * dropped. Over-matching is safe here: a key that only looks like a capability map is guarded as one.
+	 *
+	 * @param string $meta_key User meta key.
+	 * @return string
+	 */
+	private static function match_key( string $meta_key ): string {
+		return (string) preg_replace( '/[^a-z0-9_]/', '', strtolower( $meta_key ) );
+	}
+
+	/**
+	 * The stored value for a key, read with the same key the write uses, so the database's own key match decides the row.
+	 *
+	 * @param int    $user_id  User ID.
+	 * @param string $meta_key User meta key.
+	 * @return mixed The unserialized value, or null when there is no row.
+	 */
+	private static function stored_value( int $user_id, string $meta_key ): mixed {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads the row the write would change, under the database's own key match. The meta cache can miss a variant key, so it is not used.
+		$value = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s",
+				$user_id,
+				$meta_key
+			)
+		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		return null === $value ? null : maybe_unserialize( $value );
 	}
 
 	/**

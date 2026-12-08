@@ -273,4 +273,209 @@ final class AgentRoleGrantsTest extends TestCase {
 
 		$this->assertNotContains( Roles::ROLE, $this->roles_of( $target->ID ) );
 	}
+
+	/**
+	 * The key of site 2's capability map, as core writes it.
+	 */
+	private function map_key(): string {
+		global $wpdb;
+
+		return $wpdb->base_prefix . '2_capabilities';
+	}
+
+	/**
+	 * A subscriber whose site 2 capability map is seeded by a super admin, who then stops being the acting user.
+	 *
+	 * @param array<string, bool> $map The map to seed.
+	 */
+	private function subscriber_with_map( array $map ): WP_User {
+		$this->act_as_super_admin();
+		$user = $this->subscriber();
+		update_user_meta( $user->ID, $this->map_key(), $map );
+
+		return $user;
+	}
+
+	/**
+	 * What the database holds under the site 2 map key, read with a query. MySQL matches the key without regard to case or
+	 * trailing spaces, so a write under a variant of the key lands on this row.
+	 *
+	 * @param int $user_id User ID.
+	 * @return mixed The stored value, or null when there is no row.
+	 */
+	private function stored_map( int $user_id ): mixed {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: reads the stored row itself, with the database's key match, so no cache can hide a write.
+		$value = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s",
+				$user_id,
+				$this->map_key()
+			)
+		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		return null === $value ? null : maybe_unserialize( $value );
+	}
+
+	public function test_a_site_administrator_cannot_grant_the_agent_role_under_an_upper_case_capability_key(): void {
+		global $wpdb;
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		update_user_meta(
+			$user->ID,
+			strtoupper( $this->map_key() ),
+			array(
+				'subscriber' => true,
+				Roles::ROLE  => true,
+			)
+		);
+
+		$map = $this->stored_map( $user->ID );
+		$this->assertIsArray( $map );
+		$this->assertArrayNotHasKey( Roles::ROLE, $map, 'The key ' . $wpdb->base_prefix . '2_capabilities in any case is the same row.' );
+	}
+
+	public function test_a_site_administrator_cannot_grant_the_agent_role_under_a_key_with_a_trailing_space(): void {
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		update_user_meta(
+			$user->ID,
+			$this->map_key() . ' ',
+			array(
+				'subscriber' => true,
+				Roles::ROLE  => true,
+			)
+		);
+
+		$map = $this->stored_map( $user->ID );
+		$this->assertIsArray( $map );
+		$this->assertArrayNotHasKey( Roles::ROLE, $map );
+	}
+
+	public function test_a_site_administrator_cannot_add_the_agent_role_to_a_user_who_has_a_map_with_add_user_meta(): void {
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$result = add_user_meta( $user->ID, $this->map_key(), array( Roles::ROLE => true ) );
+
+		$this->assertFalse( $result, 'The add is refused.' );
+		$this->assertSame( array( 'subscriber' => true ), $this->stored_map( $user->ID ), 'The existing map is unchanged.' );
+	}
+
+	public function test_a_site_administrator_cannot_write_a_capability_map_that_is_not_an_array(): void {
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$object                = new \stdClass();
+		$object->{Roles::ROLE} = true;
+		$values                = array(
+			'a serialized string' => 'a:1:{s:15:"steadhand_agent";b:1;}',
+			'a JSON string'       => '{"steadhand_agent":true}',
+			'an object'           => $object,
+		);
+
+		foreach ( $values as $label => $value ) {
+			$this->assertFalse( update_user_meta( $user->ID, $this->map_key(), $value ), "The write of $label is refused." );
+			$this->assertSame( array( 'subscriber' => true ), $this->stored_map( $user->ID ), "The stored map is unchanged after $label." );
+		}
+	}
+
+	public function test_a_site_administrator_can_write_a_capability_map_without_the_agent_role(): void {
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$this->assertTrue(
+			update_user_meta(
+				$user->ID,
+				$this->map_key(),
+				array(
+					'subscriber' => true,
+					'author'     => true,
+				)
+			)
+		);
+		$this->assertSame(
+			array(
+				'subscriber' => true,
+				'author'     => true,
+			),
+			$this->stored_map( $user->ID )
+		);
+	}
+
+	public function test_a_super_admin_is_not_stopped_from_writing_a_capability_map_that_is_not_an_array(): void {
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		$this->act_as_super_admin();
+
+		$this->assertNotFalse( update_user_meta( $user->ID, $this->map_key(), 'a:1:{s:10:"subscriber";b:1;}' ) );
+	}
+
+	public function test_a_site_administrator_writing_only_the_agent_role_is_refused_and_the_map_is_not_rewritten(): void {
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$this->assertFalse(
+			update_user_meta(
+				$user->ID,
+				$this->map_key(),
+				array(
+					'subscriber' => true,
+					Roles::ROLE  => true,
+				)
+			)
+		);
+		$this->assertSame( array( 'subscriber' => true ), $this->stored_map( $user->ID ) );
+	}
+
+	public function test_a_site_administrator_can_remove_the_agent_role_from_a_user_of_the_site(): void {
+		$agent = $this->agent_granted_by_super_admin();
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$agent->remove_role( Roles::ROLE );
+
+		$this->assertNotContains( Roles::ROLE, $this->roles_of( $agent->ID ) );
+	}
+
+	public function test_on_a_single_site_a_write_of_another_meta_key_and_of_a_capability_map_passes_untouched(): void {
+		Agents::set_network_for_tests( false );
+		$user = $this->subscriber();
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$checks  = 0;
+		$counter = static function ( $allcaps ) use ( &$checks ) {
+			++$checks;
+
+			return $allcaps;
+		};
+		add_filter( 'user_has_cap', $counter, 0, 4 );
+		try {
+			// A new row returns its meta ID, so the check is that the write was not refused.
+			$this->assertNotFalse( update_user_meta( $user->ID, 'nickname', 'Rick' ) );
+			$this->assertNotFalse(
+				update_user_meta(
+					$user->ID,
+					$this->map_key(),
+					array(
+						'subscriber' => true,
+						Roles::ROLE  => true,
+					)
+				)
+			);
+		} finally {
+			remove_filter( 'user_has_cap', $counter, 0 );
+		}
+
+		$this->assertSame( 0, $checks, 'The guard makes no capability check on a single site, so it makes no is_super_admin() call.' );
+		$this->assertSame(
+			array(
+				'subscriber' => true,
+				Roles::ROLE  => true,
+			),
+			$this->stored_map( $user->ID )
+		);
+	}
 }
