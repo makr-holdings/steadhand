@@ -361,6 +361,11 @@ final class Pipeline {
 	 * @return bool|\WP_Error True if the caller may proceed, otherwise a steadhand_forbidden WP_Error.
 	 */
 	private function authorize_caller( Ability $ability ): bool|\WP_Error {
+		// Steadhand does not run on a multisite network (SPEC D13). This is the first check, before any other, for every user.
+		if ( Agents::is_network() ) {
+			return $this->network_refusal();
+		}
+
 		$user = wp_get_current_user();
 		if ( ! $user->exists() ) {
 			return $this->forbidden( __( 'You must be signed in as an agent user to use Steadhand.', 'steadhand' ) );
@@ -631,6 +636,11 @@ final class Pipeline {
 	 * @return bool|\WP_Error True when the caller may proceed, otherwise a steadhand_forbidden WP_Error with one fixed text.
 	 */
 	private function authorize_admin_caller(): bool|\WP_Error {
+		// The undo does not run on a multisite network either (SPEC D13), whoever asks.
+		if ( Agents::is_network() ) {
+			return $this->network_refusal();
+		}
+
 		$user = wp_get_current_user();
 		if ( ! $user->exists() || ! current_user_can( 'manage_options' ) || Agents::holds_agent_role( $user ) ) {
 			return $this->forbidden( __( 'Only an administrator who does not hold the Steadhand agent role may do this. Nothing was changed.', 'steadhand' ) );
@@ -1435,6 +1445,15 @@ final class Pipeline {
 	 */
 	private function guard_unavailable(): \WP_Error {
 		return new \WP_Error( 'steadhand_guardrail_blocked', __( 'A guardrail could not check this call, so it was refused.', 'steadhand' ), array( 'status' => 422 ) );
+	}
+
+	/**
+	 * The refusal for any call on a multisite network. It is the generic forbidden error, so it says nothing about the user.
+	 *
+	 * @return \WP_Error
+	 */
+	private function network_refusal(): \WP_Error {
+		return $this->forbidden( __( 'Steadhand does not run on a multisite network.', 'steadhand' ) );
 	}
 
 	/**

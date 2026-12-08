@@ -86,6 +86,11 @@ final class Server {
 	public function can_connect( $request = null ): bool {
 		unset( $request );
 
+		// Steadhand does not run on a multisite network (SPEC D13). Nothing connects there, whatever the user holds.
+		if ( Agents::is_network() ) {
+			return false;
+		}
+
 		$user = wp_get_current_user();
 
 		$connects = is_user_logged_in()

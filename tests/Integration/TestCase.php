@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Agents;
 use Steadhand\Roles;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -35,6 +36,8 @@ abstract class TestCase extends WP_UnitTestCase {
 		unset( $GLOBALS['wp_rest_application_password_uuid'], $GLOBALS['wp_rest_application_password_status'] );
 		remove_filter( 'application_password_is_api_request', '__return_true' );
 		remove_filter( 'wp_is_application_passwords_available', '__return_true' );
+		// A network seam (Agents::set_network_for_tests()) must not outlive the test that set it.
+		Agents::set_network_for_tests( null );
 		parent::tearDown();
 	}
 

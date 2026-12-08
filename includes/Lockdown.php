@@ -43,6 +43,12 @@ defined( 'ABSPATH' ) || exit;
  * Fail closed: when a check cannot be evaluated, the request is refused. Only the Steadhand endpoint is open to an
  * agent, and only while core routes it there. The rules are registered by Plugin::boot() before its requirements
  * check, so they apply even when the MCP Adapter or the Abilities API is missing. No filter, option or setting widens them.
+ *
+ * Multisite (SPEC §4.1, D13). An agent's application password and account password work on every site of a network, so the
+ * roles are read from every site's capability map (Agents::is_agent()), not from the current site alone. An agent whose role is
+ * on another site is a pure agent here as well, and every rule above applies to it. On a network, a user whose capability maps
+ * cannot be read is blocked by these rules too, unless it is a super admin (Agents::is_locked_agent()). Connection to Steadhand
+ * is refused everywhere on a network (Server::can_connect(), Pipeline::authorize()).
  */
 final class Lockdown {
 
@@ -94,7 +100,7 @@ final class Lockdown {
 			return $user;
 		}
 
-		$is_agent = Agents::is_agent( $user );
+		$is_agent = Agents::is_locked_agent( $user );
 		if ( $is_agent || ( Agents::holds_agent_role( $user ) && self::authenticated_with_own_application_password( $user->ID ) ) ) {
 			return self::login_refusal();
 		}
@@ -114,7 +120,7 @@ final class Lockdown {
 	 * @param mixed $user  The user the password belongs to.
 	 */
 	public function refuse_agent_from_unlisted_address( $error, $user = null ): void {
-		if ( ! $error instanceof \WP_Error || ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
+		if ( ! $error instanceof \WP_Error || ! $user instanceof \WP_User || ! Agents::is_locked_agent( $user ) ) {
 			return;
 		}
 
@@ -165,7 +171,7 @@ final class Lockdown {
 			return 0;
 		}
 
-		if ( Agents::is_agent( $user ) ) {
+		if ( Agents::is_locked_agent( $user ) ) {
 			if ( ! self::authenticated_with_own_application_password( $user->ID ) || ! self::is_steadhand_rest_request() ) {
 				return 0;
 			}
@@ -248,7 +254,7 @@ final class Lockdown {
 	 * Stops an agent in wp-admin with a 403. Defence in depth: see the class docblock.
 	 */
 	public function block_agents_in_admin(): void {
-		if ( ! Agents::is_agent( wp_get_current_user() ) ) {
+		if ( ! Agents::is_locked_agent( wp_get_current_user() ) ) {
 			return;
 		}
 
@@ -307,7 +313,7 @@ final class Lockdown {
 	 * @return bool
 	 */
 	private static function blocks( \WP_User $user ): bool {
-		if ( Agents::is_agent( $user ) ) {
+		if ( Agents::is_locked_agent( $user ) ) {
 			return true;
 		}
 

@@ -65,6 +65,24 @@ final class Requirements {
 	}
 
 	/**
+	 * Print a notice on a multisite network: Steadhand does not run there, and agent credentials are refused on every site (SPEC D13).
+	 *
+	 * Only users who can manage the options or the network see it. It is registered only on a network (Plugin::boot()).
+	 *
+	 * @return void
+	 */
+	public static function render_network_notice(): void {
+		if ( ! Agents::is_network() || ! ( current_user_can( 'manage_options' ) || current_user_can( 'manage_network' ) ) ) {
+			return;
+		}
+
+		printf(
+			'<div class="notice notice-warning"><p>%s</p></div>',
+			esc_html__( 'Steadhand does not run on a multisite network, and agent credentials are refused on every site of the network.', 'steadhand' )
+		);
+	}
+
+	/**
 	 * Print an error notice naming the missing dependencies.
 	 *
 	 * Only users who can activate plugins see it. Everyone else gets no output.
