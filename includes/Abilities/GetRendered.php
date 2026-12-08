@@ -185,6 +185,7 @@ final class GetRendered extends Ability {
 		$previous = $post;
 		$level    = ob_get_level();
 		$attached = array();
+		$wrapped  = array();
 
 		ob_start();
 		try {
@@ -192,6 +193,7 @@ final class GetRendered extends Ability {
 				add_filter( $guard[0], $guard[1], $guard[2], $guard[3] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core filters, attached for this render only.
 				$attached[] = $guard;
 			}
+			$wrapped = self::wrap_render_callbacks();
 
 			// setup_postdata() alone does not set the global $post when the main query exists (WP_Query::setup_postdata
 			// sets the template globals only), so the global is set here. Filters read it through get_the_ID() and friends.
@@ -202,6 +204,8 @@ final class GetRendered extends Ability {
 		} catch ( \Throwable ) {
 			return new \WP_Error( 'steadhand_render_failed', __( 'The content could not be rendered.', 'steadhand' ), array( 'status' => 500 ) );
 		} finally {
+			self::restore_render_callbacks( $wrapped );
+
 			foreach ( $attached as $guard ) {
 				remove_filter( $guard[0], $guard[1], $guard[2] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core filters.
 			}
@@ -219,6 +223,74 @@ final class GetRendered extends Ability {
 	}
 
 	/**
+	 * Whether the block a child sits in must render as nothing. WP_Block::render() renders a block's inner blocks before it
+	 * calls the block's own render_callback, and passes the parent to pre_render_block for each child. So a child of an
+	 * omitted block is refused here, before its own code runs, even when the parent's wrapper would drop everything after.
+	 *
+	 * @param mixed $enclosing Parent block passed to pre_render_block, or null for a top-level block.
+	 */
+	private static function parent_is_omitted( mixed $enclosing ): bool {
+		return $enclosing instanceof \WP_Block && is_array( $enclosing->parsed_block ) && self::omit_block( $enclosing->parsed_block );
+	}
+
+	/**
+	 * Wraps the render_callback of every registered block type that has one, so that omit_block() is checked before the
+	 * block's own code runs. Returns what restore_render_callbacks() needs.
+	 *
+	 * WP_Block::render() calls the block type's render_callback wherever the block sits. The render_block and
+	 * pre_render_block layers cannot reach the inner blocks that core's navigation, navigation-submenu, navigation-link and
+	 * widget-group blocks render by calling render() directly: there, the block's own code runs first and the output is
+	 * dropped afterwards. The wrapper stops that. It returns '' for a block omit_block() refuses, and otherwise passes all
+	 * of its arguments (attributes, content and the WP_Block) to the original callback, in the order WP_Block::render() gives
+	 * them. A block type with no render_callback is static and keeps the two older layers. So does a block type registered
+	 * during the render, which is not in the list taken here.
+	 *
+	 * @return array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure}>
+	 */
+	private static function wrap_render_callbacks(): array {
+		$wrapped = array();
+
+		foreach ( \WP_Block_Type_Registry::get_instance()->get_all_registered() as $type ) {
+			if ( ! is_callable( $type->render_callback ) ) {
+				continue;
+			}
+
+			$original = $type->render_callback;
+			$wrapper  = static function ( mixed ...$args ) use ( $original ): mixed {
+				$block = $args[2] ?? null;
+				if ( $block instanceof \WP_Block && is_array( $block->parsed_block ) && self::omit_block( $block->parsed_block ) ) {
+					return '';
+				}
+
+				return call_user_func_array( $original, $args );
+			};
+
+			$type->render_callback = $wrapper; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in finally.
+			$wrapped[]             = array(
+				'type'     => $type,
+				'original' => $original,
+				'wrapper'  => $wrapper,
+			);
+		}
+
+		return $wrapped;
+	}
+
+	/**
+	 * Puts back the original render_callback of each block type that wrap_render_callbacks() wrapped. A type whose
+	 * callback has since been replaced by something else is left alone.
+	 *
+	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure}> $wrapped What wrap_render_callbacks() returned.
+	 */
+	private static function restore_render_callbacks( array $wrapped ): void {
+		foreach ( $wrapped as $entry ) {
+			if ( $entry['type']->render_callback === $entry['wrapper'] ) {
+				$entry['type']->render_callback = $entry['original']; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
+			}
+		}
+	}
+
+	/**
 	 * The filters attached while a post renders, as [hook, callback, priority, accepted arguments].
 	 *
 	 * - pre_http_request: every request through WordPress's HTTP API fails at once with steadhand_render_no_http. The
@@ -231,14 +303,20 @@ final class GetRendered extends Ability {
 	 *   when the filter is truthy). This is the narrowest hook: it is checked for every insert and update, so the rule
 	 *   names the one type it stops.
 	 * - post_password_required: the target alone reads as unlocked (see the password rules in SPEC section 14.1).
-	 * - pre_render_block (PHP_INT_MAX): blocks whose output is site data the agent could not read directly are omitted
-	 *   before they render (see omit_block()). This is the first of two layers. Core's navigation, navigation-submenu,
-	 *   navigation-link and widget-group blocks render their inner blocks by calling $inner_block->render() directly,
-	 *   which never fires pre_render_block, so the second layer is needed too.
-	 * - render_block (PHP_INT_MAX, second layer): the same rule applied to the rendered output. WP_Block::render() applies
-	 *   render_block whether it was called by its parent or directly, so a guarded block nested in one of those wrappers
-	 *   renders as ''. The limit: on this layer the block's own render code still runs, and only its output is dropped.
-	 *   Both layers sit at PHP_INT_MAX so that a callback at a lower priority cannot undo them.
+	 * - Layer 1, the render_callback wrapper (wrap_render_callbacks()): every registered block type that has a render_callback
+	 *   is wrapped for the duration of the render, so omit_block() is checked before the block's own code runs, wherever the
+	 *   block sits. This reaches the inner blocks of core's navigation, navigation-submenu, navigation-link and widget-group
+	 *   blocks, which those blocks render by calling render() directly, where pre_render_block never fires.
+	 * - pre_render_block (PHP_INT_MAX), layer 2: blocks whose output is site data the agent could not read directly are
+	 *   omitted before they render (see omit_block()). It covers top-level blocks, and inner blocks that a parent renders
+	 *   through WP_Block::render(). It also omits every child of an omitted block (parent_is_omitted()), because
+	 *   WP_Block::render() renders children before the parent's render_callback, where layer 1 acts.
+	 * - render_block (PHP_INT_MAX), layer 3: the same rule applied to the rendered output. WP_Block::render() applies
+	 *   render_block whether it was called by its parent or directly, so a guarded block nested in a wrapper renders as ''.
+	 *   The limit of this layer: the block's own render code still runs, and only its output is dropped.
+	 *   The remaining limit of the whole set: a static block type (one with no render_callback), and a block type registered
+	 *   during the render, get only layers 2 and 3. Their code runs when they are nested, and only their output is dropped.
+	 *   All layers sit at PHP_INT_MAX so that a callback at a lower priority cannot undo them.
 	 * - pre_do_shortcode_tag: core's [gallery] and [playlist] render as nothing when they would fetch media the agent may
 	 *   not read. Core fetches by `ids`/`include` with no parent check (gallery_shortcode() and wp_playlist_shortcode(),
 	 *   wp-includes/media.php), and lists the children of `id` (or of the current post) under core's own rule, not
@@ -302,7 +380,7 @@ final class GetRendered extends Ability {
 			),
 			array(
 				'pre_render_block',
-				static fn( mixed $pre, mixed $block ): mixed => is_array( $block ) && self::omit_block( $block ) ? '' : $pre,
+				static fn( mixed $pre, mixed $block, mixed $enclosing = null ): mixed => is_array( $block ) && ( self::omit_block( $block ) || self::parent_is_omitted( $enclosing ) ) ? '' : $pre,
 				PHP_INT_MAX,
 				3,
 			),

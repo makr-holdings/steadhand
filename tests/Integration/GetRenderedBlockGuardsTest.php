@@ -60,6 +60,18 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	private const THROWING_BLOCK = 'steadhand/probe-throws';
 
 	/**
+	 * Block that counts its own renders, so a test can see whether its code ran.
+	 */
+	private const COUNTER_BLOCK = 'steadhand/probe-counter';
+
+	/**
+	 * Renders of COUNTER_BLOCK since the last reset.
+	 *
+	 * @var int
+	 */
+	private static int $counter_renders = 0;
+
+	/**
 	 * Removes the registered meta key, the widget options, the sidebar assignments and the types and taxonomies this
 	 * class registers.
 	 */
@@ -80,6 +92,9 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		}
 		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::THROWING_BLOCK ) ) {
 			unregister_block_type( self::THROWING_BLOCK );
+		}
+		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::COUNTER_BLOCK ) ) {
+			unregister_block_type( self::COUNTER_BLOCK );
 		}
 
 		parent::tearDown();
@@ -2281,6 +2296,246 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		$this->assertContains( 5, $result['per_page'], 'A perPage within the cap must reach the query unchanged.' );
 		$this->assertStringContainsString( 'SMALL-QUERY-TITLE-7731', $result['html'] );
 		$this->assertStringContainsString( 'CONTROL-QUERY-SMALL', $result['html'] );
+	}
+
+	/**
+	 * Registers the probe block that counts its own renders, and resets the count.
+	 */
+	private function register_counter_block(): void {
+		self::$counter_renders = 0;
+		register_block_type(
+			self::COUNTER_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					++self::$counter_renders;
+
+					return 'COUNTER-BLOCK-OUTPUT';
+				},
+			)
+		);
+	}
+
+	/**
+	 * A widget group holding a navigation submenu that names a post, with a nested navigation (a float id link) inside it.
+	 *
+	 * @param int $id Post ID the submenu names.
+	 */
+	private function submenu_with_inner_navigation( int $id ): string {
+		return '<!-- wp:widget-group --><!-- wp:navigation-submenu ' . wp_json_encode(
+			array(
+				'label' => 'SUB',
+				'kind'  => 'post-type',
+				'type'  => 'post',
+				'id'    => $id,
+			)
+		) . ' --><!-- wp:navigation --><!-- wp:navigation-link {"label":"INNER","kind":"post-type","id":1.5} /--><!-- /wp:navigation --><!-- /wp:navigation-submenu --><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-SUBMENU-INNER' );
+	}
+
+	/**
+	 * Renders a post and returns the HTML and the number of doing_it_wrong_run actions that fired during the render.
+	 *
+	 * @param string $content Post content.
+	 * @return array{html: string, incorrect: int}
+	 */
+	private function rendered_counting_incorrect_usage( string $content ): array {
+		$count  = 0;
+		$record = static function () use ( &$count ): void {
+			++$count;
+		};
+
+		add_action( 'doing_it_wrong_run', $record );
+		try {
+			$html = $this->rendered( $content );
+		} finally {
+			remove_action( 'doing_it_wrong_run', $record );
+		}
+
+		return array(
+			'html'      => $html,
+			'incorrect' => $count,
+		);
+	}
+
+	/**
+	 * A submenu to a published post of a type the agent cannot read, with a nested navigation inside it, runs no more code
+	 * than a submenu to a missing post: the same number of incorrect-usage notices fires in both cases, and the output
+	 * matches. The submenu is omitted before core's render code runs, so the nested link never reaches core's code.
+	 */
+	public function test_a_submenu_with_an_inner_navigation_runs_the_same_for_an_unreadable_post_and_a_missing_one(): void {
+		$this->require_block( 'core/navigation-submenu' );
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret  = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+		$missing = $this->missing_post_id();
+
+		$with_secret = $this->rendered_counting_incorrect_usage( $this->submenu_with_inner_navigation( $secret ) );
+		$with_gone   = $this->rendered_counting_incorrect_usage( $this->submenu_with_inner_navigation( $missing ) );
+
+		$this->assertSame( $with_gone['incorrect'], $with_secret['incorrect'], 'An unreadable post and a missing post must fire the same incorrect-usage notices.' );
+		$this->assertSame( $with_gone['html'], $with_secret['html'], 'An unreadable post and a missing post must give the same output.' );
+		$this->assertStringContainsString( 'CONTROL-SUBMENU-INNER', $with_secret['html'] );
+	}
+
+	/**
+	 * A nested navigation link with a float id that names an unreadable post is omitted: its label does not render, and its
+	 * sibling does. Core's navigation block primes the post cache for every child's id before the children render, and it
+	 * reports a float id as incorrect usage. That notice fires here whatever Steadhand omits, because the navigation block
+	 * itself is not omitted, so the test declares it with setExpectedIncorrectUsage(). If core stops reporting it, this test
+	 * fails and the declaration goes.
+	 */
+	public function test_a_nested_navigation_link_with_a_float_id_of_an_unreadable_post_renders_no_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$this->setExpectedIncorrectUsage( '_get_non_cached_ids' );
+		$html = $this->rendered(
+			'<!-- wp:navigation -->' . "\n" . '<!-- wp:navigation-link ' . wp_json_encode(
+				array(
+					'label' => 'NAV-NESTED-FLOAT-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => $secret + 0.7,
+				)
+			) . ' /-->' . "\n" . $this->paragraph( 'CONTROL-NAV-ITEM' ) . "\n" . '<!-- /wp:navigation -->'
+		);
+
+		$this->assertStringNotContainsString( 'NAV-NESTED-FLOAT-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A counting block inside a submenu that names an unreadable post never renders, and neither does one under a
+	 * submenu that names a missing post. Its count is zero in both cases. A submenu to a readable page renders it, which
+	 * is the control that shows the counter works. The count there is not pinned: core renders a submenu's children more
+	 * than once in one request.
+	 */
+	public function test_a_block_inside_a_submenu_to_an_unreadable_or_missing_post_runs_no_render(): void {
+		$this->require_block( 'core/navigation-submenu' );
+		$this->register_counter_block();
+		$this->act_as_agent();
+		$secret  = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+		$missing = $this->missing_post_id();
+		$page    = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+			)
+		);
+		$content = static fn( int $id ): string => '<!-- wp:widget-group --><!-- wp:navigation-submenu ' . wp_json_encode(
+			array(
+				'label' => 'SUB',
+				'kind'  => 'post-type',
+				'type'  => 'page',
+				'id'    => $id,
+			)
+		) . ' --><!-- wp:steadhand/probe-counter /--><!-- /wp:navigation-submenu --><!-- /wp:widget-group -->';
+
+		$this->output( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => $content( $secret ) ) ) ) );
+		$unreadable            = self::$counter_renders;
+		self::$counter_renders = 0;
+		$this->output( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => $content( $missing ) ) ) ) );
+		$gone                  = self::$counter_renders;
+		self::$counter_renders = 0;
+		$this->output( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => $content( $page ) ) ) ) );
+		$readable = self::$counter_renders;
+
+		$this->assertSame( 0, $unreadable, 'A block under a submenu to an unreadable post must not render.' );
+		$this->assertSame( 0, $gone, 'A block under a submenu to a missing post must not render.' );
+		$this->assertGreaterThan( 0, $readable, 'Control: a block under a submenu to a readable page renders.' );
+	}
+
+	/**
+	 * The core/latest-posts block with postsToShow of -1, nested in core/navigation or core/widget-group, runs no unbounded query:
+	 * every query recorded during the render, for the post type post, has a count other than -1 and no nopaging, and the
+	 * block's posts are absent.
+	 */
+	public function test_a_latest_posts_block_with_an_unbounded_count_nested_in_a_wrapper_runs_no_unbounded_query(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'NESTED-LATEST-TITLE-7731' ) );
+
+		foreach ( array( 'navigation', 'widget-group' ) as $wrapper ) {
+			$queries = array();
+			$record  = static function ( \WP_Query $query ) use ( &$queries ): void {
+				$queries[] = array(
+					'post_type'      => $query->get( 'post_type' ),
+					'posts_per_page' => $query->get( 'posts_per_page' ),
+					'nopaging'       => $query->get( 'nopaging' ),
+				);
+			};
+
+			add_action( 'pre_get_posts', $record );
+			try {
+				$html = $this->rendered(
+					'<!-- wp:' . $wrapper . ' --><!-- wp:latest-posts {"postsToShow":-1} /--><!-- /wp:' . $wrapper . ' -->' . "\n\n" . $this->paragraph( 'CONTROL-NESTED-LATEST' )
+				);
+			} finally {
+				remove_action( 'pre_get_posts', $record );
+			}
+
+			foreach ( $queries as $query ) {
+				if ( 'post' === $query['post_type'] ) {
+					$this->assertNotSame( -1, $query['posts_per_page'], "A $wrapper wrapper must not run an unbounded post query." );
+					$this->assertFalse( (bool) $query['nopaging'], "A $wrapper wrapper must not run a query with nopaging." );
+				}
+			}
+			$this->assertStringNotContainsString( 'NESTED-LATEST-TITLE-7731', $html, "A latest-posts block with -1 inside $wrapper must render nothing of its posts." );
+			$this->assertStringContainsString( 'CONTROL-NESTED-LATEST', $html );
+		}
+	}
+
+	/**
+	 * The render_callback of every registered block type is the same object after a render as before it, including a
+	 * render that throws. The render wrapper is removed on every exit path.
+	 */
+	public function test_every_render_callback_is_restored_after_a_render_and_after_a_throw(): void {
+		$this->act_as_agent();
+		$this->register_counter_block();
+		register_block_type(
+			self::THROWING_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					throw new \RuntimeException( 'PROBE-RESTORE-THROW' );
+				},
+			)
+		);
+		$before = $this->render_callbacks();
+
+		$this->rendered( '<!-- wp:navigation --><!-- wp:latest-posts /--><!-- /wp:navigation -->' . "\n\n" . $this->paragraph( 'CONTROL-RESTORE' ) );
+		$this->assertSame( $before, $this->render_callbacks(), 'Every render_callback must be restored after a render.' );
+
+		$this->tool_result( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => '<!-- wp:' . self::THROWING_BLOCK . ' /-->' ) ) ) );
+		$this->assertSame( $before, $this->render_callbacks(), 'Every render_callback must be restored after a render that throws.' );
+	}
+
+	/**
+	 * The render_callback of every registered block type, keyed by block name.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function render_callbacks(): array {
+		$callbacks = array();
+		foreach ( \WP_Block_Type_Registry::get_instance()->get_all_registered() as $name => $type ) {
+			$callbacks[ $name ] = $type->render_callback;
+		}
+
+		return $callbacks;
 	}
 
 	/**
