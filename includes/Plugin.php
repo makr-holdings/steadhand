@@ -146,6 +146,11 @@ final class Plugin {
 		$this->capability_guard->register();
 		$this->admin->register();
 
+		// Steadhand does not run on a multisite network (SPEC D13). Every network admin is told, whatever the requirements.
+		if ( Agents::is_network() ) {
+			add_action( 'admin_notices', array( Requirements::class, 'render_network_notice' ) );
+		}
+
 		// The trash markers are cleared by any route out of the trash, and before any new trash (see PostWriter). Core's own
 		// restore, a status update and a new trash each reach one of these hooks.
 		add_action( 'wp_trash_post', array( Pipeline\PostWriter::class, 'trash_starting' ), 10, 1 );

@@ -43,6 +43,13 @@ defined( 'ABSPATH' ) || exit;
  * Fail closed: when a check cannot be evaluated, the request is refused. Only the Steadhand endpoint is open to an
  * agent, and only while core routes it there. The rules are registered by Plugin::boot() before its requirements
  * check, so they apply even when the MCP Adapter or the Abilities API is missing. No filter, option or setting widens them.
+ *
+ * Multisite (SPEC §4.1, D13). An agent's application password and account password work on every site of a network, so an
+ * agent role on any site counts everywhere. On a network a locked user is every user that holds the agent role on any site
+ * (Agents::holds_agent_role()) and is not a super admin (Agents::is_locked_agent()). Only super admins can be mixed-role users
+ * there. Connection to Steadhand is refused everywhere on a network (Server::can_connect(), Pipeline::authorize()). So a locked
+ * agent keeps no identity on any route, the Steadhand route included, and an application password of a locked agent gets the
+ * same refusal from every address.
  */
 final class Lockdown {
 
@@ -69,6 +76,8 @@ final class Lockdown {
 		// Core calls this after an application password matched and before its last-used record is written, so a refusal here
 		// leaves last_used and last_ip untouched. PHP_INT_MAX: nothing runs after it.
 		add_action( 'wp_authenticate_application_password_errors', array( $this, 'refuse_agent_from_unlisted_address' ), PHP_INT_MAX, 2 );
+		// On a network only a super admin may grant the agent role (SPEC §4.1, D13). Does nothing on a single site.
+		AgentRoleGrants::register();
 		self::$ip_refusal_reported = false;
 	}
 
@@ -94,7 +103,7 @@ final class Lockdown {
 			return $user;
 		}
 
-		$is_agent = Agents::is_agent( $user );
+		$is_agent = Agents::is_locked_agent( $user );
 		if ( $is_agent || ( Agents::holds_agent_role( $user ) && self::authenticated_with_own_application_password( $user->ID ) ) ) {
 			return self::login_refusal();
 		}
@@ -114,18 +123,23 @@ final class Lockdown {
 	 * @param mixed $user  The user the password belongs to.
 	 */
 	public function refuse_agent_from_unlisted_address( $error, $user = null ): void {
-		if ( ! $error instanceof \WP_Error || ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
+		if ( ! $error instanceof \WP_Error || ! $user instanceof \WP_User || ! Agents::is_locked_agent( $user ) ) {
 			return;
 		}
 
 		$decision = IpAllowlist::evaluate( $user->ID );
-		if ( $decision['allowed'] ) {
+		if ( $decision['allowed'] && ! Agents::is_network() ) {
 			return;
 		}
 
+		// On a network nothing connects, so the address decides nothing: every application password of a locked agent gets the same
+		// refusal, whatever the address. The response then does not show whether the address is on the list. The report is made only
+		// for an address that is not listed.
 		$wrong = self::wrong_password_error();
 		$error->add( $wrong->get_error_code(), $wrong->get_error_message() );
-		self::report_ip_refusal( $user->ID, $decision['ip'] );
+		if ( ! $decision['allowed'] ) {
+			self::report_ip_refusal( $user->ID, $decision['ip'] );
+		}
 	}
 
 	/**
@@ -165,7 +179,12 @@ final class Lockdown {
 			return 0;
 		}
 
-		if ( Agents::is_agent( $user ) ) {
+		if ( Agents::is_locked_agent( $user ) ) {
+			// On a network nothing connects, so a locked agent keeps no identity on any route, the Steadhand route included (SPEC D13).
+			if ( Agents::is_network() ) {
+				return 0;
+			}
+
 			if ( ! self::authenticated_with_own_application_password( $user->ID ) || ! self::is_steadhand_rest_request() ) {
 				return 0;
 			}
@@ -248,7 +267,7 @@ final class Lockdown {
 	 * Stops an agent in wp-admin with a 403. Defence in depth: see the class docblock.
 	 */
 	public function block_agents_in_admin(): void {
-		if ( ! Agents::is_agent( wp_get_current_user() ) ) {
+		if ( ! Agents::is_locked_agent( wp_get_current_user() ) ) {
 			return;
 		}
 
@@ -307,7 +326,7 @@ final class Lockdown {
 	 * @return bool
 	 */
 	private static function blocks( \WP_User $user ): bool {
-		if ( Agents::is_agent( $user ) ) {
+		if ( Agents::is_locked_agent( $user ) ) {
 			return true;
 		}
 

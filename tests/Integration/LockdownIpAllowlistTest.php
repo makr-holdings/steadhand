@@ -280,6 +280,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_a_listed_address_authenticates_the_agent(): void {
+		$this->require_single_site();
+
 		list( $id, $password ) = $this->agent();
 		$this->from( self::LISTED );
 
@@ -363,6 +365,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_over_http_a_listed_agent_reaches_the_steadhand_endpoint(): void {
+		$this->require_single_site();
+
 		list( $id, $password ) = $this->agent();
 		$login                 = ( new \WP_User( $id ) )->user_login;
 		$this->from( self::LISTED );
@@ -407,6 +411,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_the_client_filter_can_supply_a_listed_address(): void {
+		$this->require_single_site();
+
 		list( $id, $password ) = $this->agent();
 		$this->from( self::OTHER );
 		$seen = array();
@@ -446,6 +452,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_an_agent_without_a_list_is_unaffected_and_the_filter_is_not_called(): void {
+		$this->require_single_site();
+
 		list( $id, $password ) = $this->agent( null );
 		$this->from( self::OTHER );
 		$calls = 0;
@@ -474,6 +482,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_the_errors_hook_adds_no_error_for_an_administrator_or_an_agent_without_a_list(): void {
+		$this->require_single_site();
+
 		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
 		update_user_meta( $admin_id, IpAllowlist::META_KEY, array( self::LISTED ) );
 		list( , $admin_uuid ) = $this->app_password_for( $admin_id, 'Admin tool' );
@@ -529,6 +539,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	 * listed address and the second check an unlisted one, so only the second layer can refuse.
 	 */
 	public function test_the_second_layer_refuses_an_identity_that_came_from_another_path(): void {
+		$this->require_single_site();
+
 		list( $id, $password ) = $this->agent();
 		$this->from( self::OTHER );
 
@@ -553,6 +565,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	 * wrong-password response.
 	 */
 	public function test_with_the_errors_hook_removed_the_second_layer_still_sends_the_wrong_password_response(): void {
+		$this->require_single_site();
+
 		list( $id, $password ) = $this->agent();
 		$login                 = ( new \WP_User( $id ) )->user_login;
 		$this->from( self::OTHER );
@@ -570,6 +584,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	 * refusal Server::can_connect() already gives. The same response as an agent that is disabled.
 	 */
 	public function test_layer_three_refuses_an_identity_set_by_other_code_from_an_unlisted_address(): void {
+		$this->require_single_site();
+
 		list( $id )          = $this->agent();
 		list( $disabled_id ) = $this->agent();
 		get_userdata( $disabled_id )->remove_cap( \Steadhand\Capabilities::CONNECT );
@@ -586,6 +602,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_layer_three_refuses_even_with_the_errors_hook_removed(): void {
+		$this->require_single_site();
+
 		list( $id ) = $this->agent();
 		$this->from( self::OTHER );
 		$this->detach_errors_hook();
@@ -598,6 +616,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_layer_three_allows_a_listed_address_and_an_agent_without_a_list(): void {
+		$this->require_single_site();
+
 		list( $listed ) = $this->agent();
 		list( $open )   = $this->agent( null );
 		$this->from( self::LISTED );
@@ -612,6 +632,8 @@ final class LockdownIpAllowlistTest extends TestCase {
 	}
 
 	public function test_layer_three_reports_at_most_once_per_request(): void {
+		$this->require_single_site();
+
 		list( $id ) = $this->agent();
 		$this->from( self::OTHER );
 

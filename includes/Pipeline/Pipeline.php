@@ -361,6 +361,11 @@ final class Pipeline {
 	 * @return bool|\WP_Error True if the caller may proceed, otherwise a steadhand_forbidden WP_Error.
 	 */
 	private function authorize_caller( Ability $ability ): bool|\WP_Error {
+		// Steadhand does not run on a multisite network (SPEC D13). This is the first check, before any other, for every user.
+		if ( Agents::is_network() ) {
+			return $this->network_refusal();
+		}
+
 		$user = wp_get_current_user();
 		if ( ! $user->exists() ) {
 			return $this->forbidden( __( 'You must be signed in as an agent user to use Steadhand.', 'steadhand' ) );
@@ -576,6 +581,12 @@ final class Pipeline {
 	public function run_admin( Ability $ability, array $input ): mixed {
 		if ( ! $ability instanceof AdminAction ) {
 			throw new \LogicException( 'run_admin() takes only an AdminAction ability.' );
+		}
+
+		// On a multisite network the undo does not run (SPEC D13). This is checked before the input and before any log row is
+		// written: an administrator's undo on a network is refused without a row, because nothing was attempted on any post.
+		if ( Agents::is_network() ) {
+			return $this->network_refusal();
 		}
 
 		try {
@@ -1435,6 +1446,15 @@ final class Pipeline {
 	 */
 	private function guard_unavailable(): \WP_Error {
 		return new \WP_Error( 'steadhand_guardrail_blocked', __( 'A guardrail could not check this call, so it was refused.', 'steadhand' ), array( 'status' => 422 ) );
+	}
+
+	/**
+	 * The refusal for any call on a multisite network. It is the generic forbidden error, so it says nothing about the user.
+	 *
+	 * @return \WP_Error
+	 */
+	private function network_refusal(): \WP_Error {
+		return $this->forbidden( __( 'Steadhand does not run on a multisite network.', 'steadhand' ) );
 	}
 
 	/**

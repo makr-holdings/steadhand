@@ -15,6 +15,7 @@
  * Requires at least: 6.9
  * Requires PHP:      8.1
  * Requires Plugins:  mcp-adapter
+ * Network:           true
  * Author:            MAKR Holdings LLC
  * Author URI:        https://makrholdings.com
  * License:           GPL-2.0-or-later

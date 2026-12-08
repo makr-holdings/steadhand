@@ -111,6 +111,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_administrator_runs_the_stub_and_it_is_stored(): void {
+		$this->require_single_site();
+
 		$stub  = new AdminStubAction();
 		$admin = $this->admin_id();
 		wp_set_current_user( $admin );
@@ -128,6 +130,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_execute_that_throws_is_logged_as_an_error_and_leaves_no_bracket_open(): void {
+		$this->require_single_site();
+
 		$stub                   = new AdminStubAction();
 		$stub->throw_in_execute = true;
 		$admin                  = $this->admin_id();
@@ -144,6 +148,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_run_admin_refuses_every_caller_who_is_not_an_administrator_without_the_agent_role(): void {
+		$this->require_single_site();
+
 		$callers = array(
 			'an editor'                                 => self::factory()->user->create( array( 'role' => 'editor' ) ),
 			'a subscriber'                              => self::factory()->user->create( array( 'role' => 'subscriber' ) ),
@@ -159,6 +165,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_authorize_check_that_throws_is_refused_and_nothing_runs(): void {
+		$this->require_single_site();
+
 		$stub                     = new AdminStubAction();
 		$stub->throw_in_authorize = true;
 		wp_set_current_user( $this->admin_id() );
@@ -167,6 +175,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_input_rule_that_throws_is_refused_and_nothing_runs(): void {
+		$this->require_single_site();
+
 		$stub                    = new AdminStubAction();
 		$stub->throw_in_validate = true;
 		wp_set_current_user( $this->admin_id() );
@@ -175,6 +185,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_input_rule_that_returns_false_is_refused_and_nothing_runs(): void {
+		$this->require_single_site();
+
 		$stub                             = new AdminStubAction();
 		$stub->return_false_from_validate = true;
 		wp_set_current_user( $this->admin_id() );
@@ -183,6 +195,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_id_above_the_schema_maximum_is_refused_and_nothing_runs(): void {
+		$this->require_single_site();
+
 		$stub = new AdminStubAction();
 		wp_set_current_user( $this->admin_id() );
 
@@ -190,6 +204,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_an_extra_property_is_refused_by_the_schema_and_nothing_runs(): void {
+		$this->require_single_site();
+
 		$stub = new AdminStubAction();
 		wp_set_current_user( $this->admin_id() );
 
@@ -206,6 +222,8 @@ final class RunAdminTest extends PostWriteTestCase {
 	}
 
 	public function test_a_capability_filter_that_throws_is_refused_without_a_fatal_and_nothing_is_written(): void {
+		$this->require_single_site();
+
 		$stub = new AdminStubAction();
 		wp_set_current_user( $this->admin_id() );
 

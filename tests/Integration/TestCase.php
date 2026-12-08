@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Agents;
 use Steadhand\Roles;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -35,7 +36,33 @@ abstract class TestCase extends WP_UnitTestCase {
 		unset( $GLOBALS['wp_rest_application_password_uuid'], $GLOBALS['wp_rest_application_password_status'] );
 		remove_filter( 'application_password_is_api_request', '__return_true' );
 		remove_filter( 'wp_is_application_passwords_available', '__return_true' );
+		// A network seam (Agents::set_network_for_tests()) must not outlive the test that set it.
+		Agents::set_network_for_tests( null );
+		// The acting user from act_as_super_admin() must not outlive the test either.
+		wp_set_current_user( 0 );
 		parent::tearDown();
+	}
+
+	/**
+	 * Makes the current user a super admin, so that the test may write the agent role on a network (AgentRoleGrants). On a single
+	 * site an administrator is a super admin; on a real network the user is also listed as one.
+	 */
+	protected function act_as_super_admin(): void {
+		$id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		if ( is_multisite() ) {
+			grant_super_admin( $id );
+		}
+		wp_set_current_user( $id );
+	}
+
+	/**
+	 * Skips the test on a real multisite network. Steadhand does not connect there (SPEC D13), so a test that expects an agent to
+	 * connect, or a Steadhand ability to run, needs a single site.
+	 */
+	protected function require_single_site(): void {
+		if ( is_multisite() ) {
+			$this->markTestSkipped( 'Steadhand does not connect on a multisite network (SPEC D13); this test needs a single site.' );
+		}
 	}
 
 	/**

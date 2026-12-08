@@ -47,7 +47,7 @@ final class LogScreen {
 	 * @return void
 	 */
 	public function render(): void {
-		if ( ! current_user_can( 'manage_options' ) || Agents::is_agent( wp_get_current_user() ) ) {
+		if ( ! current_user_can( 'manage_options' ) || Agents::is_locked_agent( wp_get_current_user() ) ) {
 			wp_die( esc_html__( 'You are not allowed to view this page.', 'steadhand' ), 403 );
 		}
 
@@ -581,8 +581,9 @@ final class LogScreen {
 	 */
 	private function undo_form( array $row ): void {
 		$id = (int) $row['id'];
-		// A dedicated agent or an administrator who holds the agent role never sees the button; the handler refuses them too.
-		if ( Agents::holds_agent_role( wp_get_current_user() ) || ! UndoRules::structurally_eligible( $row ) || ! $this->may_see_object( $row ) || ! current_user_can( 'edit_post', (int) $row['object_id'] ) ) {
+		// A dedicated agent or an administrator who holds the agent role never sees the button; the handler refuses them too. On a
+		// multisite network the undo does not run at all (SPEC D13), so there is no button.
+		if ( Agents::is_network() || Agents::holds_agent_role( wp_get_current_user() ) || ! UndoRules::structurally_eligible( $row ) || ! $this->may_see_object( $row ) || ! current_user_can( 'edit_post', (int) $row['object_id'] ) ) {
 			return;
 		}
 

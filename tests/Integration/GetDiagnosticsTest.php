@@ -119,6 +119,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_agent_gets_a_well_formed_report(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$report = $this->report();
@@ -130,6 +132,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_environment_matches_the_live_site(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$env = $this->report()['environment'];
@@ -148,6 +152,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_debug_flags_report_a_log_on_or_off_and_never_a_path(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$debug = $this->report()['environment']['debug'];
@@ -158,6 +164,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_theme_section_matches_the_active_theme(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$theme = $this->report()['theme'];
@@ -170,6 +178,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_plugins_list_active_plugins_by_name_and_version_without_paths_or_authors(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$this->activate_steadhand();
 
@@ -185,6 +195,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_plugin_update_status_comes_from_the_existing_transient_and_no_request_is_made(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$this->activate_steadhand();
 		$file = plugin_basename( STEADHAND_FILE );
@@ -211,6 +223,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_cron_reports_the_overdue_and_next_event_and_never_their_arguments(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$previous = $this->set_cron_option();
 		$stored   = get_option( 'cron' );
@@ -234,6 +248,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_site_health_is_unavailable_when_the_transient_is_absent(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		delete_transient( self::HEALTH );
 
@@ -251,6 +267,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_site_health_reads_valid_stored_counts(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		set_transient(
 			self::HEALTH,
@@ -275,6 +293,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_site_health_treats_garbage_as_unavailable(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		set_transient( self::HEALTH, 'this is not json {' );
 
@@ -312,6 +332,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_an_expired_site_health_transient_is_ignored_and_not_deleted(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		update_option(
 			'_transient_health-check-site-status-result',
@@ -336,6 +358,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_the_steadhand_self_check_is_true_in_the_normal_environment(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$steadhand = $this->report()['steadhand'];
@@ -350,6 +374,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_php_errors_is_well_formed_whatever_the_test_log_setting_is(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$errors = $this->report()['php_errors'];
@@ -361,12 +387,16 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_max_errors_limits_the_php_error_items(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$this->assertLessThanOrEqual( 3, count( $this->report( array( 'max_errors' => 3 ) )['php_errors']['items'] ) );
 	}
 
 	public function test_the_output_holds_no_absolute_path_credential_or_salt(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$values  = $this->strings_in( $this->report() );
@@ -391,6 +421,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_an_agent_without_steadhand_read_is_refused(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent( array( Capabilities::READ => false ) ) );
 
 		$result = $this->tool_result( self::TOOL_NAME );
@@ -420,6 +452,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_unknown_arguments_and_out_of_range_max_errors_are_refused(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		foreach ( array( array( 'extra' => 'x' ), array( 'max_errors' => 0 ), array( 'max_errors' => 51 ), array( 'max_errors' => 'many' ) ) as $arguments ) {
@@ -431,6 +465,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_the_call_makes_no_outbound_request(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$session  = $this->mcp_session();
 		$requests = 0;
@@ -457,6 +493,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_the_call_writes_no_option_and_no_transient(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$session = $this->mcp_session();
 
@@ -511,6 +549,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_a_persistent_object_cache_site_transient_read_cannot_send_a_request(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$was_external = wp_using_ext_object_cache();
 		wp_using_ext_object_cache( true );
@@ -545,6 +585,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_the_http_guard_is_gone_after_the_call(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$before = $this->http_guards();
 
@@ -554,6 +596,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_the_http_guard_is_gone_when_a_section_throws(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$before  = $this->http_guards();
 		$thrower = static function (): never {
@@ -596,6 +640,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_lockdown_active_is_false_while_a_lockdown_hook_is_removed(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$this->assertTrue( $this->report()['steadhand']['lockdown_active'], 'The lockdown must be active before the test removes a hook.' );
 
@@ -610,6 +656,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_lockdown_active_is_false_while_the_ip_allowlist_hook_is_removed(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$this->assertTrue( $this->report()['steadhand']['lockdown_active'], 'The lockdown must be active before the test removes a hook.' );
 
@@ -624,6 +672,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_ability_category_is_reported_missing_when_it_is_not_registered(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$this->report();
 		$this->assertTrue( SelfCheck::report()['ability_category_registered'] );
@@ -665,6 +715,8 @@ final class GetDiagnosticsTest extends TestCase {
 	}
 
 	public function test_the_whole_report_stays_valid_for_hostile_cron_and_site_health_data(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 		$previous        = get_option( 'cron' );
 		$previous_health = get_transient( self::HEALTH );

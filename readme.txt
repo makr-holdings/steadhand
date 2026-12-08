@@ -121,7 +121,7 @@ The access rules stop while Steadhand is inactive. Agent users and their Applica
 
 = Does it work on multisite? =
 
-No, not in this version. Steadhand supports single sites only. On a network, the Agents screen refuses every change and shows a notice. Network activation has not been tested.
+No, not in this version. Steadhand supports single sites only: on a multisite network it does not connect, its endpoint refuses every user, and agent credentials are refused only on the sites where Steadhand is active, so network-activate it to refuse them on every site.
 
 = Does Steadhand send my content to an AI service? =
 
@@ -130,6 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
+* Security: on a multisite network, an agent's role on any site locks that agent on every site, and Steadhand does not connect there.
 * Security: update-menu no longer returns the title or address of a trashed, missing or filtered-out linked page or term for an item get-menu does not list. Such an item returns only its own stored label and no address.
 * Security: a draft, pending or auto-draft post no longer keeps a slug that another post of its type uses (in any status). For a page, it is also checked against posts and other public post types that are not hierarchical, so a draft page cannot take a live post's address. The post gets the slug WordPress would give a published post, and the call warns. A slug can take more than one suffix (for example x-2-2). Drafts that already had a clashing slug are not changed, and a call that sends no slug changes none.
 * Security: a draft-only agent can no longer change or trash a post that was published after the agent's check. Every post write checks the agent again on the post as it is read just before the write, and refuses a changed post. A refused call saves no revision, and writes are refused while a plugin has suspended cache invalidation.

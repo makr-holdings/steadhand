@@ -9,6 +9,9 @@ declare( strict_types=1 );
 
 $steadhand_root = dirname( __DIR__ );
 
+// Lets the tests fake a network (Agents::set_network_for_tests()). Production never defines this, so the seam is a no-op there.
+define( 'STEADHAND_TESTING', true );
+
 require_once $steadhand_root . '/vendor/autoload.php';
 
 $steadhand_tests_dir = getenv( 'WP_TESTS_DIR' );
