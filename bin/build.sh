@@ -29,7 +29,7 @@
 # With --allow-dirty on a clean tree, the build is exactly a clean build.
 #
 # Update URI. The dev build and the source carry the header "Update URI: https://github.com/makr-holdings/steadhand"
-# in steadhand.php, so WordPress does not ask WordPress.org about the slug. The WordPress.org build removes that one
+# in steadhand.php, so WordPress.org offers no update for the slug. The WordPress.org build removes that one
 # line from the staged copy; the gate (check-wporg-build.sh) fails if any Update URI header is left. A build refuses
 # when the staged steadhand.php does not have exactly one such line with the expected value.
 #
@@ -385,8 +385,8 @@ assert_no_symlinks
 read_plugin_version "$stage/steadhand.php" "$stage/readme.txt"
 [[ "$file_version" == "$version" ]] || die "the staged steadhand.php has version $file_version, not $version"
 
-# The Update URI header (SPEC §11). The source and the dev build carry this exact line, so WordPress
-# never asks WordPress.org about this slug. The WordPress.org build removes it, because WordPress.org
+# The Update URI header (SPEC §11). The source and the dev build carry this exact line, so WordPress.org
+# offers no update for this slug (it skips a plugin whose Update URI is not on WordPress.org). The WordPress.org build removes it, because WordPress.org
 # refuses the header. The check is on the stage, so it holds for --allow-dirty builds too: exactly one
 # line may match 'update uri' (any case, any spacing), and that line must be the expected one.
 update_uri_line=' * Update URI:        https://github.com/makr-holdings/steadhand'

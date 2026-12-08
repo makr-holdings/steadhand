@@ -353,8 +353,13 @@ else
 	check_result "clean tree builds, names its commit" 1 "exit $rc: $(head -n 3 <<<"$out" | tr '\n' ' ')"
 fi
 check_zip_matches_head "clean wporg zip matches HEAD blob by blob" "$repo" "$zip" wporg
-wporg_header=$(unzip -p -- "$zip" steadhand/steadhand.php)
-if grep -qiE -- 'update[[:space:]]*uri' <<<"$wporg_header"; then
+wporg_header=
+if [[ -n "$zip" ]]; then
+	wporg_header=$(unzip -p -- "$zip" steadhand/steadhand.php) || wporg_header=
+fi
+if [[ -z "$wporg_header" ]]; then
+	check_result "wporg zip has no Update URI" 1 "no wporg zip, or no steadhand.php in it"
+elif grep -qiE -- 'update[[:space:]]*uri' <<<"$wporg_header"; then
 	check_result "wporg zip has no Update URI" 1 "a line of steadhand.php matches 'update uri'"
 else
 	check_result "wporg zip has no Update URI" 0 "none in steadhand.php"

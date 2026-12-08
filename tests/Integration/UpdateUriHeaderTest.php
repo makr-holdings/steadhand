@@ -10,7 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Tests\Integration;
 
 /**
- * The header points WordPress at this repository, so core never asks WordPress.org about the slug. The WordPress.org
+ * The header names this repository, so WordPress.org offers no update for the slug. The WordPress.org
  * build has the line removed by bin/build.sh, because WordPress.org refuses the header.
  */
 final class UpdateUriHeaderTest extends TestCase {
