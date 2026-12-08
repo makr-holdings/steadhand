@@ -168,7 +168,8 @@ final class KsesParserModesTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * A sent markup that the save filters remove entirely is refused before any write, under both parsers.
+	 * Sent markup that the save filters remove entirely is refused before any write, under both parsers, and the refusal is
+	 * logged as an error (it is raised in plan(), after the log row is reserved, so it counts toward the write limits).
 	 *
 	 * @dataProvider parser_modes
 	 *
@@ -177,7 +178,9 @@ final class KsesParserModesTest extends PostWriteTestCase {
 	public function test_sent_markup_the_filters_remove_entirely_is_refused_and_the_row_is_unchanged( bool $legacy ): void {
 		$this->parser( $legacy );
 		$post   = $this->two_paragraphs();
+		$agent  = get_current_user_id();
 		$before = $this->row( $post );
+		$rows   = $this->count_rows( $agent );
 		$sent   = '<script>alert(1)</script>';
 
 		$result = $this->execute_ability(
@@ -199,10 +202,94 @@ final class KsesParserModesTest extends PostWriteTestCase {
 			$this->assertWPError( $result );
 			$this->assertSame( 'steadhand_invalid_input', $this->refusal_code( $result ) );
 			$this->assertSame( $before, $this->row( $post ) );
+			$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+			$this->assertSame( 'error', $this->latest_row( $agent )['result'] );
 			return;
 		}
 
 		// A parser that keeps the script's text stores that text, with no script.
 		$this->assertStringNotContainsString( '<script', (string) get_post( $post )->post_content );
+	}
+
+	/**
+	 * An iframe that the filters remove whole is refused by edit-blocks under both parsers, with nothing written and an error row.
+	 *
+	 * @dataProvider parser_modes
+	 *
+	 * @param bool $legacy Whether the legacy parser is set.
+	 */
+	public function test_a_sent_iframe_the_filters_remove_whole_is_refused_and_the_row_is_unchanged( bool $legacy ): void {
+		$this->parser( $legacy );
+		$post   = $this->two_paragraphs();
+		$agent  = get_current_user_id();
+		$before = $this->row( $post );
+		$rows   = $this->count_rows( $agent );
+
+		$result = $this->execute_ability(
+			self::EDIT,
+			array(
+				'id'         => $post,
+				'operations' => array(
+					array(
+						'op'     => 'insert_before',
+						'path'   => '1',
+						'name'   => 'core/paragraph',
+						'markup' => '<iframe src="https://example.com"></iframe>',
+					),
+				),
+			)
+		);
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'steadhand_invalid_input', $result->get_error_code() );
+		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'error', $this->latest_row( $agent )['result'] );
+	}
+
+	/**
+	 * One script split over two adjacent operations is one sent run: a replace of the last block with "<script>", then an append of
+	 * "alert(1)</script>", which is joined to it with the separator between them. The run is refused when post KSES leaves it blank (the script and its text go), and otherwise the stored text is what
+	 * post KSES gives the joined run.
+	 *
+	 * @dataProvider parser_modes
+	 *
+	 * @param bool $legacy Whether the legacy parser is set.
+	 */
+	public function test_a_script_split_over_two_adjacent_operations_is_one_run_and_is_filtered_as_one( bool $legacy ): void {
+		$this->parser( $legacy );
+		$post   = $this->two_paragraphs();
+		$before = $this->row( $post );
+		$joined = "<script>\n\nalert(1)</script>";
+
+		$result = $this->execute_ability(
+			self::EDIT,
+			array(
+				'id'         => $post,
+				'operations' => array(
+					array(
+						'op'     => 'replace',
+						'path'   => '1',
+						'name'   => 'core/paragraph',
+						'markup' => '<script>',
+					),
+					array(
+						'op'     => 'append',
+						'markup' => 'alert(1)</script>',
+					),
+				),
+			)
+		);
+
+		if ( '' === trim( wp_kses_post( $joined ) ) ) {
+			$this->assertWPError( $result );
+			$this->assertSame( 'steadhand_invalid_input', $this->refusal_code( $result ) );
+			$this->assertSame( $before, $this->row( $post ) );
+			return;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertStringNotContainsString( '<script', (string) get_post( $post )->post_content );
+		$this->assertSame( self::paragraph( 'One' ) . "\n\n" . wp_kses_post( $joined ), get_post( $post )->post_content );
 	}
 }

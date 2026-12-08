@@ -131,7 +131,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 = Unreleased =
 * Fixed: block markup is read the way WordPress 7.2 reads it. Content that core reads as different blocks, such as a `-->` inside a block's JSON attributes, is refused by every write that could store it, and edit-blocks refuses a stored post that core reads differently.
-* Fixed: markup that WordPress's save filters remove entirely is refused, not stored. edit-blocks no longer succeeds while storing only separators, and update-post and create-post no longer store empty content for a filtered-out content field.
+* Fixed: text that WordPress's save filters remove entirely is refused, not stored. edit-blocks no longer succeeds while storing only separators. update-post and create-post no longer store an empty title, excerpt or content when the filters removed everything sent for it (a title of <script>x</script> is saved empty on WordPress 7.2). An empty excerpt or content sent on purpose still clears the field.
 * Fixed: the content-modified-on-save warning says that WordPress filtered the markup, which may remove a tag or attribute or only rewrite the markup in its own form.
 * Tested with WordPress 7.2. CI also runs WordPress 6.9.
 * Security: the dev build names this repository as its update URI, so WordPress.org offers no update for the Steadhand slug. The WordPress.org build does not carry that line.

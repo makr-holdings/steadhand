@@ -46,10 +46,10 @@ defined( 'ABSPATH' ) || exit;
 final class BlockMarkup implements Rule {
 
 	/**
-	 * Core's block delimiter grammar, copied from WP_Block_Parser::next_token() in wp-includes/class-wp-block-parser.php
-	 * (WordPress 7.1). Keep it identical to core's, so that the rule agrees with what WordPress reads. The grammar alone is
-	 * not enough: WordPress 7.2 reads a delimiter only as far as its first "-->", so agrees_with_core() also requires
-	 * WP_Block_Processor to find the same delimiters.
+	 * The delimiter grammar of core's parser up to WordPress 7.1 (WP_Block_Parser::next_token() in wp-includes/class-wp-block-parser.php),
+	 * which is also what WordPress 6.9's parse_blocks() reads. WordPress 7.2's parser no longer uses a regex: it reads a delimiter
+	 * only up to its first "-->". Agreement with core is therefore enforced by agrees_with_core(), which compares the delimiters
+	 * with WP_Block_Processor's, and not by this pattern alone.
 	 */
 	public const TOKEN = '/<!--[ \t\f\r\n]+(?P<closer>\/)?wp:(?P<namespace>[a-z][a-z0-9_-]*\/)?(?P<name>[a-z][a-z0-9_-]*)[ \t\f\r\n]+(?P<attrs>{(?:(?:[^}]+|}+(?=})|(?!}[ \t\f\r\n]+\/?-->).)*+)?}[ \t\f\r\n]+)?(?P<void>\/)?-->/s';
 
@@ -252,6 +252,8 @@ final class BlockMarkup implements Rule {
 	 * Scans a text for block delimiters with TOKEN, as Steadhand reads them, and returns each one in document order. Null when
 	 * PCRE fails. The JSON attributes are returned as text and not checked here; each caller checks them.
 	 *
+	 * @internal Steadhand's own use. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
 	 * @param string $text Text.
 	 * @return array<int, array{start: int, length: int, kind: string, name: string, attrs: string|null}>|null
 	 */
@@ -305,6 +307,8 @@ final class BlockMarkup implements Rule {
 	 * refuses. Nothing here falls back to another reading.
 	 *
 	 * @param string                                                                                     $text    The text both tokenisers read.
+	 * @internal Steadhand's own use. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
 	 * @param array<int, array{start: int, length: int, kind: string, name: string, attrs: string|null}> $scanned The delimiters scan() found in it.
 	 * @return bool
 	 */

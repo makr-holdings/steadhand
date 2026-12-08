@@ -484,12 +484,13 @@ final class SpliceBypassTest extends PostWriteTestCase {
 		);
 
 		// On WordPress 7.2 the default parser removes the open textarea whole, so the sent markup is refused as removed (see
-		// EditBlocks::validate_input()). On WordPress 6.9 the legacy parser keeps it, and it is refused as left open. Both refuse.
+		// EditBlocks::plan()). On WordPress 6.9 the legacy parser keeps it, and it is refused as left open. Both refuse.
 		$this->assertWPError( $result );
 		if ( '' === trim( wp_kses_post( '<textarea>abc' ) ) ) {
 			$this->assertSame( 'steadhand_invalid_input', $this->refusal_code( $result ) );
 		}
 		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( 'error', $this->latest_row( get_current_user_id() )['result'], 'The refusal is raised in plan(), after the row is reserved, so it is logged as an error.' );
 	}
 
 	public function test_sent_markup_that_closes_what_it_opens_is_not_refused_by_the_open_html_check(): void {

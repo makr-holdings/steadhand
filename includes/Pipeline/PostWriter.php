@@ -1515,6 +1515,28 @@ final class PostWriter {
 	}
 
 	/**
+	 * What WordPress stores for one post text field as the save filters leave it: sanitize_post_field() in the 'db' context, which
+	 * runs the same title, excerpt and content filters a save runs, inside the same bracket as filtered_content(). Used to check
+	 * what a title or an excerpt would become before it is written.
+	 *
+	 * @param int    $post_id Post ID the filters are run for. Passed to the filters, as the save passes it.
+	 * @param string $field   The post field name: post_title, post_excerpt or post_content.
+	 * @param string $value   The text as sent, unslashed.
+	 * @return string The text as the save would store it.
+	 * @throws \LogicException When called outside a write call.
+	 */
+	public static function filtered_field( int $post_id, string $field, string $value ): string {
+		self::assert_write_call();
+
+		return (string) self::with_filters_added(
+			self::bracket_filters(),
+			static function () use ( $post_id, $field, $value ): string {
+				return wp_unslash( (string) sanitize_post_field( $field, wp_slash( $value ), $post_id, 'db' ) );
+			}
+		);
+	}
+
+	/**
 	 * The post content the segments describe, with the sent runs filtered. See assemble_report().
 	 *
 	 * @param int                                                                       $post_id  Post ID.

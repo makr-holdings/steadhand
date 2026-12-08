@@ -181,11 +181,18 @@ final class UpdatePost extends Ability {
 			return PostFields::invalid( __( 'The title and content cannot both be empty.', 'steadhand' ) );
 		}
 
-		// WordPress would store the content as the save filters leave it. Content that they remove entirely is refused, not stored empty.
-		if ( isset( $input['content'] ) ) {
-			$emptied = PostFields::filtered_to_nothing( (int) ( $input['id'] ?? 0 ), (string) $input['content'] );
-			if ( null !== $emptied ) {
-				return $emptied;
+		// WordPress would store each field as the save filters leave it. A title, excerpt or content the filters remove entirely is
+		// refused, not stored empty.
+		foreach ( array(
+			'title'   => 'post_title',
+			'excerpt' => 'post_excerpt',
+			'content' => 'post_content',
+		) as $key => $field ) {
+			if ( isset( $input[ $key ] ) ) {
+				$emptied = PostFields::filtered_to_nothing( (int) ( $input['id'] ?? 0 ), (string) $input[ $key ], $field );
+				if ( null !== $emptied ) {
+					return $emptied;
+				}
 			}
 		}
 
