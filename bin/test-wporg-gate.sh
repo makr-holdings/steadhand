@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Self-test for the WordPress.org gate (bin/check-wporg-build.sh).
 #
-# Builds the clean WordPress.org zip, then plants each known way of smuggling the dev updater
-# into it, one case at a time, and checks that the gate fails with a useful message. Two
-# controls must pass: the clean build (as a zip and as a folder) and a harmless look-alike word.
-# Exit 0 only when every expectation holds.
+# Builds the clean WordPress.org zip (from a clone of the checkout's tracked files, so the
+# checkout's build/ is not touched and uncommitted changes do not block it), then plants each known
+# way of smuggling the dev updater into it, one case at a time, and checks that the gate fails with
+# a useful message. Two controls must pass: the clean build (as a zip and as a folder) and a
+# harmless look-alike word. Exit 0 only when every expectation holds.
 #
 # Planted material: the dev updater library in includes/Dev/vendor (run
-# `composer dev-updater:install` first). Needs zip, unzip, python3 and iconv.
+# `composer dev-updater:install` first). Needs zip, unzip, python3 and iconv for the cases, and the
+# tools bin/build.sh needs for the clean build: git, rsync, zip, unzip, composer and php.
 # Cases that need a non-root user (an unreadable file) are skipped when run as root.
 #
 # Usage: bin/test-wporg-gate.sh
@@ -25,7 +27,7 @@ die() {
 	exit 1
 }
 
-for tool in zip unzip python3 iconv; do
+for tool in git rsync zip unzip composer php python3 iconv; do
 	command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
 [[ -d "$lib_dir/Puc" ]] || die "the planted updater library is missing ($lib_dir). Run: composer dev-updater:install"
@@ -34,14 +36,28 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 # --- Clean build ------------------------------------------------------------
-if ! build_log=$(cd -- "$root" && bash bin/build.sh wporg 2>&1); then
+# The clean zip is built from a clone of a template commit of this checkout's tracked files, as they
+# are on disk now. So this test runs on a checkout with uncommitted changes too, and it never writes
+# to the checkout's build/ directory. The build refuses a dirty tree, which the clone is not.
+template="$work/template"
+git init -q "$template"
+while IFS= read -r -d '' f; do
+	[[ -e "$root/$f" || -L "$root/$f" ]] || die "tracked file missing from the checkout: $f"
+	mkdir -p -- "$template/$(dirname -- "$f")"
+	cp -P -p -- "$root/$f" "$template/$f"
+done < <(git -C "$root" ls-files -z --cached)
+git -C "$template" -c core.autocrlf=false -c core.excludesFile=/dev/null add -f -A
+git -C "$template" -c user.name=steadhand-test -c user.email=test@localhost -c commit.gpgsign=false commit -q -m "template: the checkout's tracked files"
+sandbox="$work/sandbox"
+git -c core.autocrlf=false -c core.excludesFile=/dev/null clone -q -- "$template" "$sandbox"
+if ! build_log=$(cd -- "$sandbox" && bash bin/build.sh wporg 2>&1); then
 	echo "$build_log" >&2
-	die "bin/build.sh wporg failed, so there is no clean zip to test"
+	die "bin/build.sh wporg failed on a clean copy of the tree, so there is no clean zip to test"
 fi
 shopt -s nullglob
-zips=("$root"/build/steadhand-[0-9]*.zip)
+zips=("$sandbox"/build/steadhand-[0-9]*.zip)
 shopt -u nullglob
-((${#zips[@]} == 1)) || die "expected exactly one WordPress.org zip in build/, found ${#zips[@]}"
+((${#zips[@]} == 1)) || die "expected exactly one WordPress.org zip in the clean copy's build/, found ${#zips[@]}"
 clean_zip=${zips[0]}
 unzip -q -- "$clean_zip" -d "$work/clean"
 clean_tree="$work/clean/steadhand"

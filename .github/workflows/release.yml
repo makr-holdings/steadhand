@@ -93,6 +93,10 @@ jobs:
         working-directory: steadhand
         run: bash bin/test-wporg-gate.sh
 
+      - name: Build clean-tree self-test
+        working-directory: steadhand
+        run: bash bin/test-build-clean.sh
+
       - name: Build dev zip (with updater)
         working-directory: steadhand
         run: bash bin/build.sh dev "$VERSION"
