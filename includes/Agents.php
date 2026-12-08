@@ -146,7 +146,8 @@ final class Agents {
 	public static function is_capability_key( string $meta_key ): bool {
 		global $wpdb;
 
-		return 1 === preg_match( '/^' . preg_quote( (string) $wpdb->base_prefix, '/' ) . '(?:\d+_)?capabilities\z/', $meta_key );
+		// Case-insensitive, so a base prefix configured in mixed case still matches. Core stores the prefix as configured.
+		return 1 === preg_match( '/^' . preg_quote( (string) $wpdb->base_prefix, '/' ) . '(?:\d+_)?capabilities\z/i', $meta_key );
 	}
 
 	/**

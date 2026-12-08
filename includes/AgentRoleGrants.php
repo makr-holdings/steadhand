@@ -21,13 +21,30 @@ defined( 'ABSPATH' ) || exit;
  * 1. editable_roles. The role is removed from get_editable_roles() for anyone who is not a super admin. Core reads that list
  *    in the bulk role change (wp-admin/users.php), the add-user and edit-user refusal (wp-admin/includes/user.php, edit_user()),
  *    the new-user form, and the REST users controller's role check (check_role_update()).
- * 2. The user meta write. Every role change in core ends in a write of the user's capability map, whichever API made it:
- *    WP_User::add_role(), remove_role(), set_role() and the cap methods all call update_user_meta(). add_user_to_blog(),
- *    add_existing_user_to_blog(), wpmu_activate_signup() and add_new_user_to_blog() reach that write through set_role(), and
- *    none of them checks editable roles. The update_user_metadata and add_user_metadata filters see the whole map before it is
- *    written. When the map would newly add the agent role, and the acting user is not a super admin (no acting user counts as
- *    not a super admin), the agent role is taken out of the map and the rest of the write goes ahead. A role the stored map
- *    already holds is never taken out here, so an existing agent keeps its role on an unrelated change.
+ * 2. The user meta write. Every role change in core ends in a write of the user's capability map, whichever API made it.
+ *    add_user_to_blog(), add_existing_user_to_blog(), wpmu_activate_signup() and add_new_user_to_blog() reach that write
+ *    through set_role(), and none of them checks editable roles. The update_user_metadata and add_user_metadata filters see
+ *    each write before it happens. They act for a non-super-admin actor only (no acting user counts as not a super admin).
+ *
+ *    Key classes, for a write made by a non-super-admin:
+ *    - Map key: the key, with trailing spaces dropped, matches `{base_prefix}capabilities` or `{base_prefix}{N}_capabilities`
+ *      without regard to letter case. The base prefix is matched as configured, in any case.
+ *    - Plain key: letters, digits and underscore only (after trailing spaces are dropped), and not a map key. Nothing is checked.
+ *    - Odd key: any other key. The database can match an odd key to a map row (for example through accented letters), so the
+ *      database decides, with a read of every row it matches for the key.
+ *
+ *    Rules:
+ *    - An array that holds the agent key under an odd key is refused, whether or not a row matches. Core never writes the agent
+ *      role under such a key.
+ *    - A non-array value under an odd key is refused when a matched row is a map row (core writes only arrays to maps). Otherwise
+ *      it is let through, and a new row under that key is not read by core or by the lock.
+ *    - A non-array value under a map key is refused.
+ *    - An add of an array that holds the agent key under a map key is refused before any other check.
+ *    - An update of an array that holds the agent key under a map key is refused when any matched row has a stored key that is
+ *      not a map key, or when the matched rows are not exactly one row that already holds the agent key. "Already granted"
+ *      counts only from rows whose stored key is a map key, and only when every matched row holds it. When the agent key was
+ *      the only change to the single row, nothing is written and the write returns false. Otherwise the agent role is taken out
+ *      of the map and the rest of the update is written.
  *
  * Writes that bypass WordPress's user meta API (direct SQL) are outside this guard.
  */
@@ -96,11 +113,7 @@ final class AgentRoleGrants {
 	}
 
 	/**
-	 * Shared check for both writes.
-	 *
-	 * When the agent role is newly added and the acting user is not a super admin, the cleaned map is written here, with the
-	 * same key and previous value, and the answer is that write's result. The guard is then bypassed for that one write
-	 * through $writing, so it cannot recurse. Fail closed: a refused write that cannot be made is not made.
+	 * Shared check for both writes. See the class comment for the rules.
 	 *
 	 * @param mixed $check      Null, unless another filter has answered.
 	 * @param mixed $object_id  The user ID.
@@ -110,11 +123,18 @@ final class AgentRoleGrants {
 	 * @return mixed
 	 */
 	private static function guard( $check, $object_id, $meta_key, $meta_value, $prev_value ) {
-		if ( null !== $check || self::$writing || ! Agents::is_network() ) {
+		if ( null !== $check || self::$writing || ! Agents::is_network() || ! is_string( $meta_key ) ) {
 			return $check;
 		}
 
-		if ( ! is_string( $meta_key ) || ! Agents::is_capability_key( self::match_key( $meta_key ) ) ) {
+		// Only a write that stores something other than an array, or an array with the agent key, can matter.
+		$non_array = ! is_array( $meta_value );
+		if ( ! $non_array && ! array_key_exists( Roles::ROLE, $meta_value ) ) {
+			return $check;
+		}
+
+		$map_key = Agents::is_capability_key( rtrim( $meta_key, ' ' ) );
+		if ( ! $map_key && self::is_plain_key( $meta_key ) ) {
 			return $check;
 		}
 
@@ -122,31 +142,56 @@ final class AgentRoleGrants {
 			return $check;
 		}
 
-		// Core writes a capability map only as an array. Anything else would make the map unreadable, and that locks the user.
-		if ( ! is_array( $meta_value ) ) {
+		$user_id = (int) $object_id;
+
+		if ( ! $map_key ) {
+			// An odd key. An array that holds the agent role under it is refused outright.
+			if ( ! $non_array ) {
+				return false;
+			}
+
+			// A non-array value is refused only when the database matches a map row for the key.
+			$rows = self::rows( $user_id, $meta_key );
+			if ( null === $rows ) {
+				return false;
+			}
+
+			return self::has_map_row( $rows ) ? false : $check;
+		}
+
+		if ( $non_array ) {
 			return false;
 		}
 
-		if ( ! array_key_exists( Roles::ROLE, $meta_value ) ) {
-			return $check;
-		}
-
-		$user_id = (int) $object_id;
-		$stored  = self::stored_value( $user_id, $meta_key );
-		if ( is_array( $stored ) && array_key_exists( Roles::ROLE, $stored ) ) {
-			// The agent role was already granted. An unrelated change keeps it.
-			return $check;
-		}
-
-		// An add never overwrites: the map that is already there stays as it is.
 		if ( null === $prev_value ) {
+			// An add never overwrites a map, and a grant by add is never allowed.
+			return false;
+		}
+
+		$rows = self::rows( $user_id, $meta_key );
+		if ( null === $rows ) {
+			return false;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( ! Agents::is_capability_key( rtrim( (string) $row['meta_key'], ' ' ) ) ) {
+				// A row the database matches under a key that is not a map key can only be a seed. It is not evidence.
+				return false;
+			}
+		}
+
+		if ( self::every_row_holds_agent( $rows ) ) {
+			// The agent role was already granted on every row. An unrelated change keeps it.
+			return $check;
+		}
+
+		if ( 1 !== count( $rows ) ) {
 			return false;
 		}
 
 		unset( $meta_value[ Roles::ROLE ] );
-
-		// The agent key was the only change, so there is nothing to write.
-		if ( $meta_value === $stored ) {
+		if ( maybe_unserialize( $rows[0]['meta_value'] ) === $meta_value ) {
+			// The agent role was the only change, so nothing is written.
 			return false;
 		}
 
@@ -161,38 +206,77 @@ final class AgentRoleGrants {
 	}
 
 	/**
-	 * The form of a meta key that the match uses. MySQL's default collations compare keys without regard to letter case and
-	 * trailing spaces (and some other characters), so the key is lower-cased and everything but a-z, 0-9 and underscore is
-	 * dropped. Over-matching is safe here: a key that only looks like a capability map is guarded as one.
+	 * Whether a key is plain ASCII: letters, digits and underscore, after trailing spaces are dropped. Only such a key is
+	 * compared without the database, because no collation makes it equal to a different plain key.
 	 *
 	 * @param string $meta_key User meta key.
-	 * @return string
+	 * @return bool
 	 */
-	private static function match_key( string $meta_key ): string {
-		return (string) preg_replace( '/[^a-z0-9_]/', '', strtolower( $meta_key ) );
+	private static function is_plain_key( string $meta_key ): bool {
+		return 1 === preg_match( '/^[A-Za-z0-9_]+$/', rtrim( $meta_key, ' ' ) );
 	}
 
 	/**
-	 * The stored value for a key, read with the same key the write uses, so the database's own key match decides the row.
+	 * Every row the database matches for the key, for one user, read with the key the write uses. Core's own write reaches the
+	 * same rows.
 	 *
 	 * @param int    $user_id  User ID.
 	 * @param string $meta_key User meta key.
-	 * @return mixed The unserialized value, or null when there is no row.
+	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the query fails.
 	 */
-	private static function stored_value( int $user_id, string $meta_key ): mixed {
+	private static function rows( int $user_id, string $meta_key ): ?array {
 		global $wpdb;
 
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads the row the write would change, under the database's own key match. The meta cache can miss a variant key, so it is not used.
-		$value = $wpdb->get_var(
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads the rows the write would change, under the database's own key match. The meta cache can miss a variant key, so it is not used.
+		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s",
+				"SELECT meta_key, meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id",
 				$user_id,
 				$meta_key
-			)
+			),
+			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
-		return null === $value ? null : maybe_unserialize( $value );
+		// Null when the query fails. The caller refuses the write then, because it cannot tell whether the key is a map key.
+		return is_array( $rows ) && '' === $wpdb->last_error ? $rows : null;
+	}
+
+	/**
+	 * Whether one of the rows is stored under a map key.
+	 *
+	 * @param array<int, array{meta_key: string, meta_value: string}> $rows Rows from rows().
+	 * @return bool
+	 */
+	private static function has_map_row( array $rows ): bool {
+		foreach ( $rows as $row ) {
+			if ( Agents::is_capability_key( rtrim( (string) $row['meta_key'], ' ' ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether there is at least one row and every row's map holds the agent key.
+	 *
+	 * @param array<int, array{meta_key: string, meta_value: string}> $rows Rows from rows().
+	 * @return bool
+	 */
+	private static function every_row_holds_agent( array $rows ): bool {
+		if ( array() === $rows ) {
+			return false;
+		}
+
+		foreach ( $rows as $row ) {
+			$map = maybe_unserialize( $row['meta_value'] );
+			if ( ! is_array( $map ) || ! array_key_exists( Roles::ROLE, $map ) ) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

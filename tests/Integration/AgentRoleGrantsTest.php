@@ -478,4 +478,298 @@ final class AgentRoleGrantsTest extends TestCase {
 			$this->stored_map( $user->ID )
 		);
 	}
+
+	/**
+	 * Whether the database treats accented letters as the same letter for the meta_key column. Core's default collations do;
+	 * an accent-sensitive one (such as _bin) makes the accented variants different keys, so the collation cases do not apply.
+	 */
+	private function meta_key_collation_ignores_accents(): bool {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: asks the database which collation the column uses.
+		$collation = $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s',
+				$wpdb->usermeta,
+				'meta_key'
+			)
+		);
+		if ( ! is_string( $collation ) || 1 !== preg_match( '/^[a-z0-9_]+$/', $collation ) ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The collation name is checked against a strict pattern above and is not input.
+		$equal = $wpdb->get_var( $wpdb->prepare( "SELECT ( %s COLLATE $collation ) = %s", 'é', 'e' ) );
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		return '1' === (string) $equal;
+	}
+
+	/**
+	 * Skips unless this is a real network whose meta_key collation ignores accents.
+	 */
+	private function require_accent_insensitive_network(): void {
+		if ( ! is_multisite() ) {
+			$this->markTestSkipped( 'The collation cases need a real multisite network.' );
+		}
+		if ( ! $this->meta_key_collation_ignores_accents() ) {
+			$this->markTestSkipped( 'The meta_key collation is accent-sensitive, so the accented variants are different keys and these cases do not apply.' );
+		}
+	}
+
+	/**
+	 * Variants of site 2's map key that the default collation treats as the same key.
+	 *
+	 * @return array<string, string>
+	 */
+	private function variant_map_keys(): array {
+		return array(
+			'an accent on the i'            => 'wp_2_capabilitíes',
+			'accents on the a and the i'    => 'wp_2_càpabílítiés',
+			'a full-width last letter'      => 'wp_2_capabilitieｓ',
+			'an accent on the first letter' => 'wp_2_càpabilities',
+		);
+	}
+
+
+	public function test_on_a_network_a_site_administrator_cannot_grant_the_agent_role_under_an_accented_or_full_width_key(): void {
+		$this->require_accent_insensitive_network();
+
+		foreach ( $this->variant_map_keys() as $label => $key ) {
+			$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+			wp_set_current_user( $this->site_administrator()->ID );
+
+			update_user_meta(
+				$user->ID,
+				$key,
+				array(
+					'subscriber' => true,
+					Roles::ROLE  => true,
+					'editor'     => true,
+				)
+			);
+
+			$map = $this->stored_map( $user->ID );
+			$this->assertIsArray( $map, "The real map is still there under $label." );
+			$this->assertArrayNotHasKey( Roles::ROLE, $map, "The agent key does not reach the real map under $label." );
+		}
+	}
+
+	public function test_on_a_network_a_site_administrator_cannot_write_a_non_array_under_an_accented_or_full_width_key(): void {
+		$this->require_accent_insensitive_network();
+
+		foreach ( $this->variant_map_keys() as $label => $key ) {
+			$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+			wp_set_current_user( $this->site_administrator()->ID );
+
+			$this->assertFalse( update_user_meta( $user->ID, $key, 'a:0:{}' ), "A non-array write under $label is refused." );
+			$this->assertSame( array( 'subscriber' => true ), $this->stored_map( $user->ID ), "The real map is unchanged under $label." );
+		}
+	}
+
+	public function test_a_mixed_case_base_prefix_still_guards_the_plain_capability_key(): void {
+		global $wpdb;
+		$original = $wpdb->base_prefix;
+		$user     = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		$key      = strtolower( $this->map_key() );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$wpdb->base_prefix = 'WP_';
+		try {
+			$this->assertFalse(
+				update_user_meta(
+					$user->ID,
+					$key,
+					array(
+						'subscriber' => true,
+						Roles::ROLE  => true,
+					)
+				)
+			);
+		} finally {
+			$wpdb->base_prefix = $original;
+		}
+
+		$this->assertSame( array( 'subscriber' => true ), $this->stored_map( $user->ID ) );
+	}
+
+	public function test_the_lock_read_finds_the_agent_role_under_a_mixed_case_base_prefix(): void {
+		global $wpdb;
+		$original = $wpdb->base_prefix;
+		$user     = $this->subscriber_with_map(
+			array(
+				'subscriber' => true,
+				Roles::ROLE  => true,
+			)
+		);
+
+		$wpdb->base_prefix = 'WP_';
+		try {
+			$held = Agents::holds_agent_role( new WP_User( $user->ID ) );
+		} finally {
+			$wpdb->base_prefix = $original;
+		}
+
+		$this->assertTrue( $held );
+	}
+
+	// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Test fixture: seeds a second usermeta row and reads the rows back, through the database itself.
+	public function test_a_duplicate_row_without_the_agent_key_stops_a_site_administrator_from_adding_it(): void {
+		global $wpdb;
+		$user = $this->subscriber_with_map(
+			array(
+				'subscriber' => true,
+				Roles::ROLE  => true,
+			)
+		);
+		$wpdb->insert(
+			$wpdb->usermeta,
+			array(
+				'user_id'    => $user->ID,
+				'meta_key'   => $this->map_key(),
+				'meta_value' => maybe_serialize( array( 'subscriber' => true ) ),
+			)
+		);
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$this->assertFalse(
+			update_user_meta(
+				$user->ID,
+				$this->map_key(),
+				array(
+					'subscriber' => true,
+					Roles::ROLE  => true,
+					'author'     => true,
+				)
+			)
+		);
+
+		$values = $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id", $user->ID, $this->map_key() ) );
+		$this->assertSame(
+			array(
+				maybe_serialize(
+					array(
+						'subscriber' => true,
+						Roles::ROLE  => true,
+					)
+				),
+				maybe_serialize( array( 'subscriber' => true ) ),
+			),
+			$values
+		);
+	}
+
+	// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+	public function test_a_plain_key_and_an_array_without_the_agent_key_run_no_guard_query(): void {
+		global $wpdb;
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+		Agents::set_network_for_tests( true );
+
+		// The guard's own read has this shape. Core's queries are not counted.
+		$guard_reads = 0;
+		$counter     = static function ( $query ) use ( &$guard_reads ) {
+			if ( 1 === preg_match( '/^\s*SELECT meta_key, meta_value FROM /', (string) $query ) ) {
+				++$guard_reads;
+			}
+
+			return $query;
+		};
+
+		add_filter( 'query', $counter );
+		try {
+			update_user_meta( $user->ID, 'nickname', 'Rick' );
+			update_user_meta(
+				$user->ID,
+				$this->map_key(),
+				array(
+					'subscriber' => true,
+					'author'     => true,
+				)
+			);
+			$this->assertSame( 0, $guard_reads, 'A plain key and an array without the agent key make no guard read.' );
+
+			// Control: a non-array value under an odd key is read once, so the counter does see the guard.
+			update_user_meta( $user->ID, $wpdb->base_prefix . '2_capabilitiesé', 'x' );
+			// No row exists under the odd key, so the update filter reads once, core falls through to add_metadata, and the add filter reads once more.
+			$this->assertSame( 2, $guard_reads, 'A non-array value under an odd key is read by the update filter and then by the add filter.' );
+		} finally {
+			remove_filter( 'query', $counter );
+		}
+	}
+
+	public function test_on_a_network_a_seed_under_an_accented_key_with_no_real_row_is_refused_and_creates_no_row(): void {
+		global $wpdb;
+		$this->require_accent_insensitive_network();
+
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+		$key = $wpdb->base_prefix . '2_capabilitiesé';
+
+		$this->assertFalse( update_user_meta( $user->ID, $key, array( Roles::ROLE => true ) ), 'The seed is refused.' );
+
+		$rows = $wpdb->get_col( $wpdb->prepare( "SELECT meta_key FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user->ID, $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: asks the database which rows exist under the key.
+		$this->assertSame( array(), $rows, 'No row is created under the accented key.' );
+		$this->assertSame( array( 'subscriber' => true ), $this->stored_map( $user->ID ), 'The real map is unchanged.' );
+	}
+
+	public function test_on_a_network_a_non_array_under_an_odd_key_with_no_map_row_is_let_through(): void {
+		global $wpdb;
+		$this->require_accent_insensitive_network();
+
+		$user = new WP_User( self::factory()->user->create( array( 'role' => '' ) ) );
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$this->assertNotFalse( update_user_meta( $user->ID, $wpdb->base_prefix . 'nicknameé', 'Rick' ) );
+	}
+
+	// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Test fixture: seeds a variant usermeta row and reads the rows back, through the database itself.
+	public function test_on_a_network_a_variant_row_holding_the_agent_key_does_not_let_a_later_grant_through_on_the_real_key(): void {
+		global $wpdb;
+		$this->require_accent_insensitive_network();
+
+		$user = $this->subscriber_with_map( array( 'subscriber' => true ) );
+		$wpdb->insert(
+			$wpdb->usermeta,
+			array(
+				'user_id'    => $user->ID,
+				'meta_key'   => $wpdb->base_prefix . '2_capabilitíes',
+				'meta_value' => maybe_serialize(
+					array(
+						'subscriber' => true,
+						Roles::ROLE  => true,
+					)
+				),
+			)
+		);
+		wp_set_current_user( $this->site_administrator()->ID );
+
+		$this->assertFalse(
+			update_user_meta(
+				$user->ID,
+				$this->map_key(),
+				array(
+					'subscriber' => true,
+					Roles::ROLE  => true,
+					'author'     => true,
+				)
+			)
+		);
+
+		$values = $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id", $user->ID, $this->map_key() ) );
+		$this->assertSame(
+			array(
+				maybe_serialize( array( 'subscriber' => true ) ),
+				maybe_serialize(
+					array(
+						'subscriber' => true,
+						Roles::ROLE  => true,
+					)
+				),
+			),
+			$values,
+			'Neither row changes.'
+		);
+	}
+	// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.SlowDBQuery.slow_db_query_meta_key,WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 }
