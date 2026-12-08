@@ -9,8 +9,10 @@
 # Contents. A clean build takes every file from the objects of HEAD, the commit the build names
 # ("Commit:" in the summary). Each file's bytes are the blob's bytes exactly as git stores them: no
 # working-tree copy is read, and no clean or smudge filter, end-of-line conversion or export
-# attribute applies. Each file's mode is 644, or 755 when HEAD says 755, set explicitly. The list
-# and .distignore come from HEAD too. Any symbolic link, submodule or other non-file entry in HEAD
+# attribute applies. Modes are set explicitly before zipping, so the umask and the disk do not change
+# them: every directory is 755; every file is 644, or 755 when HEAD tracks it as 100755 (for
+# --allow-dirty, when the index does). Generated files (vendor/, the composer.json rewrite) follow
+# the same rule. The list and .distignore come from HEAD too. Any symbolic link, submodule or other non-file entry in HEAD
 # refuses the build, whether or not .distignore lists it. Untracked and ignored files never ship.
 # The environment cannot redirect git: every GIT_* variable is unset at the start (that covers
 # GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
@@ -34,6 +36,9 @@
 # A build that fails at any step leaves no zip and no stage directory behind.
 
 set -euo pipefail
+
+# Modes come from the explicit normalisation below, not from the caller's umask.
+umask 022
 
 usage() {
 	echo "Usage: bin/build.sh <dev|wporg> [version] [--allow-dirty]" >&2
@@ -98,13 +103,18 @@ zip_clean=""
 zip_dirty=""
 zip_path=""
 finished=0
+linked_build_path() {
+	# True when build/ or build/<variant> is a symbolic link.
+	[[ -L "$build_dir" || -L "$variant_dir" ]]
+}
 on_exit() {
 	if ((finished == 0)); then
-		if [[ -n "$zip_clean" ]]; then
+		# Never remove through a symbolic link: if build/ or build/<variant> is one, leave it alone.
+		if [[ -n "$zip_clean" ]] && ! linked_build_path; then
 			rm -f -- "$zip_clean" "$zip_dirty"
 		fi
 		# A failed build leaves neither a zip nor a stage behind. Only build/<variant>, never more.
-		if [[ "$variant_dir" == "$root/build/$variant" ]]; then
+		if [[ "$variant_dir" == "$root/build/$variant" ]] && ! linked_build_path; then
 			rm -rf -- "$variant_dir"
 		fi
 		echo "build.sh: the build did not finish; no zip or stage was left in $variant_dir" >&2
@@ -172,6 +182,11 @@ if [[ "$allow_dirty" == 1 ]] && [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; 
 fi
 
 # A zip or stage from an earlier run must never survive into this one, whichever way this run ends.
+# build/ and build/<variant> must be real directories (or absent): a symbolic link there would send
+# the removals and the stage outside the checkout.
+if linked_build_path; then
+	die "build/ or build/$variant is a symbolic link; refusing to remove or write through it. Replace it with a directory or remove it."
+fi
 rm -f -- "$zip_clean" "$zip_dirty"
 [[ -n "$variant_dir" && "$variant_dir" == "$root/build/$variant" ]] || die "refusing to clean '$variant_dir'"
 rm -rf -- "$variant_dir"
@@ -276,6 +291,10 @@ check_path() {
 
 stage_from_objects() {
 	local rec meta path mode type sha dest
+	# The paths HEAD tracks as 100755, for the mode normalisation before zipping.
+	{ grep -az '^100755 ' "$scratch/tree" || true; } | while IFS= read -r -d '' rec; do
+		printf '%s\0' "${rec#*$'\t'}"
+	done >"$scratch/exec"
 	while IFS= read -r -d '' rec; do
 		meta=${rec%%$'\t'*}
 		path=${rec#*$'\t'}
@@ -303,8 +322,12 @@ stage_from_objects() {
 }
 
 stage_from_disk() {
-	# --allow-dirty only: the tracked files as they are on disk.
-	local f
+	# --allow-dirty only: the tracked files as they are on disk. A file the index tracks as 100755 is
+	# executable in the zip; every other file is 644, whatever its disk mode.
+	local f rec
+	{ grep -az '^100755 ' "$scratch/index" || true; } | while IFS= read -r -d '' rec; do
+		printf '%s\0' "${rec#*$'\t'}"
+	done >"$scratch/exec"
 	git ls-files -z --cached >"$scratch/tracked"
 	: >"$scratch/gone"
 	while IFS= read -r -d '' f; do
@@ -395,6 +418,16 @@ fi
 if [[ "$variant" == "wporg" ]]; then
 	"$script_dir/check-wporg-build.sh" "$stage" || die "the WordPress.org build failed its leak check; nothing was zipped"
 fi
+
+# --- Modes ----------------------------------------------------------------------
+# Directories 755; files 644, or 755 for the paths listed in exec. Generated files get the same rule.
+find "$stage" -type d -exec chmod 755 {} +
+find "$stage" -type f -exec chmod 644 {} +
+while IFS= read -r -d '' p; do
+	if [[ -f "$stage/$p" ]]; then
+		chmod 755 -- "$stage/$p"
+	fi
+done <"$scratch/exec"
 
 # --- Zip ----------------------------------------------------------------------
 # -y stores symbolic links as links instead of following them (there are none: see above).
