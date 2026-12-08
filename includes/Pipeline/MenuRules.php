@@ -156,8 +156,9 @@ final class MenuRules {
 
 	/**
 	 * The items of a classic menu in menu order, with their stored state. Every item of the menu in publish or draft is returned,
-	 * including the draft ones that core's wp_get_nav_menu_items() would skip. That function returns nothing at all when the
-	 * stored count of published items is 0, so it cannot see a menu whose items are all drafts. This query does not use it.
+	 * including the draft ones that core's wp_get_nav_menu_items() may skip. WordPress 6.9 returns nothing at all from that function
+	 * when the stored count of published items is 0, so it cannot see a menu whose items are all drafts. WordPress 7.2 no longer
+	 * makes that check and returns the drafts, but this query does not depend on either behaviour: it does not use that function.
 	 *
 	 * The query primes the linked posts and terms of the whole menu (update_menu_item_cache) and the items' meta
 	 * (update_post_meta_cache), so the rows that follow cost no query each. Filters on wp_get_nav_menu_items and pre_wp_setup_nav_menu_item do not run

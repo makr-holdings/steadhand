@@ -183,7 +183,7 @@ final class EditBlocksRegressionTest extends PostWriteTestCase {
 	/**
 	 * Ordinary blocks, the names they parse to, and whether the save filter changes them.
 	 *
-	 * @return array<string, array{0: string, 1: array<int, string>, 2: bool}>
+	 * @return array<string, array{0: string, 1: array<int, string>}>
 	 */
 	public static function ordinary_sent_blocks(): array {
 		$list    = '<!-- wp:list -->' . "\n" . '<ul class="wp-block-list"><!-- wp:list-item -->' . "\n" . '<li>a</li>' . "\n" . '<!-- /wp:list-item --></ul>' . "\n" . '<!-- /wp:list -->';
@@ -192,34 +192,35 @@ final class EditBlocksRegressionTest extends PostWriteTestCase {
 		$buttons = '<!-- wp:buttons -->' . "\n" . '<div class="wp-block-buttons"><!-- wp:button -->' . "\n" . '<div class="wp-block-button"><a class="wp-block-button__link wp-element-button">Go</a></div>' . "\n" . '<!-- /wp:button --></div>' . "\n" . '<!-- /wp:buttons -->';
 
 		return array(
-			'paragraph'                      => array( self::paragraph( 'x' ), array( 'core/paragraph' ), false ),
-			'heading'                        => array( '<!-- wp:heading {"level":2} -->' . "\n" . '<h2 class="wp-block-heading">Title</h2>' . "\n" . '<!-- /wp:heading -->', array( 'core/heading' ), false ),
-			'list with list items'           => array( $list, array( 'core/list', 'core/list-item' ), false ),
-			'image in the space form'        => array( '<!-- wp:image -->' . "\n" . '<figure class="wp-block-image"><img src="https://example.com/a.jpg" alt="" /></figure>' . "\n" . '<!-- /wp:image -->', array( 'core/image' ), false ),
-			'image in the slash form'        => array( '<!-- wp:image -->' . "\n" . '<figure class="wp-block-image"><img src="https://example.com/a.jpg" alt=""/></figure>' . "\n" . '<!-- /wp:image -->', array( 'core/image' ), true ),
-			'group with inner blocks'        => array( $group, array( 'core/group', 'core/paragraph' ), false ),
-			'columns with two columns'       => array( $columns, array( 'core/columns', 'core/column', 'core/paragraph', 'core/column', 'core/paragraph' ), false ),
-			'buttons and a button'           => array( $buttons, array( 'core/buttons', 'core/button' ), false ),
-			'table'                          => array( '<!-- wp:table -->' . "\n" . '<figure class="wp-block-table"><table><tbody><tr><td>a</td></tr></tbody></table></figure>' . "\n" . '<!-- /wp:table -->', array( 'core/table' ), false ),
-			'quote'                          => array( '<!-- wp:quote -->' . "\n" . '<blockquote class="wp-block-quote"><p>Q</p></blockquote>' . "\n" . '<!-- /wp:quote -->', array( 'core/quote' ), false ),
-			'code with an escaped less-than' => array( '<!-- wp:code -->' . "\n" . '<pre class="wp-block-code"><code>x &lt; y</code></pre>' . "\n" . '<!-- /wp:code -->', array( 'core/code' ), false ),
-			'embed'                          => array( '<!-- wp:embed {"url":"https://example.com/x","type":"rich","providerNameSlug":"example"} -->' . "\n" . '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper">' . "\n" . 'https://example.com/x' . "\n" . '</div></figure>' . "\n" . '<!-- /wp:embed -->', array( 'core/embed' ), false ),
-			'separator in the slash form'    => array( '<!-- wp:separator -->' . "\n" . '<hr class="wp-block-separator"/>' . "\n" . '<!-- /wp:separator -->', array( 'core/separator' ), true ),
-			'more block'                     => array( '<!-- wp:more -->' . "\n" . '<!--more-->' . "\n" . '<!-- /wp:more -->', array( 'core/more' ), false ),
-			'nextpage block'                 => array( '<!-- wp:nextpage -->' . "\n" . '<!--nextpage-->' . "\n" . '<!-- /wp:nextpage -->', array( 'core/nextpage' ), false ),
+			'paragraph'                      => array( self::paragraph( 'x' ), array( 'core/paragraph' ) ),
+			'heading'                        => array( '<!-- wp:heading {"level":2} -->' . "\n" . '<h2 class="wp-block-heading">Title</h2>' . "\n" . '<!-- /wp:heading -->', array( 'core/heading' ) ),
+			'list with list items'           => array( $list, array( 'core/list', 'core/list-item' ) ),
+			'image in the space form'        => array( '<!-- wp:image -->' . "\n" . '<figure class="wp-block-image"><img src="https://example.com/a.jpg" alt="" /></figure>' . "\n" . '<!-- /wp:image -->', array( 'core/image' ) ),
+			'image in the slash form'        => array( '<!-- wp:image -->' . "\n" . '<figure class="wp-block-image"><img src="https://example.com/a.jpg" alt=""/></figure>' . "\n" . '<!-- /wp:image -->', array( 'core/image' ) ),
+			'group with inner blocks'        => array( $group, array( 'core/group', 'core/paragraph' ) ),
+			'columns with two columns'       => array( $columns, array( 'core/columns', 'core/column', 'core/paragraph', 'core/column', 'core/paragraph' ) ),
+			'buttons and a button'           => array( $buttons, array( 'core/buttons', 'core/button' ) ),
+			'table'                          => array( '<!-- wp:table -->' . "\n" . '<figure class="wp-block-table"><table><tbody><tr><td>a</td></tr></tbody></table></figure>' . "\n" . '<!-- /wp:table -->', array( 'core/table' ) ),
+			'quote'                          => array( '<!-- wp:quote -->' . "\n" . '<blockquote class="wp-block-quote"><p>Q</p></blockquote>' . "\n" . '<!-- /wp:quote -->', array( 'core/quote' ) ),
+			'code with an escaped less-than' => array( '<!-- wp:code -->' . "\n" . '<pre class="wp-block-code"><code>x &lt; y</code></pre>' . "\n" . '<!-- /wp:code -->', array( 'core/code' ) ),
+			'embed'                          => array( '<!-- wp:embed {"url":"https://example.com/x","type":"rich","providerNameSlug":"example"} -->' . "\n" . '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper">' . "\n" . 'https://example.com/x' . "\n" . '</div></figure>' . "\n" . '<!-- /wp:embed -->', array( 'core/embed' ) ),
+			'separator in the slash form'    => array( '<!-- wp:separator -->' . "\n" . '<hr class="wp-block-separator"/>' . "\n" . '<!-- /wp:separator -->', array( 'core/separator' ) ),
+			'more block'                     => array( '<!-- wp:more -->' . "\n" . '<!--more-->' . "\n" . '<!-- /wp:more -->', array( 'core/more' ) ),
+			'nextpage block'                 => array( '<!-- wp:nextpage -->' . "\n" . '<!--nextpage-->' . "\n" . '<!-- /wp:nextpage -->', array( 'core/nextpage' ) ),
 		);
 	}
 
 	/**
-	 * An ordinary block is accepted, parses to the expected names, and is flagged exactly when the save filter changes it.
+	 * An ordinary block is accepted, parses to the expected names, and is flagged exactly when the save filter changes it. The
+	 * filter's result is wp_kses_post() of the markup as the agent sends it, so that is the expectation for the flag. WordPress 7.2
+	 * rewrites some self-closing tags and attribute orders that the legacy parser of 6.9 keeps, so the flag is not a fixed value.
 	 *
 	 * @dataProvider ordinary_sent_blocks
 	 *
 	 * @param string             $markup  The block as the agent sends it.
 	 * @param array<int, string> $names  The block names the stored content parses to.
-	 * @param bool               $flagged Whether the save filter changes it.
 	 */
-	public function test_an_ordinary_sent_block_is_accepted_with_the_expected_names_and_flag( string $markup, array $names, bool $flagged ): void {
+	public function test_an_ordinary_sent_block_is_accepted_with_the_expected_names_and_flag( string $markup, array $names ): void {
 		$post = $this->raw_post( self::paragraph( 'One' ) );
 
 		$out = $this->output_of(
@@ -239,7 +240,7 @@ final class EditBlocksRegressionTest extends PostWriteTestCase {
 
 		$this->assertTrue( $out['changed'] );
 		$this->assertSame( $names, self::names( (string) get_post( $post )->post_content ) );
-		$this->assertSame( $flagged, $out['content_modified_on_save'] );
+		$this->assertSame( wp_kses_post( $markup ) !== $markup, $out['content_modified_on_save'] );
 		if ( str_contains( $markup, 'wp:more' ) || str_contains( $markup, 'wp:nextpage' ) ) {
 			$this->assert_display_is_safe( $post );
 		}

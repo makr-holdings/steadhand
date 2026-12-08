@@ -195,7 +195,8 @@ final class UnsafeRewriteTest extends PostWriteTestCase {
 
 		$this->assertIsArray( $out );
 		$this->assertTrue( $out['content_modified_on_save'], 'The title the agent sent was changed by the save.' );
-		$this->assertSame( 'Hix()There', get_post( $post )->post_title, 'The script the agent sent in the title is removed, and its text kept.' );
+		$this->assertStringNotContainsString( '<script', get_post( $post )->post_title, 'The script the agent sent in the title is removed.' );
+		$this->assertSame( wp_filter_kses( 'Hi<script>x()</script>There' ), get_post( $post )->post_title, 'The title is filtered as the title filter filters what the agent sent.' );
 		$this->assertSame( self::RICH, $this->raw( $post, 'post_content' ) );
 		$this->assertSame( self::RICH_EXCERPT, $this->raw( $post, 'post_excerpt' ) );
 	}
@@ -254,7 +255,8 @@ final class UnsafeRewriteTest extends PostWriteTestCase {
 		$this->assertIsArray( $out );
 		$this->assertTrue( $out['changed'] );
 		$this->assertTrue( $out['content_modified_on_save'], 'KSES removed the script the agent sent.' );
-		$this->assertSame( '<p>Mine</p>x()', get_post( $post )->post_content, 'KSES drops the script tags and keeps their text.' );
+		$this->assertStringNotContainsString( '<script', get_post( $post )->post_content, 'KSES removes the script the agent sent.' );
+		$this->assertSame( wp_kses_post( '<p>Mine</p><script>x()</script>' ), get_post( $post )->post_content, 'The content is filtered as post KSES filters what the agent sent.' );
 		$this->assertSame( self::RICH_EXCERPT, $this->raw( $post, 'post_excerpt' ), 'The unsent excerpt is byte-identical.' );
 		$this->assertSame( self::RICH_FILTERED, $this->raw( $post, 'post_content_filtered' ), 'The unsent filtered content is byte-identical.' );
 	}
@@ -623,7 +625,8 @@ final class UnsafeRewriteTest extends PostWriteTestCase {
 		);
 
 		$this->assertSame( $target, $out );
-		$this->assertSame( '<p>other</p>z()', $this->raw( $other, 'post_content' ), 'The other post content is filtered by its own write, not restored to the target values.' );
+		$this->assertStringNotContainsString( '<script', $this->raw( $other, 'post_content' ), 'The other post content is filtered by its own write.' );
+		$this->assertSame( wp_kses_post( '<p>other</p><script>z()</script>' ), $this->raw( $other, 'post_content' ), 'The other post content is filtered by its own write, not restored to the target values.' );
 		$this->assertSame( 'Other excerpt', $this->raw( $other, 'post_excerpt' ) );
 		$this->assertSame( self::RICH, $this->raw( $target, 'post_content' ), 'The target content is still byte-identical.' );
 	}

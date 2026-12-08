@@ -526,8 +526,11 @@ final class EditBlocksTest extends PostWriteTestCase {
 		$out = $this->output_of( self::TOOL_NAME, $this->replace_two( $post, "<!-- wp:paragraph -->\n<p>Hi<script>alert(1)</script></p>\n<!-- /wp:paragraph -->" ) );
 
 		$this->assertTrue( $out['content_modified_on_save'] );
-		$this->assertStringContainsString( 'WordPress changed part of the markup you sent', $out['warnings'][0] );
-		$this->assertSame( self::CONTENT_ONE . "\n\n<!-- wp:paragraph -->\n<p>Hialert(1)</p>\n<!-- /wp:paragraph -->", get_post( $post )->post_content );
+		$this->assertStringContainsString( 'WordPress filtered the markup you sent', $out['warnings'][0] );
+		// What is kept of the script's text depends on the parser (the legacy parser keeps it, the HTML API drops it with the
+		// script). The stored text is what wp_kses_post() gives the markup as sent, and it must not contain a script.
+		$sent = "<!-- wp:paragraph -->\n<p>Hi<script>alert(1)</script></p>\n<!-- /wp:paragraph -->";
+		$this->assertSame( self::CONTENT_ONE . "\n\n" . wp_kses_post( $sent ), get_post( $post )->post_content );
 		$this->assertStringNotContainsString( '<script', get_post( $post )->post_content );
 		$this->assertSame( $before['post_title'], $this->row( $post )['post_title'] );
 	}
@@ -540,7 +543,7 @@ final class EditBlocksTest extends PostWriteTestCase {
 		$out = $this->output_of( self::TOOL_NAME, $this->replace_two( $post, $image ) );
 
 		$this->assertTrue( $out['content_modified_on_save'] );
-		$this->assertSame( self::CONTENT_ONE . "\n\n" . str_replace( 'alt=""/>', 'alt="" />', $image ), get_post( $post )->post_content );
+		$this->assertSame( self::CONTENT_ONE . "\n\n" . wp_kses_post( $image ), get_post( $post )->post_content );
 	}
 
 	public function test_clean_sent_markup_is_not_flagged_and_is_stored_exactly_as_spliced(): void {

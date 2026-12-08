@@ -187,6 +187,8 @@ final class KsesScopeTest extends PostWriteTestCase {
 
 		$this->assertSame( $post, $out );
 		$this->assertTrue( $nested, 'The nested update ran.' );
-		$this->assertSame( '<p>nested</p>x()', get_post( $post )->post_content, 'The nested content is filtered, not replaced by the values the outer call restored.' );
+		// The script is removed by the save filters, whatever they keep of its text (the parser differs between WordPress 6.9 and 7.2).
+		$this->assertStringNotContainsString( '<script', get_post( $post )->post_content, 'The nested content is filtered.' );
+		$this->assertSame( wp_kses_post( '<p>nested</p><script>x()</script>' ), get_post( $post )->post_content, 'The nested content is filtered, not replaced by the values the outer call restored.' );
 	}
 }

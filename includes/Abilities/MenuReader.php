@@ -94,8 +94,9 @@ final class MenuReader {
 	 * So a filter may drop an item or change its title, URL, parent or order, but cannot add one. A non-array result means no items.
 	 *
 	 * Setup stops after MAX_ITEMS + 1 kept items, one more than the reader returns, so truncated stays right without loading an
-	 * unbounded menu. This does not call wp_get_nav_menu_items(): that function returns nothing when the menu's stored item count is 0,
-	 * and the stored count counts only published items, so a menu whose items are all hidden would look empty.
+	 * unbounded menu. This does not call wp_get_nav_menu_items(): on WordPress 6.9 that function returns nothing when the menu's stored
+	 * item count is 0, and the stored count counts only published items, so a menu whose items are all hidden would look empty.
+	 * WordPress 7.2 returns the drafts instead, but the reader keeps its own query, so both versions read the same items.
 	 *
 	 * @param \WP_Term $menu Classic menu.
 	 * @return array{items: \WP_Post[], truncated: bool}
