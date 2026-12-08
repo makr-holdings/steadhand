@@ -27,7 +27,17 @@ abstract class PostWriteTestCase extends LogTestCase {
 	protected function tearDown(): void {
 		remove_all_filters( 'wp_revisions_to_keep' );
 		remove_all_filters( 'steadhand_allowed_post_types' );
+		remove_filter( 'wp_kses_force_legacy_parser', '__return_true' );
 		parent::tearDown();
+	}
+
+	/**
+	 * Makes the rest of this test use WordPress's legacy KSES parser, as a site that sets wp_kses_force_legacy_parser to true does.
+	 * WordPress 7.2 filters with the HTML API by default; WordPress 6.9 has only the legacy parser, so the filter changes nothing
+	 * there. Removed by tearDown(), and only this callback is removed, so core's own default stays in place.
+	 */
+	protected function legacy_kses_parser(): void {
+		add_filter( 'wp_kses_force_legacy_parser', '__return_true' );
 	}
 
 	/**

@@ -2,7 +2,7 @@
 Contributors: makrholdings
 Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.1
 Stable tag: 0.5.2
 License: GPL-2.0-or-later
@@ -130,6 +130,10 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = 0.5.2 =
+* Fixed: block markup is read the way WordPress 7.2 reads it. Content that core reads as different blocks, such as a `-->` inside a block's JSON attributes, is refused by every write that could store it, and edit-blocks refuses a stored post that core reads differently.
+* Fixed: text that WordPress's save filters remove entirely is refused, not stored. edit-blocks no longer succeeds while storing only separators. update-post and create-post no longer store an empty title, excerpt or content when the filters removed everything sent for it (a title of <script>x</script> is saved empty on WordPress 7.2). An empty excerpt or content sent on purpose still clears the field.
+* Fixed: the content-modified-on-save warning says that WordPress filtered the markup, which may remove a tag or attribute or only rewrite the markup in its own form.
+* Tested with WordPress 7.2. CI also runs WordPress 6.9.
 * Security: the dev build names this repository as its update URI, so WordPress.org offers no update for the Steadhand slug. The WordPress.org build does not carry that line.
 * Security: on a multisite network, an agent's role on any site locks that agent on every site, and Steadhand does not connect there.
 * Security: update-menu no longer returns the title or address of a trashed, missing or filtered-out linked page or term for an item get-menu does not list. Such an item returns only its own stored label and no address.
@@ -195,7 +199,7 @@ The full changelog is in CHANGELOG.md in the plugin folder.
 == Upgrade Notice ==
 
 = 0.5.2 =
-Security release. Fixes from an internal security review, and a new limit of 1,000 writes per agent in any 24 hours. Steadhand refuses every connection on a multisite network. Update now.
+Security release. Fixes from an internal security review, and a new limit of 1,000 writes per agent in any 24 hours. Steadhand refuses every connection on a multisite network. Works with WordPress 7.2. Update now.
 
 = 0.5.1 =
 Fixes the order that the menu tool reports, and adds a movable field to steadhand-get-menu. Reconnect your MCP client after updating.

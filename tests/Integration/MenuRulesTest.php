@@ -150,7 +150,8 @@ final class MenuRulesTest extends MenuToolTestCase {
 			)
 		);
 
-		$this->assertSame( array(), wp_get_nav_menu_items( $this->term( $menu ), array( 'post_status' => array( 'publish', 'draft' ) ) ), 'Control: core returns nothing here.' );
+		// wp_get_nav_menu_items() is not a reference here: WordPress 6.9 returns nothing for a menu with no published item, and
+		// WordPress 7.2 returns the drafts. The rules read the menu with their own query, so the expectation is the same on both.
 		$this->assertSame( array( $draft ), $this->ids( $this->rows( $menu ) ) );
 	}
 

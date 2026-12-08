@@ -124,6 +124,22 @@ final class ReadToolsRegistrationTest extends TestCase {
 		$this->assertSame( $expected, $names );
 	}
 
+	/**
+	 * WordPress 7.2 registers its own abilities, some of them public. The Steadhand server must serve only its own, so every tool
+	 * name is a Steadhand name, whatever core registers.
+	 */
+	public function test_the_server_tool_list_holds_only_steadhand_abilities(): void {
+		wp_set_current_user( $this->make_agent() );
+
+		$body  = $this->body( $this->mcp( 'tools/list', array(), $this->mcp_session() ) );
+		$names = wp_list_pluck( $body['result']['tools'], 'name' );
+
+		$this->assertNotEmpty( $names );
+		foreach ( $names as $name ) {
+			$this->assertMatchesRegularExpression( '#\Asteadhand[/-]#', (string) $name, 'Only Steadhand abilities are served, not core\'s.' );
+		}
+	}
+
 	public function test_registry_lists_the_abilities_in_the_documented_order(): void {
 		$registry = new Registry( new Pipeline( new NullLogger() ) );
 

@@ -12,6 +12,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\MetaCaps;
+use Steadhand\Pipeline\PostWriter;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -247,6 +248,33 @@ final class PostFields {
 	 */
 	public static function invalid( string $message ): \WP_Error {
 		return new \WP_Error( 'steadhand_invalid_input', $message, array( 'status' => 400 ) );
+	}
+
+	/**
+	 * A refusal for text that is not blank as sent and that the save filters reduce to blank, so that WordPress would store nothing
+	 * for it: markup the filters remove entirely (a script or an iframe with no other text, or an open textarea). Null when the text
+	 * is blank or survives the filter. The filter is the one the save applies to $field (PostWriter::filtered_field()), so a title
+	 * and an excerpt are checked as they would be stored. Runs the save filters, so it needs a write call.
+	 *
+	 * @param int    $post_id Post ID the filters are run for: 0 for a new post.
+	 * @param string $text    The text as sent, unslashed.
+	 * @param string $field   The post field: post_content (the default, for markup), post_title or post_excerpt.
+	 * @return \WP_Error|null
+	 */
+	public static function filtered_to_nothing( int $post_id, string $text, string $field = 'post_content' ): ?\WP_Error {
+		if ( '' === trim( $text ) || '' !== trim( PostWriter::filtered_field( $post_id, $field, $text ) ) ) {
+			return null;
+		}
+
+		if ( 'post_title' === $field ) {
+			return self::invalid( __( 'The title you sent was removed entirely when WordPress filtered it on save, so nothing would be saved. Nothing was changed. Send a title that WordPress allows for your user.', 'steadhand' ) );
+		}
+
+		if ( 'post_excerpt' === $field ) {
+			return self::invalid( __( 'The excerpt you sent was removed entirely when WordPress filtered it on save, so nothing would be saved. Nothing was changed. Send an excerpt that WordPress allows for your user, or send an empty excerpt to clear it.', 'steadhand' ) );
+		}
+
+		return self::invalid( __( 'The markup you sent was removed entirely when WordPress filtered it on save, so nothing would be saved. Nothing was changed. Send markup that WordPress allows for your user.', 'steadhand' ) );
 	}
 
 	/**
