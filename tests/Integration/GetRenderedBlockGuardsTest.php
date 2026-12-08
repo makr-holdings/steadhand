@@ -60,6 +60,35 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	private const THROWING_BLOCK = 'steadhand/probe-throws';
 
 	/**
+	 * Block that counts its own renders, so a test can see whether its code ran.
+	 */
+	private const COUNTER_BLOCK = 'steadhand/probe-counter';
+
+	/**
+	 * Renders of COUNTER_BLOCK since the last reset.
+	 *
+	 * @var int
+	 */
+	private static int $counter_renders = 0;
+
+	/**
+	 * Block bindings source that counts its own value callbacks, so a test can see whether core called it.
+	 */
+	private const BINDING_SOURCE = 'steadhand/probe-binding';
+
+	/**
+	 * Value callbacks of BINDING_SOURCE since the last reset.
+	 *
+	 * @var int
+	 */
+	private static int $binding_calls = 0;
+
+	/**
+	 * A post type that is registered only while a test creates a post of it, so the post is left with no registered type.
+	 */
+	private const ORPHAN_TYPE = 'steadhand_orphan';
+
+	/**
 	 * Removes the registered meta key, the widget options, the sidebar assignments and the types and taxonomies this
 	 * class registers.
 	 */
@@ -80,6 +109,15 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		}
 		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::THROWING_BLOCK ) ) {
 			unregister_block_type( self::THROWING_BLOCK );
+		}
+		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::COUNTER_BLOCK ) ) {
+			unregister_block_type( self::COUNTER_BLOCK );
+		}
+		if ( null !== get_block_bindings_source( self::BINDING_SOURCE ) ) {
+			unregister_block_bindings_source( self::BINDING_SOURCE );
+		}
+		if ( post_type_exists( self::ORPHAN_TYPE ) ) {
+			unregister_post_type( self::ORPHAN_TYPE );
 		}
 
 		parent::tearDown();
@@ -1876,5 +1914,961 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 		$this->assertSame( 'MISSING', get_option( 'wp_calendar_block_has_published_posts', 'MISSING' ), 'Rendering must not store the option.' );
 		$this->assertStringContainsString( 'CONTROL-NESTED-GROUP-MISSING', $html );
+	}
+
+	/**
+	 * Block markup for a navigation block that holds one item with the given attributes, and a paragraph that must render,
+	 * so an empty render cannot pass by accident.
+	 *
+	 * @param string               $block Block name, e.g. core/navigation-link.
+	 * @param array<string, mixed> $attrs Block attributes.
+	 */
+	private function navigation_with_item( string $block, array $attrs ): string {
+		return '<!-- wp:navigation -->' . "\n" . '<!-- wp:' . substr( $block, strlen( 'core/' ) ) . ' ' . wp_json_encode( $attrs ) . ' /-->' . "\n" . $this->paragraph( 'CONTROL-NAV-ITEM' ) . "\n" . '<!-- /wp:navigation -->';
+	}
+
+	/**
+	 * A post ID that is not in the database: a post created and then deleted.
+	 */
+	private function missing_post_id(): int {
+		$id = $this->admin_post();
+		wp_delete_post( $id, true );
+
+		return $id;
+	}
+
+	/**
+	 * A navigation link to a published post of the non-allowed type is omitted: core would show the link only because the
+	 * post is published, so the label would tell the agent that such a post exists.
+	 */
+	public function test_a_navigation_link_to_a_published_post_the_agent_cannot_read_renders_no_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$html = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-link',
+				array(
+					'label' => 'NAV-SECRET-LABEL-7731',
+					'kind'  => 'post-type',
+					'type'  => self::SECRET_TYPE,
+					'id'    => $secret,
+				)
+			)
+		);
+
+		$this->assertStringNotContainsString( 'NAV-SECRET-LABEL-7731', $html, 'The link to a post the agent cannot read must not render.' );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A navigation link to a published post the agent can read renders its label: the rule removes only what the agent
+	 * could not read.
+	 */
+	public function test_a_navigation_link_to_a_published_post_the_agent_can_read_renders_its_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$post = $this->admin_post(
+			array(
+				'post_type'   => 'post',
+				'post_status' => 'publish',
+			)
+		);
+
+		$html = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-link',
+				array(
+					'label' => 'NAV-ALLOWED-LABEL-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => $post,
+				)
+			)
+		);
+
+		$this->assertStringContainsString( 'NAV-ALLOWED-LABEL-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A link to a post that exists but the agent cannot read renders exactly what a link to a post that does not exist
+	 * renders. The two must not differ, or the output would show whether the ID exists.
+	 */
+	public function test_a_navigation_link_to_an_unreadable_post_renders_the_same_as_a_missing_one(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret  = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+		$missing = $this->missing_post_id();
+
+		$attrs = static fn( int $id ): array => array(
+			'label' => 'NAV-PROBE-LABEL-7731',
+			'kind'  => 'post-type',
+			'type'  => 'post',
+			'id'    => $id,
+		);
+
+		$with_secret = $this->rendered( $this->navigation_with_item( 'core/navigation-link', $attrs( $secret ) ) );
+		$with_gone   = $this->rendered( $this->navigation_with_item( 'core/navigation-link', $attrs( $missing ) ) );
+
+		$this->assertStringNotContainsString( 'NAV-PROBE-LABEL-7731', $with_secret );
+		$this->assertStringNotContainsString( 'NAV-PROBE-LABEL-7731', $with_gone );
+		// Core numbers each navigation block on the page (modal-14, aria-label " 14"), so those numbers are left out.
+		$without_numbers = static fn( string $html ): string => (string) preg_replace( array( '/modal-\d+/', '/aria-label=" \d+"/' ), array( 'modal-N', 'aria-label=" N"' ), $html );
+		$this->assertSame( $without_numbers( $with_gone ), $without_numbers( $with_secret ), 'An unreadable post and a missing post must give the same output.' );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $with_secret );
+	}
+
+	/**
+	 * With type page and no kind, core applies the same check, so a link to an unreadable post is omitted.
+	 */
+	public function test_a_navigation_link_of_type_page_with_no_kind_to_an_unreadable_post_renders_no_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$html = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-link',
+				array(
+					'label' => 'NAV-PAGE-TYPE-LABEL-7731',
+					'type'  => 'page',
+					'id'    => $secret,
+				)
+			)
+		);
+
+		$this->assertStringNotContainsString( 'NAV-PAGE-TYPE-LABEL-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A navigation submenu to a published post the agent cannot read is omitted.
+	 */
+	public function test_a_navigation_submenu_to_a_published_post_the_agent_cannot_read_renders_no_label(): void {
+		$this->require_block( 'core/navigation-submenu' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$html = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-submenu',
+				array(
+					'label' => 'SUBMENU-SECRET-LABEL-7731',
+					'kind'  => 'post-type',
+					'type'  => self::SECRET_TYPE,
+					'id'    => $secret,
+				)
+			)
+		);
+
+		$this->assertStringNotContainsString( 'SUBMENU-SECRET-LABEL-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A navigation submenu to a published page the agent can read renders its label.
+	 */
+	public function test_a_navigation_submenu_to_a_published_page_the_agent_can_read_renders_its_label(): void {
+		$this->require_block( 'core/navigation-submenu' );
+		$this->act_as_agent();
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+			)
+		);
+
+		$html = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-submenu',
+				array(
+					'label' => 'SUBMENU-ALLOWED-LABEL-7731',
+					'kind'  => 'post-type',
+					'type'  => 'page',
+					'id'    => $page,
+				)
+			)
+		);
+
+		$this->assertStringContainsString( 'SUBMENU-ALLOWED-LABEL-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A navigation link with no id (a custom URL) is not a post reference, so it renders as before.
+	 */
+	public function test_a_navigation_link_with_no_id_renders_its_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+
+		$html = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-link',
+				array(
+					'label' => 'CUSTOM-URL-LABEL-7731',
+					'url'   => 'https://example.org/custom-7731',
+				)
+			)
+		);
+
+		$this->assertStringContainsString( 'CUSTOM-URL-LABEL-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * Block markup for a post navigation link with the given attributes, followed by a paragraph that must render.
+	 *
+	 * @param array<string, mixed> $attrs Block attributes, besides the type, which is always previous.
+	 */
+	private function post_navigation_markup( array $attrs ): string {
+		// Core's default type is next, and the fixture neighbour is older, so the block names the previous post. showTitle
+		// prints the neighbour's title, which the tests look for.
+		$json = ' ' . wp_json_encode(
+			array_merge(
+				array(
+					'type'      => 'previous',
+					'showTitle' => true,
+				),
+				$attrs
+			)
+		);
+
+		return '<!-- wp:post-navigation-link' . $json . ' /-->' . "\n\n" . $this->paragraph( 'CONTROL-POST-NAVIGATION' );
+	}
+
+	/**
+	 * Renders a post beside a published neighbour dated before it. Core's post navigation link prints nothing without a
+	 * previous post, so the neighbour is what makes a rendered link visible. When a taxonomy and term are given, both posts
+	 * carry the term, so the neighbour is one that shares it. Returns the HTML.
+	 *
+	 * @param string      $content  Post content.
+	 * @param string|null $taxonomy Taxonomy the neighbour and the post share a term in, or null for no term.
+	 * @param int         $term     Term ID, when a taxonomy is given.
+	 */
+	private function rendered_beside_neighbour( string $content, ?string $taxonomy = null, int $term = 0 ): string {
+		$neighbour = $this->admin_post(
+			array(
+				'post_title' => 'PREV-NEIGHBOUR-TITLE-7731',
+				'post_date'  => '2020-01-01 00:00:00',
+			)
+		);
+		$post      = $this->admin_post( array( 'post_content' => $content ) );
+		if ( null !== $taxonomy ) {
+			wp_set_object_terms( $neighbour, array( $term ), $taxonomy );
+			wp_set_object_terms( $post, array( $term ), $taxonomy );
+		}
+		// Core's post navigation link prints nothing unless the main query is a single post, as on a page view.
+		$this->go_to( get_permalink( $post ) );
+
+		return $this->output( self::TOOL_NAME, array( 'id' => $post ) )['html'];
+	}
+
+	/**
+	 * A post navigation link that names a taxonomy outside the allowlist shows the neighbouring posts that share a term in
+	 * that taxonomy, so it is omitted. The wrapper class is absent.
+	 */
+	public function test_a_post_navigation_link_with_a_taxonomy_outside_the_allowlist_renders_nothing(): void {
+		$this->require_block( 'core/post-navigation-link' );
+		$this->act_as_agent();
+		$this->register_private_taxonomy();
+
+		try {
+			$term = self::factory()->term->create( array( 'taxonomy' => self::PRIVATE_TAXONOMY ) );
+			$html = $this->rendered_beside_neighbour( $this->post_navigation_markup( array( 'taxonomy' => self::PRIVATE_TAXONOMY ) ), self::PRIVATE_TAXONOMY, $term );
+		} finally {
+			unregister_taxonomy( self::PRIVATE_TAXONOMY );
+		}
+
+		$this->assertStringNotContainsString( 'PREV-NEIGHBOUR-TITLE-7731', $html, 'The neighbour that shares the term must not render.' );
+		$this->assertStringNotContainsString( 'wp-block-post-navigation-link', $html );
+		$this->assertStringContainsString( 'CONTROL-POST-NAVIGATION', $html );
+	}
+
+	/**
+	 * A post navigation link with the category taxonomy, which is on the allowlist, is not omitted.
+	 */
+	public function test_a_post_navigation_link_with_the_category_taxonomy_renders(): void {
+		$this->require_block( 'core/post-navigation-link' );
+		$this->act_as_agent();
+
+		$term = self::factory()->term->create( array( 'taxonomy' => 'category' ) );
+		$html = $this->rendered_beside_neighbour( $this->post_navigation_markup( array( 'taxonomy' => 'category' ) ), 'category', $term );
+
+		$this->assertStringContainsString( 'PREV-NEIGHBOUR-TITLE-7731', $html, 'The neighbour sharing the category must render.' );
+		$this->assertStringContainsString( 'wp-block-post-navigation-link', $html );
+		$this->assertStringContainsString( 'CONTROL-POST-NAVIGATION', $html );
+	}
+
+	/**
+	 * A post navigation link with no taxonomy is unchanged, so it is not omitted.
+	 */
+	public function test_a_post_navigation_link_with_no_taxonomy_renders(): void {
+		$this->require_block( 'core/post-navigation-link' );
+		$this->act_as_agent();
+
+		$html = $this->rendered_beside_neighbour( $this->post_navigation_markup( array() ) );
+
+		$this->assertStringContainsString( 'PREV-NEIGHBOUR-TITLE-7731', $html, 'The previous post must render.' );
+		$this->assertStringContainsString( 'wp-block-post-navigation-link', $html );
+		$this->assertStringContainsString( 'CONTROL-POST-NAVIGATION', $html );
+	}
+
+	/**
+	 * A post navigation link whose taxonomy is an array is not a taxonomy name, so it is omitted.
+	 */
+	public function test_a_post_navigation_link_with_a_taxonomy_that_is_an_array_renders_nothing(): void {
+		$this->require_block( 'core/post-navigation-link' );
+		$this->act_as_agent();
+
+		$html = $this->rendered( $this->post_navigation_markup( array( 'taxonomy' => array( 'category' ) ) ) );
+
+		$this->assertStringNotContainsString( 'wp-block-post-navigation-link', $html );
+		$this->assertStringContainsString( 'CONTROL-POST-NAVIGATION', $html );
+	}
+
+	/**
+	 * Renders a query loop as the agent and records the posts_per_page of every WP_Query that runs during the render.
+	 *
+	 * @param string $content Post content.
+	 * @return array{html: string, per_page: array<int, mixed>}
+	 */
+	private function rendered_recording_per_page( string $content ): array {
+		$per_page = array();
+		$record   = static function ( \WP_Query $query ) use ( &$per_page ): void {
+			$per_page[] = $query->get( 'posts_per_page' );
+		};
+
+		add_action( 'pre_get_posts', $record );
+		try {
+			$html = $this->rendered( $content );
+		} finally {
+			remove_action( 'pre_get_posts', $record );
+		}
+
+		return array(
+			'html'     => $html,
+			'per_page' => $per_page,
+		);
+	}
+
+	/**
+	 * A query loop with a perPage far above the cap runs its query with the cap, not the requested count.
+	 */
+	public function test_a_query_loop_with_a_per_page_above_the_cap_runs_with_the_cap(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'CAP-QUERY-TITLE-7731' ) );
+
+		$result = $this->rendered_recording_per_page(
+			$this->query_loop(
+				array(
+					'postType' => 'post',
+					'inherit'  => false,
+					'perPage'  => 100000,
+				)
+			) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-CAP' )
+		);
+
+		$this->assertContains( 100, $result['per_page'], 'The query must run with the cap.' );
+		$this->assertNotContains( 100000, $result['per_page'], 'The requested count must not reach the query.' );
+		$this->assertStringContainsString( 'CONTROL-QUERY-CAP', $result['html'] );
+	}
+
+	/**
+	 * A perPage within the cap is kept as it is.
+	 */
+	public function test_a_query_loop_with_a_per_page_within_the_cap_keeps_it(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'SMALL-QUERY-TITLE-7731' ) );
+
+		$result = $this->rendered_recording_per_page(
+			$this->query_loop(
+				array(
+					'postType' => 'post',
+					'inherit'  => false,
+					'perPage'  => 5,
+				)
+			) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-SMALL' )
+		);
+
+		$this->assertContains( 5, $result['per_page'], 'A perPage within the cap must reach the query unchanged.' );
+		$this->assertStringContainsString( 'SMALL-QUERY-TITLE-7731', $result['html'] );
+		$this->assertStringContainsString( 'CONTROL-QUERY-SMALL', $result['html'] );
+	}
+
+	/**
+	 * Registers the probe block that counts its own renders, and resets the count.
+	 */
+	private function register_counter_block(): void {
+		self::$counter_renders = 0;
+		register_block_type(
+			self::COUNTER_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					++self::$counter_renders;
+
+					return 'COUNTER-BLOCK-OUTPUT';
+				},
+			)
+		);
+	}
+
+	/**
+	 * A widget group holding a navigation submenu that names a post, with a nested navigation (a float id link) inside it.
+	 *
+	 * @param int $id Post ID the submenu names.
+	 */
+	private function submenu_with_inner_navigation( int $id ): string {
+		return '<!-- wp:widget-group --><!-- wp:navigation-submenu ' . wp_json_encode(
+			array(
+				'label' => 'SUB',
+				'kind'  => 'post-type',
+				'type'  => 'post',
+				'id'    => $id,
+			)
+		) . ' --><!-- wp:navigation --><!-- wp:navigation-link {"label":"INNER","kind":"post-type","id":1.5} /--><!-- /wp:navigation --><!-- /wp:navigation-submenu --><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-SUBMENU-INNER' );
+	}
+
+	/**
+	 * Renders a post and returns the HTML and the number of doing_it_wrong_run actions that fired during the render.
+	 *
+	 * @param string $content Post content.
+	 * @return array{html: string, incorrect: int}
+	 */
+	private function rendered_counting_incorrect_usage( string $content ): array {
+		$count  = 0;
+		$record = static function () use ( &$count ): void {
+			++$count;
+		};
+
+		add_action( 'doing_it_wrong_run', $record );
+		try {
+			$html = $this->rendered( $content );
+		} finally {
+			remove_action( 'doing_it_wrong_run', $record );
+		}
+
+		return array(
+			'html'      => $html,
+			'incorrect' => $count,
+		);
+	}
+
+	/**
+	 * A submenu to a published post of a type the agent cannot read, with a nested navigation inside it, runs no more code
+	 * than a submenu to a missing post: the same number of incorrect-usage notices fires in both cases, and the output
+	 * matches. The submenu is omitted before core's render code runs, so the nested link never reaches core's code.
+	 */
+	public function test_a_submenu_with_an_inner_navigation_runs_the_same_for_an_unreadable_post_and_a_missing_one(): void {
+		$this->require_block( 'core/navigation-submenu' );
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret  = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+		$missing = $this->missing_post_id();
+
+		$with_secret = $this->rendered_counting_incorrect_usage( $this->submenu_with_inner_navigation( $secret ) );
+		$with_gone   = $this->rendered_counting_incorrect_usage( $this->submenu_with_inner_navigation( $missing ) );
+
+		$this->assertSame( $with_gone['incorrect'], $with_secret['incorrect'], 'An unreadable post and a missing post must fire the same incorrect-usage notices.' );
+		$this->assertSame( $with_gone['html'], $with_secret['html'], 'An unreadable post and a missing post must give the same output.' );
+		$this->assertStringContainsString( 'CONTROL-SUBMENU-INNER', $with_secret['html'] );
+	}
+
+	/**
+	 * A nested navigation link with a float id that names an unreadable post is omitted: its label does not render, and its
+	 * sibling does. Core's navigation block primes the post cache for every child's id before the children render, and it
+	 * reports a float id as incorrect usage. That notice fires here whatever Steadhand omits, because the navigation block
+	 * itself is not omitted, so the test declares it with setExpectedIncorrectUsage(). If core stops reporting it, this test
+	 * fails and the declaration goes.
+	 */
+	public function test_a_nested_navigation_link_with_a_float_id_of_an_unreadable_post_renders_no_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$this->setExpectedIncorrectUsage( '_get_non_cached_ids' );
+		$html = $this->rendered(
+			'<!-- wp:navigation -->' . "\n" . '<!-- wp:navigation-link ' . wp_json_encode(
+				array(
+					'label' => 'NAV-NESTED-FLOAT-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => $secret + 0.7,
+				)
+			) . ' /-->' . "\n" . $this->paragraph( 'CONTROL-NAV-ITEM' ) . "\n" . '<!-- /wp:navigation -->'
+		);
+
+		$this->assertStringNotContainsString( 'NAV-NESTED-FLOAT-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $html );
+	}
+
+	/**
+	 * A counting block inside a submenu that names an unreadable post never renders, and neither does one under a
+	 * submenu that names a missing post. Its count is zero in both cases. A submenu to a readable page renders it, which
+	 * is the control that shows the counter works. The count there is not pinned: core renders a submenu's children more
+	 * than once in one request.
+	 */
+	public function test_a_block_inside_a_submenu_to_an_unreadable_or_missing_post_runs_no_render(): void {
+		$this->require_block( 'core/navigation-submenu' );
+		$this->register_counter_block();
+		$this->act_as_agent();
+		$secret  = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+		$missing = $this->missing_post_id();
+		$page    = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+			)
+		);
+		$content = static fn( int $id ): string => '<!-- wp:widget-group --><!-- wp:navigation-submenu ' . wp_json_encode(
+			array(
+				'label' => 'SUB',
+				'kind'  => 'post-type',
+				'type'  => 'page',
+				'id'    => $id,
+			)
+		) . ' --><!-- wp:steadhand/probe-counter /--><!-- /wp:navigation-submenu --><!-- /wp:widget-group -->';
+
+		$this->output( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => $content( $secret ) ) ) ) );
+		$unreadable            = self::$counter_renders;
+		self::$counter_renders = 0;
+		$this->output( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => $content( $missing ) ) ) ) );
+		$gone                  = self::$counter_renders;
+		self::$counter_renders = 0;
+		$this->output( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => $content( $page ) ) ) ) );
+		$readable = self::$counter_renders;
+
+		$this->assertSame( 0, $unreadable, 'A block under a submenu to an unreadable post must not render.' );
+		$this->assertSame( 0, $gone, 'A block under a submenu to a missing post must not render.' );
+		$this->assertGreaterThan( 0, $readable, 'Control: a block under a submenu to a readable page renders.' );
+	}
+
+	/**
+	 * The core/latest-posts block with postsToShow of -1, nested in core/navigation or core/widget-group, runs no unbounded query:
+	 * every query recorded during the render, for the post type post, has a count other than -1 and no nopaging, and the
+	 * block's posts are absent.
+	 */
+	public function test_a_latest_posts_block_with_an_unbounded_count_nested_in_a_wrapper_runs_no_unbounded_query(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'NESTED-LATEST-TITLE-7731' ) );
+
+		foreach ( array( 'navigation', 'widget-group' ) as $wrapper ) {
+			$queries = array();
+			$record  = static function ( \WP_Query $query ) use ( &$queries ): void {
+				$queries[] = array(
+					'post_type'      => $query->get( 'post_type' ),
+					'posts_per_page' => $query->get( 'posts_per_page' ),
+					'nopaging'       => $query->get( 'nopaging' ),
+				);
+			};
+
+			add_action( 'pre_get_posts', $record );
+			try {
+				$html = $this->rendered(
+					'<!-- wp:' . $wrapper . ' --><!-- wp:latest-posts {"postsToShow":-1} /--><!-- /wp:' . $wrapper . ' -->' . "\n\n" . $this->paragraph( 'CONTROL-NESTED-LATEST' )
+				);
+			} finally {
+				remove_action( 'pre_get_posts', $record );
+			}
+
+			// Unbounded: a count of -1, or nopaging with no positive count. Core's navigation block runs its own queries during
+			// the render, and one of them sets nopaging with a positive count or none, so only a query with no bound is refused.
+			foreach ( $queries as $query ) {
+				$count     = $query['posts_per_page'];
+				$unbounded = -1 === $count || ( ! empty( $query['nopaging'] ) && ( ! is_numeric( $count ) || $count < 1 ) );
+				$this->assertFalse( $unbounded, "A $wrapper wrapper must not run an unbounded query." );
+			}
+			$this->assertStringNotContainsString( 'NESTED-LATEST-TITLE-7731', $html, "A latest-posts block with -1 inside $wrapper must render nothing of its posts." );
+			$this->assertStringContainsString( 'CONTROL-NESTED-LATEST', $html );
+		}
+	}
+
+	/**
+	 * The render_callback of every registered block type is the same object after a render as before it, including a
+	 * render that throws. The render wrapper is removed on every exit path.
+	 */
+	public function test_every_render_callback_is_restored_after_a_render_and_after_a_throw(): void {
+		$this->act_as_agent();
+		$this->register_counter_block();
+		register_block_type(
+			self::THROWING_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					throw new \RuntimeException( 'PROBE-RESTORE-THROW' );
+				},
+			)
+		);
+		$before = $this->render_callbacks();
+
+		$this->rendered( '<!-- wp:navigation --><!-- wp:latest-posts /--><!-- /wp:navigation -->' . "\n\n" . $this->paragraph( 'CONTROL-RESTORE' ) );
+		$this->assertSame( $before, $this->render_callbacks(), 'Every render_callback must be restored after a render.' );
+
+		$this->tool_result( self::TOOL_NAME, array( 'id' => $this->admin_post( array( 'post_content' => '<!-- wp:' . self::THROWING_BLOCK . ' /-->' ) ) ) );
+		$this->assertSame( $before, $this->render_callbacks(), 'Every render_callback must be restored after a render that throws.' );
+	}
+
+	/**
+	 * The render_callback of every registered block type, keyed by block name.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function render_callbacks(): array {
+		$callbacks = array();
+		foreach ( \WP_Block_Type_Registry::get_instance()->get_all_registered() as $name => $type ) {
+			$callbacks[ $name ] = $type->render_callback;
+		}
+
+		return $callbacks;
+	}
+
+	/**
+	 * Registers the probe binding source, which counts its value callbacks and returns a marker URL.
+	 */
+	private function register_probe_binding(): void {
+		self::$binding_calls = 0;
+		register_block_bindings_source(
+			self::BINDING_SOURCE,
+			array(
+				'label'              => 'Steadhand probe',
+				'get_value_callback' => static function (): string {
+					++self::$binding_calls;
+
+					return 'PROBE-BOUND-URL-7731';
+				},
+			)
+		);
+	}
+
+	/**
+	 * A navigation link bound to core/post-data, nested in a widget group, whose id names a post. With an id of a post
+	 * whose post type has since been unregistered, core's binding callback reports incorrect usage in map_meta_cap. With a
+	 * missing id it reports nothing. Steadhand's binding guard keeps core from calling the source at all, so both give the
+	 * same notices (none) and the same output.
+	 */
+	public function test_a_navigation_link_bound_to_post_data_gives_the_same_notices_for_an_orphaned_type_and_a_missing_id(): void {
+		$this->require_block( 'core/widget-group' );
+		$this->require_block( 'core/navigation-link' );
+		$this->require_binding_source( 'core/post-data' );
+		wp_set_current_user( $this->admin_id() );
+		// The post is made of the ordinary type, then moved to a type that is not registered, which is the state the
+		// binding sees: a post whose type no longer exists.
+		$orphan = $this->admin_post( array( 'post_status' => 'publish' ) );
+		set_post_type( $orphan, self::ORPHAN_TYPE );
+		$missing = $this->missing_post_id();
+		$this->act_as_agent();
+
+		$link = fn( int $id ): string => '<!-- wp:widget-group --><!-- wp:navigation-link ' . wp_json_encode(
+			array(
+				'label'    => 'ORPHAN-LINK-7731',
+				'kind'     => 'post-type',
+				'type'     => 'post',
+				'id'       => $id,
+				'metadata' => array(
+					'bindings' => array(
+						'url' => array(
+							'source' => 'core/post-data',
+							'args'   => array( 'field' => 'link' ),
+						),
+					),
+				),
+			)
+		) . ' /--><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-ORPHAN-LINK' );
+
+		$with_orphan = $this->rendered_counting_incorrect_usage( $link( $orphan ) );
+		$with_gone   = $this->rendered_counting_incorrect_usage( $link( $missing ) );
+
+		$this->assertSame( 0, $with_orphan['incorrect'], 'A binding on an orphaned post type must report no incorrect usage.' );
+		$this->assertSame( 0, $with_gone['incorrect'], 'A binding on a missing id must report no incorrect usage.' );
+		$this->assertSame( $with_gone['html'], $with_orphan['html'], 'An orphaned post type and a missing id must give the same output.' );
+		$this->assertStringContainsString( 'CONTROL-ORPHAN-LINK', $with_orphan['html'] );
+	}
+
+	/**
+	 * A probe binding on the url of a navigation link nested in a widget group is never evaluated, for a readable post and
+	 * for an unreadable one. The readable link still renders its label: the control shows the link itself is not dropped.
+	 */
+	public function test_a_probe_binding_on_a_nested_navigation_link_is_not_evaluated_for_a_readable_or_unreadable_id(): void {
+		$this->require_block( 'core/widget-group' );
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$this->register_probe_binding();
+		$readable = $this->admin_post(
+			array(
+				'post_type'   => 'post',
+				'post_status' => 'publish',
+			)
+		);
+		$secret   = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$link = fn( int $id, string $label ): string => '<!-- wp:widget-group --><!-- wp:navigation-link ' . wp_json_encode(
+			array(
+				'label'    => $label,
+				'kind'     => 'post-type',
+				'type'     => 'post',
+				'id'       => $id,
+				'metadata' => array(
+					'bindings' => array(
+						'url' => array( 'source' => self::BINDING_SOURCE ),
+					),
+				),
+			)
+		) . ' /--><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-PROBE-NESTED' );
+
+		$readable_html = $this->rendered( $link( $readable, 'PROBE-READABLE-7731' ) );
+		$this->assertSame( 0, self::$binding_calls, 'The probe source must not be called for a readable id.' );
+		$this->assertStringContainsString( 'PROBE-READABLE-7731', $readable_html );
+
+		$secret_html = $this->rendered( $link( $secret, 'PROBE-SECRET-7731' ) );
+		$this->assertSame( 0, self::$binding_calls, 'The probe source must not be called for an unreadable id.' );
+		$this->assertStringNotContainsString( 'PROBE-SECRET-7731', $secret_html );
+		$this->assertStringNotContainsString( 'PROBE-BOUND-URL-7731', $readable_html . $secret_html );
+	}
+
+	/**
+	 * Documents the cost of the binding guard: a navigation link at the top level, inside core/navigation and not omitted,
+	 * renders its stored url, and the probe source's value is not applied. The probe source is not called either.
+	 */
+	public function test_a_bound_navigation_link_renders_its_stored_url_because_bindings_on_navigation_items_are_not_applied(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$this->register_probe_binding();
+
+		$html = $this->rendered(
+			'<!-- wp:navigation --><!-- wp:navigation-link ' . wp_json_encode(
+				array(
+					'label'    => 'PROBE-TOP-LABEL-7731',
+					'url'      => 'https://example.org/stored-7731',
+					'metadata' => array(
+						'bindings' => array(
+							'url' => array( 'source' => self::BINDING_SOURCE ),
+						),
+					),
+				)
+			) . ' /--><!-- /wp:navigation -->' . "\n\n" . $this->paragraph( 'CONTROL-PROBE-TOP' )
+		);
+
+		$this->assertSame( 0, self::$binding_calls, 'The probe source must not be called for a navigation item.' );
+		$this->assertStringContainsString( 'PROBE-TOP-LABEL-7731', $html );
+		$this->assertStringContainsString( 'https://example.org/stored-7731', $html, 'The stored url must render.' );
+		$this->assertStringNotContainsString( 'PROBE-BOUND-URL-7731', $html );
+	}
+
+	/**
+	 * A query loop with perPage 0 runs with the site's posts_per_page setting, as the front end does, not with the cap.
+	 */
+	public function test_a_query_loop_with_a_per_page_of_zero_runs_with_the_site_setting(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'ZERO-QUERY-TITLE-7731' ) );
+		$previous = get_option( 'posts_per_page' );
+		update_option( 'posts_per_page', 7 );
+
+		try {
+			$result = $this->rendered_recording_per_page(
+				$this->query_loop(
+					array(
+						'postType' => 'post',
+						'inherit'  => false,
+						'perPage'  => 0,
+					)
+				) . "\n\n" . $this->paragraph( 'CONTROL-QUERY-ZERO' )
+			);
+		} finally {
+			update_option( 'posts_per_page', $previous );
+		}
+
+		$this->assertContains( 7, $result['per_page'], 'A perPage of 0 must run with the site setting.' );
+		$this->assertNotContains( 0, $result['per_page'], 'A perPage of 0 must not reach the query.' );
+		$this->assertStringContainsString( 'CONTROL-QUERY-ZERO', $result['html'] );
+	}
+
+	/**
+	 * A latest-posts block with postsToShow of -1 or 100000 is omitted, because core passes the count straight to
+	 * posts_per_page. The title of an allowed post stays out, and a control paragraph in the same post still renders.
+	 *
+	 * @param string $posts_to_show Attribute value as JSON, e.g. -1.
+	 */
+	private function latest_posts_with_count_is_omitted( string $posts_to_show ): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'LATEST-COUNT-TITLE-7731' ) );
+
+		$html = $this->rendered( '<!-- wp:latest-posts {"postsToShow":' . $posts_to_show . '} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-COUNT' ) );
+
+		$this->assertStringNotContainsString( 'LATEST-COUNT-TITLE-7731', $html, "postsToShow $posts_to_show must omit the block." );
+		$this->assertStringNotContainsString( 'wp-block-latest-posts', $html );
+		$this->assertStringContainsString( 'CONTROL-LATEST-COUNT', $html );
+	}
+
+	/**
+	 * A postsToShow of -1 would load every post, so the block is omitted.
+	 */
+	public function test_a_latest_posts_block_with_a_posts_to_show_of_minus_one_renders_nothing(): void {
+		$this->latest_posts_with_count_is_omitted( '-1' );
+	}
+
+	/**
+	 * A postsToShow above the cap is omitted.
+	 */
+	public function test_a_latest_posts_block_with_a_posts_to_show_of_one_hundred_thousand_renders_nothing(): void {
+		$this->latest_posts_with_count_is_omitted( '100000' );
+	}
+
+	/**
+	 * A postsToShow within the cap renders its posts.
+	 */
+	public function test_a_latest_posts_block_with_a_posts_to_show_of_three_renders_its_posts(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'LATEST-SMALL-TITLE-7731' ) );
+
+		$html = $this->rendered( '<!-- wp:latest-posts {"postsToShow":3} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-SMALL' ) );
+
+		$this->assertStringContainsString( 'LATEST-SMALL-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-LATEST-SMALL', $html );
+	}
+
+	/**
+	 * A navigation link whose id is a numeric string, or a float with the post's ID as its whole part, names the same
+	 * unreadable post. Core reads both as that ID, so both are omitted like the integer form.
+	 */
+	public function test_a_navigation_link_with_a_numeric_string_or_float_id_of_an_unreadable_post_renders_no_label(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$as_string = $this->rendered(
+			$this->navigation_with_item(
+				'core/navigation-link',
+				array(
+					'label' => 'NAV-STRING-ID-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => (string) $secret,
+				)
+			)
+		);
+		// Top level, not inside core/navigation: pre_render_block omits the link before core's render code can call get_post()
+		// with a float, which core reports as incorrect usage.
+		$as_float = $this->rendered(
+			'<!-- wp:navigation-link ' . wp_json_encode(
+				array(
+					'label' => 'NAV-FLOAT-ID-7731',
+					'kind'  => 'post-type',
+					'type'  => 'post',
+					'id'    => $secret + 0.7,
+				)
+			) . ' /-->' . "\n\n" . $this->paragraph( 'CONTROL-NAV-ITEM' )
+		);
+
+		$this->assertStringNotContainsString( 'NAV-STRING-ID-7731', $as_string, 'A numeric string id of an unreadable post must omit the link.' );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $as_string );
+		$this->assertStringNotContainsString( 'NAV-FLOAT-ID-7731', $as_float, 'A float id of an unreadable post must omit the link.' );
+		$this->assertStringContainsString( 'CONTROL-NAV-ITEM', $as_float );
+	}
+
+	/**
+	 * The clamp for each value a query can carry, checked on the method directly. A count that is absent, below 1 or not
+	 * numeric runs with the site's posts_per_page setting, as WP_Query would use it. The chosen count is then capped: a
+	 * value from 1 to 100 is kept as an integer, and anything else (above the cap, or a site setting below 1 or above
+	 * the cap) becomes 100. nopaging is cleared.
+	 */
+	public function test_the_query_cap_keeps_one_to_one_hundred_and_caps_every_other_value(): void {
+		$method = new \ReflectionMethod( \Steadhand\Abilities\GetRendered::class, 'query_loop_query_vars' );
+
+		$previous = get_option( 'posts_per_page' );
+		update_option( 'posts_per_page', 7 );
+		try {
+			// A count of 0, a negative number, a non-numeric value or no value runs with the site's setting (7 here).
+			$cases = array(
+				array( 0, 7 ),
+				array( -1, 7 ),
+				array( 0.5, 7 ),
+				array( 'abc', 7 ),
+				array( 'NaN', 7 ),
+				array( 100000, 100 ),
+				array( 100.5, 100 ),
+				array( 1, 1 ),
+				array( '5', 5 ),
+				array( 100, 100 ),
+			);
+			foreach ( $cases as [ $input, $expected ] ) {
+				$result = $method->invoke( null, array( 'posts_per_page' => $input ) );
+				$this->assertSame( $expected, $result['posts_per_page'], 'posts_per_page ' . (string) $input . ' must become ' . $expected . '.' );
+			}
+
+			$absent = $method->invoke( null, array( 'post_type' => 'post' ) );
+			$this->assertSame( 7, $absent['posts_per_page'], 'A query with no posts_per_page runs with the site setting.' );
+
+			// The site setting itself goes through the same cap: below 1 or above 100 becomes 100.
+			update_option( 'posts_per_page', -1 );
+			$this->assertSame( 100, $method->invoke( null, array() )['posts_per_page'], 'A site setting of -1 must become 100.' );
+			$this->assertSame( 100, $method->invoke( null, array( 'posts_per_page' => -1 ) )['posts_per_page'], 'A count of -1 with a site setting of -1 must become 100.' );
+			update_option( 'posts_per_page', 500 );
+			$this->assertSame( 100, $method->invoke( null, array() )['posts_per_page'], 'A site setting of 500 must become 100.' );
+		} finally {
+			update_option( 'posts_per_page', $previous );
+		}
+
+		$paged = $method->invoke(
+			null,
+			array(
+				'posts_per_page' => 5,
+				'nopaging'       => true,
+			)
+		);
+		$this->assertFalse( $paged['nopaging'], 'nopaging must be cleared.' );
 	}
 }
