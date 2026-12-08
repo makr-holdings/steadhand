@@ -47,6 +47,8 @@ final class RequirementsTest extends TestCase {
 	}
 
 	public function test_notice_names_what_is_missing_for_users_who_can_fix_it(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
 		ob_start();

@@ -87,18 +87,18 @@ final class MultisiteAgentIdentityTest extends TestCase {
 		$this->assertTrue( Agents::holds_agent_role( $user ) );
 	}
 
-	public function test_a_role_on_another_site_makes_an_agent_mixed_on_the_network(): void {
+	public function test_a_role_on_another_site_is_not_an_agent_but_is_still_locked_on_the_network(): void {
 		Agents::set_network_for_tests( true );
 		$user = $this->agent_elsewhere();
 		update_user_meta( $user->ID, $GLOBALS['wpdb']->base_prefix . '3_capabilities', array( 'editor' => true ) );
 		clean_user_cache( $user->ID );
 
-		$this->assertFalse( Agents::is_agent( $user ), 'An agent that is an editor on another site is not a dedicated agent.' );
+		$this->assertFalse( Agents::is_agent( $user ), 'Connection is refused for an agent with another role on some site.' );
 		$this->assertTrue( Agents::holds_agent_role( $user ) );
-		$this->assertFalse( Agents::is_locked_agent( $user ) );
+		$this->assertTrue( Agents::is_locked_agent( $user ), 'Lockdown treats every non-super-admin holder as an agent.' );
 	}
 
-	public function test_a_plain_capability_on_another_site_counts_as_another_role(): void {
+	public function test_a_plain_capability_on_another_site_is_not_an_agent_but_is_locked(): void {
 		Agents::set_network_for_tests( true );
 		$user = $this->user_with_map(
 			2,
@@ -108,8 +108,18 @@ final class MultisiteAgentIdentityTest extends TestCase {
 			)
 		);
 
-		$this->assertFalse( Agents::is_agent( $user ), 'The stricter reading: any truthy key that is not a steadhand_* capability counts.' );
+		$this->assertFalse( Agents::is_agent( $user ), 'Connection: any truthy key that is not a steadhand_* capability counts.' );
 		$this->assertTrue( Agents::holds_agent_role( $user ) );
+		$this->assertTrue( Agents::is_locked_agent( $user ), 'Lockdown: a plain capability does not unlock the user.' );
+	}
+
+	public function test_an_agent_key_with_a_false_value_on_another_site_is_held_and_locked(): void {
+		Agents::set_network_for_tests( true );
+		$user = $this->user_with_map( 2, array( Roles::ROLE => false ) );
+
+		$this->assertTrue( Agents::holds_agent_role( $user ), 'Core treats a key that is a role name as a role, whatever its value.' );
+		$this->assertTrue( Agents::is_locked_agent( $user ) );
+		$this->assertTrue( Agents::is_agent( $user ), 'The strict reading counts the key whatever its value; Server::can_connect() still refuses on a network.' );
 	}
 
 	public function test_steadhand_capabilities_on_another_site_do_not_make_an_agent_mixed(): void {
@@ -126,7 +136,7 @@ final class MultisiteAgentIdentityTest extends TestCase {
 		$this->assertTrue( Agents::is_agent( $user ) );
 	}
 
-	public function test_a_falsy_role_on_another_site_is_not_a_role(): void {
+	public function test_a_falsy_non_agent_key_on_another_site_is_not_a_role(): void {
 		Agents::set_network_for_tests( true );
 		$user = $this->user_with_map(
 			2,
@@ -253,5 +263,26 @@ final class MultisiteAgentIdentityTest extends TestCase {
 
 		$this->assertGreaterThan( 0, $reads, 'The network check reads the capability maps from user meta.' );
 		$this->assertLessThanOrEqual( 5, $reads, 'A fixed handful of cached reads, not one query per site.' );
+	}
+
+	/**
+	 * The seam is a no-op unless STEADHAND_TESTING is true: the private store is never reached with testing off.
+	 */
+	public function test_the_network_seam_stores_nothing_when_testing_is_off(): void {
+		Agents::set_network_for_tests( null );
+		$store = new \ReflectionMethod( Agents::class, 'store_test_network' );
+		$store->invoke( null, false, true );
+
+		$this->assertSame( is_multisite(), Agents::is_network(), 'Without testing the network is what WordPress reports.' );
+	}
+
+	/**
+	 * The seam takes effect when testing is on, which is the case in this suite (tests/bootstrap.php defines STEADHAND_TESTING).
+	 */
+	public function test_the_network_seam_takes_effect_when_testing_is_on(): void {
+		$this->assertTrue( defined( 'STEADHAND_TESTING' ) && true === STEADHAND_TESTING );
+		Agents::set_network_for_tests( true );
+
+		$this->assertTrue( Agents::is_network() );
 	}
 }

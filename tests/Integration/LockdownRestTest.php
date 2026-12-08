@@ -160,6 +160,8 @@ final class LockdownRestTest extends TestCase {
 	 * /Steadhand/MCP reaches the Steadhand endpoint and must stay allowed for the agent.
 	 */
 	public function test_a_differently_cased_steadhand_route_reaches_the_endpoint(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$response = $this->request( 'POST', '/Steadhand/MCP', $this->initialize_body() );
@@ -171,6 +173,8 @@ final class LockdownRestTest extends TestCase {
 	 * The one route an agent may use still works, and the tool call behind it runs end to end.
 	 */
 	public function test_agent_still_reaches_the_steadhand_endpoint_and_calls_the_tool(): void {
+		$this->require_single_site();
+
 		wp_set_current_user( $this->make_agent() );
 
 		$this->assertSame( 200, $this->request( 'POST', self::ROUTE, $this->initialize_body() )->get_status() );
@@ -200,6 +204,8 @@ final class LockdownRestTest extends TestCase {
 	 * leaves core REST alone for it (it is refused from Steadhand by the transport gate instead).
 	 */
 	public function test_mixed_role_administrator_is_not_blocked_at_users_me(): void {
+		$this->require_single_site();
+
 		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
 		get_userdata( $admin_id )->add_role( Roles::ROLE );
 		wp_set_current_user( $admin_id );
@@ -304,6 +310,8 @@ final class LockdownRestTest extends TestCase {
 	 * own route, and the tool call behind it runs end to end.
 	 */
 	public function test_the_steadhand_endpoint_still_works_with_the_later_filters_present(): void {
+		$this->require_single_site();
+
 		add_filter( 'rest_pre_dispatch', array( $this, 'cancel_block' ), 10, 3 );
 		add_filter( 'rest_pre_dispatch', array( $this, 'drop_wp_error' ), 5, 3 );
 		wp_set_current_user( $this->make_agent() );

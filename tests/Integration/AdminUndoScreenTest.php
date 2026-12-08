@@ -149,6 +149,8 @@ final class AdminUndoScreenTest extends PostWriteTestCase {
 	}
 
 	public function test_the_undo_button_shows_for_an_entry_the_administrator_may_undo(): void {
+		$this->require_single_site();
+
 		$post  = $this->admin_post();
 		$entry = $this->undoable_row( $post );
 
@@ -161,7 +163,27 @@ final class AdminUndoScreenTest extends PostWriteTestCase {
 		$this->assertStringContainsString( 'Puts the post&#039;s title, content and excerpt back', $html );
 	}
 
+	/**
+	 * On a multisite network the undo does not run (SPEC D13), so the screen shows no Undo button.
+	 */
+	public function test_the_undo_button_is_not_shown_on_a_network(): void {
+		$post  = $this->admin_post();
+		$entry = $this->undoable_row( $post );
+
+		\Steadhand\Agents::set_network_for_tests( true );
+		try {
+			$html = $this->render_as( $this->admin_id(), $this->entry_query( $entry ) );
+		} finally {
+			\Steadhand\Agents::set_network_for_tests( null );
+		}
+
+		$this->assertStringNotContainsString( 'Undo this change', $html );
+		$this->assertStringNotContainsString( 'name="action" value="' . UndoHandler::ACTION . '"', $html );
+	}
+
 	public function test_the_nonce_is_bound_to_the_entry_it_was_made_for(): void {
+		$this->require_single_site();
+
 		$post  = $this->admin_post();
 		$entry = $this->undoable_row( $post );
 
@@ -307,6 +329,8 @@ final class AdminUndoScreenTest extends PostWriteTestCase {
 	}
 
 	public function test_an_administrator_who_also_holds_the_agent_role_sees_the_log_but_no_undo_button(): void {
+		$this->require_single_site();
+
 		$post  = $this->admin_post();
 		$entry = $this->undoable_row( $post );
 

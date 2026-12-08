@@ -112,9 +112,10 @@ final class MultisiteRefusalTest extends TestCase {
 		$this->assertSame( self::NETWORK_MESSAGE, $result->get_error_message() );
 	}
 
-	public function test_the_notice_is_shown_to_an_administrator_on_a_network(): void {
+	public function test_the_notice_says_agent_credentials_are_refused_everywhere_when_steadhand_is_network_active(): void {
 		Agents::set_network_for_tests( true );
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		update_site_option( 'active_sitewide_plugins', array( plugin_basename( STEADHAND_FILE ) => time() ) );
 
 		ob_start();
 		Requirements::render_network_notice();
@@ -123,6 +124,29 @@ final class MultisiteRefusalTest extends TestCase {
 		$this->assertStringContainsString( 'notice-warning', $html );
 		$this->assertStringContainsString( 'Steadhand does not run on a multisite network', $html );
 		$this->assertStringContainsString( 'agent credentials are refused on every site of the network', $html );
+	}
+
+	public function test_the_notice_says_agent_credentials_are_refused_only_where_steadhand_is_active_when_it_is_not_network_active(): void {
+		Agents::set_network_for_tests( true );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		delete_site_option( 'active_sitewide_plugins' );
+
+		ob_start();
+		Requirements::render_network_notice();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringContainsString( 'Steadhand does not run on a multisite network', $html );
+		$this->assertStringContainsString( 'Agent credentials are refused only on sites where Steadhand is active', $html );
+		$this->assertStringContainsString( 'Network-activate Steadhand, or revoke the agents', $html );
+		$this->assertStringNotContainsString( 'on every site of the network', $html );
+	}
+
+	public function test_network_active_is_read_from_the_site_option_on_any_install(): void {
+		delete_site_option( 'active_sitewide_plugins' );
+		$this->assertFalse( Requirements::active_network_wide() );
+
+		update_site_option( 'active_sitewide_plugins', array( plugin_basename( STEADHAND_FILE ) => time() ) );
+		$this->assertTrue( Requirements::active_network_wide() );
 	}
 
 	public function test_the_notice_is_not_shown_to_a_user_who_cannot_manage_options(): void {
@@ -162,5 +186,26 @@ final class MultisiteRefusalTest extends TestCase {
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
 		$this->assertFalse( $this->server()->can_connect() );
+	}
+
+	/**
+	 * The undo is refused on a network before its input is checked, and before any log row is written (SPEC D13). An input that
+	 * would be refused on a single site gets the network refusal here, and the log gains no row.
+	 */
+	public function test_the_undo_is_refused_on_a_network_before_its_input_is_checked_and_writes_no_row(): void {
+		Agents::set_network_for_tests( true );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		global $wpdb;
+		$table  = \Steadhand\Log\Schema::table();
+		$before = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Fixed table name in a test.
+
+		$result = $this->pipeline()->run_admin( new UndoEntry( new DbLogger() ), array( 'id' => 'not-a-number' ) );
+
+		$after = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Fixed table name in a test.
+
+		$this->assertInstanceOf( WP_Error::class, $result );
+		$this->assertSame( self::NETWORK_MESSAGE, $result->get_error_message(), 'The network refusal comes before the input check.' );
+		$this->assertSame( $before, $after, 'A refused undo on a network writes no log row.' );
 	}
 }

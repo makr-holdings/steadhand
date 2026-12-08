@@ -44,11 +44,12 @@ defined( 'ABSPATH' ) || exit;
  * agent, and only while core routes it there. The rules are registered by Plugin::boot() before its requirements
  * check, so they apply even when the MCP Adapter or the Abilities API is missing. No filter, option or setting widens them.
  *
- * Multisite (SPEC §4.1, D13). An agent's application password and account password work on every site of a network, so the
- * roles are read from every site's capability map (Agents::is_agent()), not from the current site alone. An agent whose role is
- * on another site is a pure agent here as well, and every rule above applies to it. On a network, a user whose capability maps
- * cannot be read is blocked by these rules too, unless it is a super admin (Agents::is_locked_agent()). Connection to Steadhand
- * is refused everywhere on a network (Server::can_connect(), Pipeline::authorize()).
+ * Multisite (SPEC §4.1, D13). An agent's application password and account password work on every site of a network, so an
+ * agent role on any site counts everywhere. On a network a locked user is every user that holds the agent role on any site
+ * (Agents::holds_agent_role()) and is not a super admin (Agents::is_locked_agent()). Only super admins can be mixed-role users
+ * there. Connection to Steadhand is refused everywhere on a network (Server::can_connect(), Pipeline::authorize()). So a locked
+ * agent keeps no identity on any route, the Steadhand route included, and an application password of a locked agent gets the
+ * same refusal from every address.
  */
 final class Lockdown {
 
@@ -125,13 +126,18 @@ final class Lockdown {
 		}
 
 		$decision = IpAllowlist::evaluate( $user->ID );
-		if ( $decision['allowed'] ) {
+		if ( $decision['allowed'] && ! Agents::is_network() ) {
 			return;
 		}
 
+		// On a network nothing connects, so the address decides nothing: every application password of a locked agent gets the same
+		// refusal, whatever the address. The response then does not show whether the address is on the list. The report is made only
+		// for an address that is not listed.
 		$wrong = self::wrong_password_error();
 		$error->add( $wrong->get_error_code(), $wrong->get_error_message() );
-		self::report_ip_refusal( $user->ID, $decision['ip'] );
+		if ( ! $decision['allowed'] ) {
+			self::report_ip_refusal( $user->ID, $decision['ip'] );
+		}
 	}
 
 	/**
@@ -172,6 +178,11 @@ final class Lockdown {
 		}
 
 		if ( Agents::is_locked_agent( $user ) ) {
+			// On a network nothing connects, so a locked agent keeps no identity on any route, the Steadhand route included (SPEC D13).
+			if ( Agents::is_network() ) {
+				return 0;
+			}
+
 			if ( ! self::authenticated_with_own_application_password( $user->ID ) || ! self::is_steadhand_rest_request() ) {
 				return 0;
 			}

@@ -42,6 +42,16 @@ abstract class TestCase extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Skips the test on a real multisite network. Steadhand does not connect there (SPEC D13), so a test that expects an agent to
+	 * connect, or a Steadhand ability to run, needs a single site.
+	 */
+	protected function require_single_site(): void {
+		if ( is_multisite() ) {
+			$this->markTestSkipped( 'Steadhand does not connect on a multisite network (SPEC D13); this test needs a single site.' );
+		}
+	}
+
+	/**
 	 * Creates an application password for a user and returns the plain password and its UUID.
 	 *
 	 * @param int    $user_id User ID.

@@ -583,6 +583,12 @@ final class Pipeline {
 			throw new \LogicException( 'run_admin() takes only an AdminAction ability.' );
 		}
 
+		// On a multisite network the undo does not run (SPEC D13). This is checked before the input and before any log row is
+		// written: an administrator's undo on a network is refused without a row, because nothing was attempted on any post.
+		if ( Agents::is_network() ) {
+			return $this->network_refusal();
+		}
+
 		try {
 			$prepared = self::prepare_input( $ability, $input );
 		} catch ( \Throwable ) {
@@ -636,11 +642,6 @@ final class Pipeline {
 	 * @return bool|\WP_Error True when the caller may proceed, otherwise a steadhand_forbidden WP_Error with one fixed text.
 	 */
 	private function authorize_admin_caller(): bool|\WP_Error {
-		// The undo does not run on a multisite network either (SPEC D13), whoever asks.
-		if ( Agents::is_network() ) {
-			return $this->network_refusal();
-		}
-
 		$user = wp_get_current_user();
 		if ( ! $user->exists() || ! current_user_can( 'manage_options' ) || Agents::holds_agent_role( $user ) ) {
 			return $this->forbidden( __( 'Only an administrator who does not hold the Steadhand agent role may do this. Nothing was changed.', 'steadhand' ) );
