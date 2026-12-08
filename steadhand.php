@@ -10,6 +10,7 @@
  * @wordpress-plugin
  * Plugin Name:       Steadhand – Secure AI Agent Access for WordPress
  * Plugin URI:        https://github.com/makr-holdings/steadhand
+ * Update URI:        https://github.com/makr-holdings/steadhand
  * Description:       Lets AI agents work on your site safely over MCP: least-privilege agent users, guardrails against site-breaking writes, and an audit trail with undo.
  * Version:           0.5.1
  * Requires at least: 6.9

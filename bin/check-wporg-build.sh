@@ -16,7 +16,10 @@
 #   3. Files: only the extensions in ALLOWED_EXTENSIONS (plus LICENSE with no extension);
 #      no archives by name or by content; allowed files contain no NUL byte and are valid UTF-8.
 #   4. Names and locations of dev-only updater files and dev/test tooling.
-#   5. Content: every pattern in CONTENT_PATTERNS is searched with grep -a in every file.
+#   5. Update URI: the top-level steadhand.php has no Update URI header, of any value. WordPress.org
+#      refuses the header, so bin/build.sh removes it from the WordPress.org build. The match is any line
+#      with "update", optional spaces, and "uri", in any case (WordPress reads headers case-insensitively).
+#   6. Content: every pattern in CONTENT_PATTERNS is searched with grep -a in every file.
 #      The top-level steadhand.php may contain the lines in EXEMPT_LINES, each at most once.
 
 set -euo pipefail
@@ -309,6 +312,15 @@ if [[ -f "$exempt_file" ]]; then
 			fi
 		done
 	done <"$exempt_file"
+fi
+
+# --- Update URI header ------------------------------------------------------
+# Only the top-level steadhand.php is checked, and any value fails: the WordPress.org build has no such
+# header. The line numbers are reported; the value is not printed.
+if [[ -f "$root/steadhand.php" ]]; then
+	while IFS= read -r hit; do
+		add_problem "Update URI header in ${exempt_rel}:${hit%%:*} (the WordPress.org build must not have one; WordPress.org refuses it)"
+	done < <(grep -inE -- 'update[[:space:]]*uri' "$root/steadhand.php" || true)
 fi
 
 # --- Content ----------------------------------------------------------------

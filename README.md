@@ -319,8 +319,8 @@ The optional version must match the `Version:` header in `steadhand.php`, with o
 
 Each build writes one zip into `build/`:
 
-- `build/steadhand-dev-X.Y.Z.zip`: includes the dev-only updater in `includes/Dev/`. For internal sites only.
-- `build/steadhand-X.Y.Z.zip`: the WordPress.org build. It has no `includes/Dev/` folder and no update-checker code.
+- `build/steadhand-dev-X.Y.Z.zip`: includes the dev-only updater in `includes/Dev/`, and its `steadhand.php` has an `Update URI` header pointing at this repository. For internal sites only.
+- `build/steadhand-X.Y.Z.zip`: the WordPress.org build. It has no `includes/Dev/` folder, no update-checker code and no `Update URI` header, because WordPress.org refuses that header.
 
 Both builds leave out the files listed in `.distignore`. The version comes from the `Version:` header in `steadhand.php`, which must match `STEADHAND_VERSION`. A build that fails at any step leaves no zip or stage directory behind. A symbolic link at `build/` or `build/<variant>` refuses the build before anything is removed through it.
 

@@ -17,7 +17,9 @@
 # The whole-zip check compares, for every file the zip holds, its bytes with its HEAD blob (except
 # generated files), and its mode (directories 755; files 644, or 755 when HEAD tracks 100755). It
 # also compares wporg's composer.json with HEAD's after removing the dev-updater script (as decoded
-# JSON). Generated files are NOT compared with HEAD: the contents of vendor/ (and includes/Dev/vendor/
+# JSON), and wporg's steadhand.php with HEAD's after removing exactly one Update URI line (the dev
+# zip's steadhand.php equals HEAD's blob). The Update URI header cases check that a commit without
+# the header, with it twice, or with another value, is refused by both variants. Generated files are NOT compared with HEAD: the contents of vendor/ (and includes/Dev/vendor/
 # in dev) are written by composer in the stage. For wporg, the top level of vendor/ must be exactly
 # autoload.php and composer. The version is read from the template's steadhand.php, so the test
 # follows a version bump.
@@ -34,6 +36,9 @@ unset CI GITHUB_ACTIONS
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd -- "$script_dir/.." && pwd -P)
+
+# The Update URI header line that bin/build.sh expects in steadhand.php (SPEC §11).
+update_uri_line=' * Update URI:        https://github.com/makr-holdings/steadhand'
 
 die() {
 	echo "test-build-clean: error: $*" >&2
@@ -117,20 +122,27 @@ stage_in() {
 	[[ -e "$1/build/wporg/steadhand" || -e "$1/build/dev/steadhand" ]]
 }
 
+build_as() {
+	# build_as <repo> <variant> [args]: runs the clone's bin/build.sh <variant>; sets rc and out.
+	local repo=$1 variant=$2
+	shift 2
+	rc=0
+	out=$(cd -- "$repo" && umask 077 && bash bin/build.sh "$variant" "$@" 2>&1) || rc=$?
+}
+
 build_wp() {
 	# build_wp <repo> [args]: runs the clone's bin/build.sh wporg; sets rc and out.
 	local repo=$1
 	shift
-	rc=0
-	out=$(cd -- "$repo" && umask 077 && bash bin/build.sh wporg "$@" 2>&1) || rc=$?
+	build_as "$repo" wporg "$@"
 }
 
-expect_refused() {
-	# expect_refused <case> <repo> <needle> [build args]: the build must fail, leave no zip and no
-	# stage, and name <needle> in its message.
-	local name=$1 repo=$2 needle=$3
-	shift 3
-	build_wp "$repo" "$@"
+expect_refused_as() {
+	# expect_refused_as <case> <variant> <repo> <needle> [build args]: the build must fail, leave no zip
+	# and no stage, and name <needle> in its message.
+	local name=$1 variant=$2 repo=$3 needle=$4
+	shift 4
+	build_as "$repo" "$variant" "$@"
 	if ((rc == 0)); then
 		check_result "$name" 1 "the build succeeded; it should have been refused"
 	elif [[ -n "$(zips_in "$repo")" ]]; then
@@ -142,6 +154,48 @@ expect_refused() {
 	else
 		check_result "$name" 0 "refused; no zip or stage; names $needle"
 	fi
+}
+
+expect_refused() {
+	# expect_refused <case> <repo> <needle> [build args]: as expect_refused_as, for wporg.
+	local name=$1 repo=$2 needle=$3
+	shift 3
+	expect_refused_as "$name" wporg "$repo" "$needle" "$@"
+}
+
+set_update_uri() {
+	# set_update_uri <repo> <none|twice|other>: changes the Update URI line of the clone's steadhand.php
+	# (the caller commits). none removes it, twice repeats it, other gives it another value.
+	php -r '
+		$path = $argv[1];
+		$mode = $argv[2];
+		$exact = $argv[3];
+		$other = " * Update URI:        https://wordpress.org/plugins/steadhand/";
+		$lines = explode("\n", (string) file_get_contents($path));
+		$out = array();
+		$hits = 0;
+		foreach ($lines as $line) {
+			if ($line !== $exact) {
+				$out[] = $line;
+				continue;
+			}
+			$hits++;
+			if ($mode === "none") {
+				continue;
+			}
+			if ($mode === "twice") {
+				$out[] = $line;
+				$out[] = $line;
+				continue;
+			}
+			$out[] = $other;
+		}
+		if ($hits !== 1) {
+			fwrite(STDERR, "expected one Update URI line in the template, found $hits\n");
+			exit(1);
+		}
+		file_put_contents($path, implode("\n", $out));
+	' "$1/steadhand.php" "$2" "$update_uri_line" || die "could not change the Update URI line in $1"
 }
 
 zip_has_text() {
@@ -217,8 +271,28 @@ check_zip_matches_head() {
 			continue
 		fi
 		got=$(sha256sum <"$extract/$entry" | cut -d' ' -f1)
-		exp=$(git -C "$repo" cat-file blob "${want[$rel]}" | sha256sum | cut -d' ' -f1)
-		[[ "$got" == "$exp" ]] || problem "differs from its blob in HEAD: $rel"
+		exp_file="$work/expected-blob"
+		git -C "$repo" cat-file blob "${want[$rel]}" >"$exp_file"
+		if [[ "$variant" == wporg && "$rel" == steadhand.php ]]; then
+			# WordPress.org: HEAD's steadhand.php minus exactly one Update URI line, byte for byte.
+			if php -r '
+				$lines = explode("\n", (string) file_get_contents($argv[1]));
+				$line = $argv[2];
+				$kept = array_values(array_filter($lines, static fn (string $l): bool => $l !== $line));
+				if (count($lines) - count($kept) !== 1) {
+					fwrite(STDERR, "not exactly one Update URI line\n");
+					exit(1);
+				}
+				print implode("\n", $kept);
+			' "$exp_file" "$update_uri_line" >"$work/expected-wporg"; then
+				exp_file="$work/expected-wporg"
+			else
+				problem "HEAD's steadhand.php does not have exactly one Update URI line to remove"
+				continue
+			fi
+		fi
+		exp=$(sha256sum <"$exp_file" | cut -d' ' -f1)
+		[[ "$got" == "$exp" ]] || problem "differs from its expected content (HEAD's blob; wporg's steadhand.php without the Update URI line): $rel"
 	done < <(unzip -Z1 -- "$zip")
 	for rel in "${!want[@]}"; do
 		[[ -n "${seen[$rel]:-}" ]] && continue
@@ -279,6 +353,17 @@ else
 	check_result "clean tree builds, names its commit" 1 "exit $rc: $(head -n 3 <<<"$out" | tr '\n' ' ')"
 fi
 check_zip_matches_head "clean wporg zip matches HEAD blob by blob" "$repo" "$zip" wporg
+wporg_header=
+if [[ -n "$zip" ]]; then
+	wporg_header=$(unzip -p -- "$zip" steadhand/steadhand.php) || wporg_header=
+fi
+if [[ -z "$wporg_header" ]]; then
+	check_result "wporg zip has no Update URI" 1 "no wporg zip, or no steadhand.php in it"
+elif grep -qiE -- 'update[[:space:]]*uri' <<<"$wporg_header"; then
+	check_result "wporg zip has no Update URI" 1 "a line of steadhand.php matches 'update uri'"
+else
+	check_result "wporg zip has no Update URI" 0 "none in steadhand.php"
+fi
 
 repo=$(new_clone clean-dev)
 rc=0
@@ -286,6 +371,14 @@ out=$(cd -- "$repo" && umask 077 && bash bin/build.sh dev 2>&1) || rc=$?
 dev_zip=$(zips_in "$repo" | grep -- '-dev-' | head -n 1 || true)
 if ((rc == 0)) && [[ -n "$dev_zip" ]]; then
 	check_zip_matches_head "clean dev zip matches HEAD blob by blob" "$repo" "$dev_zip" dev
+	dev_header=$(unzip -p -- "$dev_zip" steadhand/steadhand.php)
+	dev_any=$(grep -ciE -- 'update[[:space:]]*uri' <<<"$dev_header" || true)
+	dev_exact=$(grep -cxF -e "$update_uri_line" <<<"$dev_header" || true)
+	if [[ "$dev_any" == 1 && "$dev_exact" == 1 ]]; then
+		check_result "dev zip has exactly one Update URI, with the right value" 0 "one line, exactly the expected value"
+	else
+		check_result "dev zip has exactly one Update URI, with the right value" 1 "lines matching 'update uri': $dev_any; exact lines: $dev_exact"
+	fi
 elif ((ci_env == 1)); then
 	check_result "clean dev build" 1 "exit $rc in CI: $(head -n 3 <<<"$out" | tr '\n' ' ')"
 else
@@ -520,6 +613,28 @@ ln -s README.md "$repo/steadhand-test-link.txt"
 git -C "$repo" add -- steadhand-test-link.txt
 commit_in "$repo" "symlink"
 expect_refused "symlink in HEAD refuses" "$repo" "steadhand-test-link.txt"
+
+# --- The Update URI header: exactly one expected line, in both variants ---------------------------
+repo=$(new_clone update-uri-missing)
+set_update_uri "$repo" none
+git -C "$repo" add -- steadhand.php
+commit_in "$repo" "steadhand.php without its Update URI header"
+expect_refused "no Update URI header: wporg refuses" "$repo" "exactly one Update URI"
+expect_refused_as "no Update URI header: dev refuses" dev "$repo" "exactly one Update URI"
+
+repo=$(new_clone update-uri-twice)
+set_update_uri "$repo" twice
+git -C "$repo" add -- steadhand.php
+commit_in "$repo" "steadhand.php with its Update URI header twice"
+expect_refused "Update URI header twice: wporg refuses" "$repo" "exactly one Update URI"
+expect_refused_as "Update URI header twice: dev refuses" dev "$repo" "exactly one Update URI"
+
+repo=$(new_clone update-uri-other-value)
+set_update_uri "$repo" other
+git -C "$repo" add -- steadhand.php
+commit_in "$repo" "steadhand.php with another Update URI value"
+expect_refused "Update URI with another value: wporg refuses" "$repo" "Update URI header in steadhand.php must be exactly"
+expect_refused_as "Update URI with another value: dev refuses" dev "$repo" "Update URI header in steadhand.php must be exactly"
 
 # --- --allow-dirty -----------------------------------------------------------------------------------
 repo=$(new_clone allow-modified)

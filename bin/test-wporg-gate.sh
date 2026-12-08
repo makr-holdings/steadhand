@@ -169,6 +169,16 @@ c_vendor_autoload_missing() {
 m_opt_in_constant_name() {
 	printf '%s\n' "// Turn on with define( 'STEADHAND_DEV_UPDATES', true );" >>steadhand/includes/Plugin.php
 }
+m_update_uri_exact_line() {
+	edit_file steadhand/steadhand.php \
+		" * Plugin URI:        https://github.com/makr-holdings/steadhand" \
+		" * Plugin URI:        https://github.com/makr-holdings/steadhand"$'\n'" * Update URI:        https://github.com/makr-holdings/steadhand"
+}
+m_update_uri_other_case_and_value() {
+	edit_file steadhand/steadhand.php \
+		" * Plugin URI:        https://github.com/makr-holdings/steadhand" \
+		" * Plugin URI:        https://github.com/makr-holdings/steadhand"$'\n'" * UPDATE URI: https://wordpress.org/plugins/steadhand/"
+}
 c_look_alike_words() {
 	printf '%s\n' '// Public API, public_key handling and publication notes.' >>steadhand/includes/Plugin.php
 }
@@ -275,6 +285,9 @@ case_run "Steadhand\\Dev reference" dir m_namespace_reference "Steadhand.Dev" 0
 case_run "puc_ token" dir m_puc_prefix_token "puc_" 0
 case_run "Puc/ path and v5p7" dir m_puc_path_and_version "Puc/|v5p" 0
 case_run "dev updates opt-in constant" dir m_opt_in_constant_name "pattern 'STEADHAND_DEV_UPDATES'" 0
+# Update URI header in the top-level steadhand.php (any case, any value).
+case_run "Update URI exact line" dir m_update_uri_exact_line "Update URI header" 0
+case_run "Update URI other case and value" dir m_update_uri_other_case_and_value "Update URI header" 0
 # Controls: the dev directory and the autoloader are checked as before.
 case_run "dev directory restored" dir c_dev_directory_restored "dev-only directory present" 0
 case_run "vendor autoload missing" dir c_vendor_autoload_missing "bin/build.sh wporg" 0
