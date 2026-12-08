@@ -72,6 +72,23 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	private static int $counter_renders = 0;
 
 	/**
+	 * Block bindings source that counts its own value callbacks, so a test can see whether core called it.
+	 */
+	private const BINDING_SOURCE = 'steadhand/probe-binding';
+
+	/**
+	 * Value callbacks of BINDING_SOURCE since the last reset.
+	 *
+	 * @var int
+	 */
+	private static int $binding_calls = 0;
+
+	/**
+	 * A post type that is registered only while a test creates a post of it, so the post is left with no registered type.
+	 */
+	private const ORPHAN_TYPE = 'steadhand_orphan';
+
+	/**
 	 * Removes the registered meta key, the widget options, the sidebar assignments and the types and taxonomies this
 	 * class registers.
 	 */
@@ -95,6 +112,12 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		}
 		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::COUNTER_BLOCK ) ) {
 			unregister_block_type( self::COUNTER_BLOCK );
+		}
+		if ( null !== get_block_bindings_source( self::BINDING_SOURCE ) ) {
+			unregister_block_bindings_source( self::BINDING_SOURCE );
+		}
+		if ( post_type_exists( self::ORPHAN_TYPE ) ) {
+			unregister_post_type( self::ORPHAN_TYPE );
 		}
 
 		parent::tearDown();
@@ -2489,11 +2512,12 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 				remove_action( 'pre_get_posts', $record );
 			}
 
+			// Unbounded: a count of -1, or nopaging with no positive count. Core's navigation block runs its own queries during
+			// the render, and one of them sets nopaging with a positive count or none, so only a query with no bound is refused.
 			foreach ( $queries as $query ) {
-				if ( 'post' === $query['post_type'] ) {
-					$this->assertNotSame( -1, $query['posts_per_page'], "A $wrapper wrapper must not run an unbounded post query." );
-					$this->assertFalse( (bool) $query['nopaging'], "A $wrapper wrapper must not run a query with nopaging." );
-				}
+				$count     = $query['posts_per_page'];
+				$unbounded = -1 === $count || ( ! empty( $query['nopaging'] ) && ( ! is_numeric( $count ) || $count < 1 ) );
+				$this->assertFalse( $unbounded, "A $wrapper wrapper must not run an unbounded query." );
 			}
 			$this->assertStringNotContainsString( 'NESTED-LATEST-TITLE-7731', $html, "A latest-posts block with -1 inside $wrapper must render nothing of its posts." );
 			$this->assertStringContainsString( 'CONTROL-NESTED-LATEST', $html );
@@ -2536,6 +2560,143 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		}
 
 		return $callbacks;
+	}
+
+	/**
+	 * Registers the probe binding source, which counts its value callbacks and returns a marker URL.
+	 */
+	private function register_probe_binding(): void {
+		self::$binding_calls = 0;
+		register_block_bindings_source(
+			self::BINDING_SOURCE,
+			array(
+				'label'              => 'Steadhand probe',
+				'get_value_callback' => static function (): string {
+					++self::$binding_calls;
+
+					return 'PROBE-BOUND-URL-7731';
+				},
+			)
+		);
+	}
+
+	/**
+	 * A navigation link bound to core/post-data, nested in a widget group, whose id names a post. With an id of a post
+	 * whose post type has since been unregistered, core's binding callback reports incorrect usage in map_meta_cap. With a
+	 * missing id it reports nothing. Steadhand's binding guard keeps core from calling the source at all, so both give the
+	 * same notices (none) and the same output.
+	 */
+	public function test_a_navigation_link_bound_to_post_data_gives_the_same_notices_for_an_orphaned_type_and_a_missing_id(): void {
+		$this->require_block( 'core/widget-group' );
+		$this->require_block( 'core/navigation-link' );
+		$this->require_binding_source( 'core/post-data' );
+		wp_set_current_user( $this->admin_id() );
+		// The post is made of the ordinary type, then moved to a type that is not registered, which is the state the
+		// binding sees: a post whose type no longer exists.
+		$orphan = $this->admin_post( array( 'post_status' => 'publish' ) );
+		set_post_type( $orphan, self::ORPHAN_TYPE );
+		$missing = $this->missing_post_id();
+		$this->act_as_agent();
+
+		$link = fn( int $id ): string => '<!-- wp:widget-group --><!-- wp:navigation-link ' . wp_json_encode(
+			array(
+				'label'    => 'ORPHAN-LINK-7731',
+				'kind'     => 'post-type',
+				'type'     => 'post',
+				'id'       => $id,
+				'metadata' => array(
+					'bindings' => array(
+						'url' => array(
+							'source' => 'core/post-data',
+							'args'   => array( 'field' => 'link' ),
+						),
+					),
+				),
+			)
+		) . ' /--><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-ORPHAN-LINK' );
+
+		$with_orphan = $this->rendered_counting_incorrect_usage( $link( $orphan ) );
+		$with_gone   = $this->rendered_counting_incorrect_usage( $link( $missing ) );
+
+		$this->assertSame( 0, $with_orphan['incorrect'], 'A binding on an orphaned post type must report no incorrect usage.' );
+		$this->assertSame( 0, $with_gone['incorrect'], 'A binding on a missing id must report no incorrect usage.' );
+		$this->assertSame( $with_gone['html'], $with_orphan['html'], 'An orphaned post type and a missing id must give the same output.' );
+		$this->assertStringContainsString( 'CONTROL-ORPHAN-LINK', $with_orphan['html'] );
+	}
+
+	/**
+	 * A probe binding on the url of a navigation link nested in a widget group is never evaluated, for a readable post and
+	 * for an unreadable one. The readable link still renders its label: the control shows the link itself is not dropped.
+	 */
+	public function test_a_probe_binding_on_a_nested_navigation_link_is_not_evaluated_for_a_readable_or_unreadable_id(): void {
+		$this->require_block( 'core/widget-group' );
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$this->register_probe_binding();
+		$readable = $this->admin_post(
+			array(
+				'post_type'   => 'post',
+				'post_status' => 'publish',
+			)
+		);
+		$secret   = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'publish',
+			)
+		);
+
+		$link = fn( int $id, string $label ): string => '<!-- wp:widget-group --><!-- wp:navigation-link ' . wp_json_encode(
+			array(
+				'label'    => $label,
+				'kind'     => 'post-type',
+				'type'     => 'post',
+				'id'       => $id,
+				'metadata' => array(
+					'bindings' => array(
+						'url' => array( 'source' => self::BINDING_SOURCE ),
+					),
+				),
+			)
+		) . ' /--><!-- /wp:widget-group -->' . "\n\n" . $this->paragraph( 'CONTROL-PROBE-NESTED' );
+
+		$readable_html = $this->rendered( $link( $readable, 'PROBE-READABLE-7731' ) );
+		$this->assertSame( 0, self::$binding_calls, 'The probe source must not be called for a readable id.' );
+		$this->assertStringContainsString( 'PROBE-READABLE-7731', $readable_html );
+
+		$secret_html = $this->rendered( $link( $secret, 'PROBE-SECRET-7731' ) );
+		$this->assertSame( 0, self::$binding_calls, 'The probe source must not be called for an unreadable id.' );
+		$this->assertStringNotContainsString( 'PROBE-SECRET-7731', $secret_html );
+		$this->assertStringNotContainsString( 'PROBE-BOUND-URL-7731', $readable_html . $secret_html );
+	}
+
+	/**
+	 * Documents the cost of the binding guard: a navigation link at the top level, inside core/navigation and not omitted,
+	 * renders its stored url, and the probe source's value is not applied. The probe source is not called either.
+	 */
+	public function test_a_bound_navigation_link_renders_its_stored_url_because_bindings_on_navigation_items_are_not_applied(): void {
+		$this->require_block( 'core/navigation-link' );
+		$this->act_as_agent();
+		$this->register_probe_binding();
+
+		$html = $this->rendered(
+			'<!-- wp:navigation --><!-- wp:navigation-link ' . wp_json_encode(
+				array(
+					'label'    => 'PROBE-TOP-LABEL-7731',
+					'url'      => 'https://example.org/stored-7731',
+					'metadata' => array(
+						'bindings' => array(
+							'url' => array( 'source' => self::BINDING_SOURCE ),
+						),
+					),
+				)
+			) . ' /--><!-- /wp:navigation -->' . "\n\n" . $this->paragraph( 'CONTROL-PROBE-TOP' )
+		);
+
+		$this->assertSame( 0, self::$binding_calls, 'The probe source must not be called for a navigation item.' );
+		$this->assertStringContainsString( 'PROBE-TOP-LABEL-7731', $html );
+		$this->assertStringContainsString( 'https://example.org/stored-7731', $html, 'The stored url must render.' );
+		$this->assertStringNotContainsString( 'PROBE-BOUND-URL-7731', $html );
 	}
 
 	/**

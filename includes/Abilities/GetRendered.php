@@ -193,7 +193,7 @@ final class GetRendered extends Ability {
 				add_filter( $guard[0], $guard[1], $guard[2], $guard[3] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core filters, attached for this render only.
 				$attached[] = $guard;
 			}
-			$wrapped = self::wrap_render_callbacks();
+			self::wrap_render_callbacks( $wrapped );
 
 			// setup_postdata() alone does not set the global $post when the main query exists (WP_Query::setup_postdata
 			// sets the template globals only), so the global is set here. Filters read it through get_the_ID() and friends.
@@ -235,7 +235,8 @@ final class GetRendered extends Ability {
 
 	/**
 	 * Wraps the render_callback of every registered block type that has one, so that omit_block() is checked before the
-	 * block's own code runs. Returns what restore_render_callbacks() needs.
+	 * block's own code runs. Each wrapped type is appended to $wrapped as it is wrapped, so a throw part way through still
+	 * leaves a list that restore_render_callbacks() can use.
 	 *
 	 * WP_Block::render() calls the block type's render_callback wherever the block sits. The render_block and
 	 * pre_render_block layers cannot reach the inner blocks that core's navigation, navigation-submenu, navigation-link and
@@ -245,11 +246,9 @@ final class GetRendered extends Ability {
 	 * them. A block type with no render_callback is static and keeps the two older layers. So does a block type registered
 	 * during the render, which is not in the list taken here.
 	 *
-	 * @return array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure}>
+	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure}> $wrapped Filled in place.
 	 */
-	private static function wrap_render_callbacks(): array {
-		$wrapped = array();
-
+	private static function wrap_render_callbacks( array &$wrapped ): void {
 		foreach ( \WP_Block_Type_Registry::get_instance()->get_all_registered() as $type ) {
 			if ( ! is_callable( $type->render_callback ) ) {
 				continue;
@@ -265,15 +264,13 @@ final class GetRendered extends Ability {
 				return call_user_func_array( $original, $args );
 			};
 
-			$type->render_callback = $wrapper; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in finally.
 			$wrapped[]             = array(
 				'type'     => $type,
 				'original' => $original,
 				'wrapper'  => $wrapper,
 			);
+			$type->render_callback = $wrapper; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in finally.
 		}
-
-		return $wrapped;
 	}
 
 	/**
@@ -316,7 +313,14 @@ final class GetRendered extends Ability {
 	 *   The limit of this layer: the block's own render code still runs, and only its output is dropped.
 	 *   The remaining limit of the whole set: a static block type (one with no render_callback), and a block type registered
 	 *   during the render, get only layers 2 and 3. Their code runs when they are nested, and only their output is dropped.
+	 *   Bindings are a limit of their own: WP_Block::render() evaluates a block's bindings before any of the layers above
+	 *   apply, so a binding on a nested omitted block of any other type is still evaluated by core, and its value is dropped.
 	 *   All layers sit at PHP_INT_MAX so that a callback at a lower priority cannot undo them.
+	 * - block_bindings_supported_attributes_core/navigation-link and block_bindings_supported_attributes_core/navigation-submenu
+	 *   (PHP_INT_MAX): core's process_block_bindings() reads the supported attributes through this filter first, and returns
+	 *   at once for an empty list. So during get-rendered no binding of any source runs for a navigation link or submenu.
+	 *   Such an item renders with its stored attributes. The cost: a third-party binding on a navigation item's url is not
+	 *   applied in get-rendered output. A post-data or term-data binding is still refused by omit_block(), as before.
 	 * - pre_do_shortcode_tag: core's [gallery] and [playlist] render as nothing when they would fetch media the agent may
 	 *   not read. Core fetches by `ids`/`include` with no parent check (gallery_shortcode() and wp_playlist_shortcode(),
 	 *   wp-includes/media.php), and lists the children of `id` (or of the current post) under core's own rule, not
@@ -405,6 +409,10 @@ final class GetRendered extends Ability {
 			array( 'get_avatar', static fn(): string => '', PHP_INT_MAX, 6 ),
 			array( 'pre_get_avatar_data', static fn( mixed $args ): mixed => self::without_avatar_url( $args ), PHP_INT_MAX, 2 ),
 			array( 'get_avatar_data', static fn( mixed $args ): mixed => self::without_avatar_url( $args ), PHP_INT_MAX, 2 ),
+			// Block bindings: core reads the supported attributes through this filter before any binding source is called. An
+			// empty list makes process_block_bindings() return at once, so no source runs for a navigation item.
+			array( 'block_bindings_supported_attributes_core/navigation-link', static fn(): array => array(), PHP_INT_MAX, 1 ),
+			array( 'block_bindings_supported_attributes_core/navigation-submenu', static fn(): array => array(), PHP_INT_MAX, 1 ),
 		);
 	}
 
