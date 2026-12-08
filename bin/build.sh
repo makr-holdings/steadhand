@@ -33,7 +33,9 @@
 # so the version checked is the version shipped. An optional version argument (with or without a
 # leading "v") must equal it.
 #
-# A build that fails at any step leaves no zip and no stage directory behind.
+# A build that fails at any step leaves no zip and no stage directory behind. The one exception is a
+# symbolic link: if build/ is one, nothing under it is removed; if only build/<variant> is one, the zip
+# is removed and the link is left alone. The build reports which of these happened.
 
 set -euo pipefail
 
@@ -103,21 +105,26 @@ zip_clean=""
 zip_dirty=""
 zip_path=""
 finished=0
-linked_build_path() {
-	# True when build/ or build/<variant> is a symbolic link.
-	[[ -L "$build_dir" || -L "$variant_dir" ]]
-}
 on_exit() {
 	if ((finished == 0)); then
-		# Never remove through a symbolic link: if build/ or build/<variant> is one, leave it alone.
-		if [[ -n "$zip_clean" ]] && ! linked_build_path; then
-			rm -f -- "$zip_clean" "$zip_dirty"
+		# Never remove through a symbolic link. A link at build/ stops all removal under it; a link at
+		# build/<variant> stops only the stage removal, and the zip in build/ is still removed.
+		if [[ -L "$build_dir" ]]; then
+			echo "build.sh: the build did not finish. build/ is a symbolic link, so no zip or stage was removed." >&2
+		else
+			if [[ -n "$zip_clean" ]]; then
+				rm -f -- "$zip_clean" "$zip_dirty"
+			fi
+			if [[ -L "$variant_dir" ]]; then
+				echo "build.sh: the build did not finish. The zip was removed; build/$variant is a symbolic link and was left alone." >&2
+			else
+				# Only build/<variant>, never more.
+				if [[ "$variant_dir" == "$root/build/$variant" ]]; then
+					rm -rf -- "$variant_dir"
+				fi
+				echo "build.sh: the build did not finish. No zip or stage was left in build/$variant." >&2
+			fi
 		fi
-		# A failed build leaves neither a zip nor a stage behind. Only build/<variant>, never more.
-		if [[ "$variant_dir" == "$root/build/$variant" ]] && ! linked_build_path; then
-			rm -rf -- "$variant_dir"
-		fi
-		echo "build.sh: the build did not finish; no zip or stage was left in $variant_dir" >&2
 	fi
 	# Only the scratch directory this script made with mktemp -d.
 	if [[ -n "$scratch" && -d "$scratch" && "$scratch" == */steadhand-build.* ]]; then
@@ -182,12 +189,15 @@ if [[ "$allow_dirty" == 1 ]] && [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; 
 fi
 
 # A zip or stage from an earlier run must never survive into this one, whichever way this run ends.
-# build/ and build/<variant> must be real directories (or absent): a symbolic link there would send
-# the removals and the stage outside the checkout.
-if linked_build_path; then
-	die "build/ or build/$variant is a symbolic link; refusing to remove or write through it. Replace it with a directory or remove it."
+# A symbolic link at build/ refuses before anything is removed. A link at build/<variant> refuses
+# after the stale zip (which lives in build/ itself) is removed, and before the stage is touched.
+if [[ -L "$build_dir" ]]; then
+	die "build/ is a symbolic link; refusing to remove or write through it. Replace it with a directory or remove it."
 fi
 rm -f -- "$zip_clean" "$zip_dirty"
+if [[ -L "$variant_dir" ]]; then
+	die "build/$variant is a symbolic link; refusing to remove or write through it. Replace it with a directory or remove it."
+fi
 [[ -n "$variant_dir" && "$variant_dir" == "$root/build/$variant" ]] || die "refusing to clean '$variant_dir'"
 rm -rf -- "$variant_dir"
 mkdir -p -- "$stage"
@@ -420,6 +430,8 @@ if [[ "$variant" == "wporg" ]]; then
 fi
 
 # --- Modes ----------------------------------------------------------------------
+# Nothing below may follow a link: refuse again now that composer has written into the stage.
+assert_no_symlinks
 # Directories 755; files 644, or 755 for the paths listed in exec. Generated files get the same rule.
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +

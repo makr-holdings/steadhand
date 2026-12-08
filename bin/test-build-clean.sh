@@ -344,28 +344,51 @@ printf 'notes\n' >"$repo/steadhand-test-notes.txt"
 expect_refused "refused build leaves no old zip or stage" "$repo" "steadhand-test-notes.txt"
 
 # --- Symbolic links where build/ or build/<variant> should be -------------------------------------
+# outside_listing <dir>: every entry under the directory, recursively, with its type and name.
+outside_listing() {
+	find "$1" -mindepth 1 -printf '%y %p\n' | sort
+}
+
 repo=$(new_clone build-is-symlink)
 outside="$work/outside-build"
 mkdir -p -- "$outside"
 printf 'keep\n' >"$outside/keep.txt"
+before_list=$(outside_listing "$outside")
 ln -s "$outside" "$repo/build"
 build_wp "$repo"
-if ((rc != 0)) && [[ -f "$outside/keep.txt" ]] && grep -qF 'is a symbolic link' <<<"$out"; then
-	check_result "build/ as a symbolic link refuses, target untouched" 0 "refused; the link's target still holds keep.txt"
+if ((rc != 0)) && [[ "$before_list" == "$(outside_listing "$outside")" ]] && grep -qF 'is a symbolic link' <<<"$out"; then
+	check_result "build/ as a symbolic link refuses, target untouched" 0 "refused; nothing new or removed under the target"
 else
-	check_result "build/ as a symbolic link refuses, target untouched" 1 "exit $rc; keep.txt present: $([[ -f "$outside/keep.txt" ]] && echo yes || echo no)"
+	check_result "build/ as a symbolic link refuses, target untouched" 1 "exit $rc; the target's entries changed or the message is missing"
 fi
 
 repo=$(new_clone variant-is-symlink)
 outside="$work/outside-variant"
 mkdir -p -- "$outside" "$repo/build"
 printf 'keep\n' >"$outside/keep.txt"
+before_list=$(outside_listing "$outside")
 ln -s "$outside" "$repo/build/wporg"
 build_wp "$repo"
-if ((rc != 0)) && [[ -f "$outside/keep.txt" ]] && grep -qF 'is a symbolic link' <<<"$out"; then
-	check_result "build/wporg as a symbolic link refuses, target untouched" 0 "refused; the link's target still holds keep.txt"
+if ((rc != 0)) && [[ "$before_list" == "$(outside_listing "$outside")" ]] && grep -qF 'is a symbolic link' <<<"$out"; then
+	check_result "build/wporg as a symbolic link refuses, target untouched" 0 "refused; nothing new or removed under the target"
 else
-	check_result "build/wporg as a symbolic link refuses, target untouched" 1 "exit $rc; keep.txt present: $([[ -f "$outside/keep.txt" ]] && echo yes || echo no)"
+	check_result "build/wporg as a symbolic link refuses, target untouched" 1 "exit $rc; the target's entries changed or the message is missing"
+fi
+
+repo=$(new_clone variant-link-after-build)
+build_wp "$repo"
+[[ "$rc" == 0 && -n "$(zips_in "$repo")" ]] || die "the clean build in $repo did not leave a zip to test"
+outside="$work/outside-after"
+mkdir -p -- "$outside"
+printf 'keep\n' >"$outside/keep.txt"
+before_list=$(outside_listing "$outside")
+rm -rf -- "$repo/build/wporg"
+ln -s "$outside" "$repo/build/wporg"
+build_wp "$repo"
+if ((rc != 0)) && [[ -z "$(zips_in "$repo")" ]] && [[ "$before_list" == "$(outside_listing "$outside")" ]] && grep -qF 'was left alone' <<<"$out"; then
+	check_result "build/wporg link after a clean build: old zip removed" 0 "refused; old zip gone; target untouched"
+else
+	check_result "build/wporg link after a clean build: old zip removed" 1 "exit $rc; zips left: $(zips_in "$repo" | wc -l); target changed or message missing"
 fi
 
 # --- Files that differ from HEAD on disk but not in the index --------------------------------------
