@@ -28,6 +28,11 @@
 # steadhand-<version>-dirty.zip). Untracked files are never staged; they are listed as not included.
 # With --allow-dirty on a clean tree, the build is exactly a clean build.
 #
+# Update URI. The dev build and the source carry the header "Update URI: https://github.com/makr-holdings/steadhand"
+# in steadhand.php, so WordPress does not ask WordPress.org about the slug. The WordPress.org build removes that one
+# line from the staged copy; the gate (check-wporg-build.sh) fails if any Update URI header is left. A build refuses
+# when the staged steadhand.php does not have exactly one such line with the expected value.
+#
 # The version is read from the Version header of steadhand.php, which must match
 # STEADHAND_VERSION, and readme.txt's Stable tag must match it. Both are checked in the staged copies,
 # so the version checked is the version shipped. An optional version argument (with or without a
@@ -380,6 +385,22 @@ assert_no_symlinks
 read_plugin_version "$stage/steadhand.php" "$stage/readme.txt"
 [[ "$file_version" == "$version" ]] || die "the staged steadhand.php has version $file_version, not $version"
 
+# The Update URI header (SPEC §11). The source and the dev build carry this exact line, so WordPress
+# never asks WordPress.org about this slug. The WordPress.org build removes it, because WordPress.org
+# refuses the header. The check is on the stage, so it holds for --allow-dirty builds too: exactly one
+# line may match 'update uri' (any case, any spacing), and that line must be the expected one.
+update_uri_line=' * Update URI:        https://github.com/makr-holdings/steadhand'
+update_uri_re='update[[:space:]]*uri'
+stage_php="$stage/steadhand.php"
+update_uri_any=$(grep -ciE -- "$update_uri_re" "$stage_php" || true)
+update_uri_exact=$(grep -cxF -e "$update_uri_line" "$stage_php" || true)
+if ((update_uri_any != 1)); then
+	die "steadhand.php must have exactly one Update URI header line; the staged copy has $update_uri_any. The one line must be: $update_uri_line"
+fi
+if ((update_uri_exact != 1)); then
+	die "the Update URI header in steadhand.php must be exactly: $update_uri_line"
+fi
+
 if [[ "$variant" == "dev" ]]; then
 	[[ -f "$stage/includes/Dev/Updater.php" ]] || die "dev build needs includes/Dev/Updater.php, which is not in HEAD. Add the dev updater and re-run."
 	[[ -f "$stage/includes/Dev/composer.lock" ]] || die "dev build needs includes/Dev/composer.lock, which is not in HEAD. Add it and re-run."
@@ -388,6 +409,20 @@ fi
 if [[ "$variant" == "wporg" ]]; then
 	[[ "$stage" == "$root/build/wporg/steadhand" ]] || die "refusing to remove includes/Dev from '$stage'"
 	rm -rf -- "$stage/includes/Dev"
+	# WordPress.org refuses the Update URI header, so the staged copy loses that one exact line.
+	php -r '
+		$path = $argv[1];
+		$line = $argv[2];
+		$lines = explode("\n", (string) file_get_contents($path));
+		$kept = array_values(array_filter($lines, static fn (string $l): bool => $l !== $line));
+		if (count($kept) !== count($lines) - 1) {
+			fwrite(STDERR, "expected to remove exactly one line\n");
+			exit(1);
+		}
+		file_put_contents($path, implode("\n", $kept));
+	' "$stage_php" "$update_uri_line" || die "could not remove the Update URI header from the staged steadhand.php"
+	update_uri_left=$(grep -ciE -- "$update_uri_re" "$stage_php" || true)
+	((update_uri_left == 0)) || die "Update URI text is still in the staged steadhand.php after removal; nothing was zipped"
 	# The dev-only composer script that installs the updater's library names includes/Dev,
 	# which the WordPress.org build must not mention. Drop that one script from the staged copy.
 	php -r '

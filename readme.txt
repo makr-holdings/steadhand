@@ -130,6 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
+* Security: the dev build names this repository as its update URI, so WordPress.org is not asked about the Steadhand slug. The WordPress.org build does not carry that line.
 * Security: on a multisite network, an agent's role on any site locks that agent on every site, and Steadhand does not connect there.
 * Security: update-menu no longer returns the title or address of a trashed, missing or filtered-out linked page or term for an item get-menu does not list. Such an item returns only its own stored label and no address.
 * Security: a draft, pending or auto-draft post no longer keeps a slug that another post of its type uses (in any status). For a page, it is also checked against posts and other public post types that are not hierarchical, so a draft page cannot take a live post's address. The post gets the slug WordPress would give a published post, and the call warns. A slug can take more than one suffix (for example x-2-2). Drafts that already had a clashing slug are not changed, and a call that sends no slug changes none.
