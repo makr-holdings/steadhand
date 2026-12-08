@@ -573,6 +573,32 @@ final class AdminUndoTest extends PostWriteTestCase {
 	}
 
 
+	/**
+	 * The administrator's undo runs no guardrail, so the agent's daily write cap does not refuse it, even when the agent has used
+	 * up its day. The rows are written two hours old, so the per-minute limit does not count them.
+	 */
+	public function test_the_daily_write_cap_does_not_refuse_the_administrators_undo(): void {
+		$post   = $this->text_fixture();
+		$before = $this->text_of_post( $post );
+		$entry  = $this->agent_text_change( $post, array( 'title' => 'Agent title' ) );
+		for ( $i = 0; $i < 1000; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id'    => $this->agent(),
+					'ability'    => 'steadhand/update-post',
+					'result'     => Entry::RESULT_OK,
+					'created_at' => gmdate( 'Y-m-d H:i:s', time() - 7200 ),
+				)
+			);
+		}
+
+		wp_set_current_user( $this->admin_id() );
+		$url = $this->submit_undo( $entry );
+
+		$this->assertSame( 'done', $this->code_of( $url ) );
+		$this->assertSame( $before, $this->text_of_post( $post ) );
+	}
+
 	public function test_an_administrator_restores_post_text_exactly_and_records_the_undo(): void {
 		$post   = $this->text_fixture();
 		$before = $this->text_of_post( $post );

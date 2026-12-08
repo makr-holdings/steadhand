@@ -422,6 +422,29 @@ final class GuardrailsScreenTest extends TestCase {
 	}
 
 	/**
+	 * The daily write cap row shows its default and range, and the screen does not run the filter for it.
+	 */
+	public function test_the_daily_write_cap_row_shows_the_default_and_the_range_and_does_not_run_the_filter(): void {
+		$calls = 0;
+		$this->on(
+			'steadhand_daily_write_limit',
+			static function ( int $limit ) use ( &$calls ): int {
+				++$calls;
+
+				return $limit;
+			},
+			10,
+			2
+		);
+
+		$html = $this->render_as( $this->admin() )['html'];
+
+		$this->assertStringContainsString( 'Daily write cap', $html );
+		$this->assertStringContainsString( 'Default 1000 writes in any rolling 24 hours for each agent, from 1 to 10000.', $html );
+		$this->assertSame( 0, $calls, 'The screen must not run steadhand_daily_write_limit.' );
+	}
+
+	/**
 	 * Rendering the screen runs neither the registration action nor the rate-limit filter: a listener on either is never called.
 	 */
 	public function test_rendering_runs_neither_the_guardrail_registration_action_nor_the_rate_limit_filter(): void {

@@ -17,6 +17,7 @@ use Steadhand\Guardrails\Presets;
 use Steadhand\Guardrails\Rule;
 use Steadhand\Guardrails\Rules\ContentLimits;
 use Steadhand\Guardrails\Rules\DailyUploadLimit;
+use Steadhand\Guardrails\Rules\DailyWriteLimit;
 use Steadhand\Guardrails\Rules\EditLock;
 use Steadhand\Guardrails\Rules\ProtectedOptions;
 use Steadhand\Guardrails\Rules\RateLimit;
@@ -52,6 +53,10 @@ final class GuardrailsScreen {
 			'steadhand/rate-limit'         => array(
 				'label'       => __( 'Write rate limit', 'steadhand' ),
 				'description' => __( 'Refuses a write when the agent has already made the allowed number of writes in the last minute. Reads are not counted, and a refused call is not counted either.', 'steadhand' ),
+			),
+			'steadhand/daily-write-limit'  => array(
+				'label'       => __( 'Daily write cap', 'steadhand' ),
+				'description' => __( 'Refuses a write, uploads included, when the agent has already made the allowed number of writes in the last 24 hours. Reads are not counted, and a refused call is not counted either.', 'steadhand' ),
 			),
 			'steadhand/daily-upload-limit' => array(
 				'label'       => __( 'Daily upload cap', 'steadhand' ),
@@ -183,6 +188,15 @@ final class GuardrailsScreen {
 				__( 'Default %1$d writes per minute for each agent, from 1 to %2$d. A site can change it with the steadhand_rate_limit_per_minute filter, which receives the agent\'s user ID. This screen does not run that filter, so the value shown is the default.', 'steadhand' ),
 				RateLimit::DEFAULT_LIMIT,
 				RateLimit::MAX_LIMIT
+			);
+		}
+
+		if ( $rule instanceof DailyWriteLimit ) {
+			return sprintf(
+				/* translators: 1: default writes in 24 hours for each agent, 2: highest value the filter may set. */
+				__( 'Default %1$d writes in any rolling 24 hours for each agent, from 1 to %2$d. A site can change it with the steadhand_daily_write_limit filter, which receives the agent\'s user ID. This screen does not run that filter, so the value shown is the default.', 'steadhand' ),
+				DailyWriteLimit::DEFAULT_LIMIT,
+				DailyWriteLimit::MAX_LIMIT
 			);
 		}
 

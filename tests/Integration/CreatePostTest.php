@@ -111,6 +111,38 @@ final class CreatePostTest extends PostWriteTestCase {
 		$this->assertSame( 'page', get_post( $out['id'] )->post_type );
 	}
 
+	/**
+	 * The daily write cap covers every write, not only uploads. With the limit set to 2 for the test, the third create-post in
+	 * the day is refused as a guardrail block, and no post is created. Rows are written two hours old, so the per-minute limit
+	 * does not count them.
+	 */
+	public function test_the_daily_write_cap_refuses_a_create_post_and_creates_nothing(): void {
+		$agent = $this->act_as_agent();
+		add_filter( 'steadhand_daily_write_limit', static fn(): int => 2 );
+		for ( $i = 0; $i < 2; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id'    => $agent,
+					'ability'    => 'steadhand/update-post',
+					'result'     => 'ok',
+					'created_at' => gmdate( 'Y-m-d H:i:s', time() - 7200 ),
+				)
+			);
+		}
+		$before = $this->post_row_count();
+
+		$text = $this->refusal_text(
+			$this->tool_result(
+				self::TOOL_NAME,
+				array( 'title' => 'Over the daily cap' )
+			)
+		);
+
+		$this->assertStringContainsString( 'limit of 2 changes in 24 hours', $text );
+		$this->assertSame( $before, $this->post_row_count() );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
+	}
+
 	public function test_a_disallowed_or_always_excluded_type_is_refused_and_nothing_is_created(): void {
 		$this->act_as_agent();
 		$before = $this->post_row_count();

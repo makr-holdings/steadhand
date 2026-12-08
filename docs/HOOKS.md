@@ -1,12 +1,12 @@
 # Steadhand extension points
 
-**Status:** Steadhand defines five filters and twelve actions so far (see [Filters](#filters) and [Actions](#actions)), and the public guardrail classes in the [Guardrail API](#guardrail-api) section. This page is the reference for the public extension points that Steadhand Pro and third-party code will build on. It fills in as each extension point is built. The plan is in [SPEC.md](SPEC.md), section 9.1.
+**Status:** Steadhand defines seven filters and fourteen actions so far (see [Filters](#filters) and [Actions](#actions)), and the public guardrail classes in the [Guardrail API](#guardrail-api) section. This page is the reference for the public extension points that Steadhand Pro and third-party code will build on. It fills in as each extension point is built. The plan is in [SPEC.md](SPEC.md), section 9.1.
 
 ## Current extension points
 
-Steadhand defines six filters, documented in [Filters](#filters), and fourteen actions, documented in [Actions](#actions). The [Guardrail API](#guardrail-api) section documents the public classes that third-party guardrail rules use.
+Steadhand defines seven filters, documented in [Filters](#filters), and fourteen actions, documented in [Actions](#actions). The [Guardrail API](#guardrail-api) section documents the public classes that third-party guardrail rules use.
 
-To check, run this from the repository root. It lists the call sites of Steadhand's own hooks: the filters `steadhand_allowed_options`, `steadhand_allowed_post_types`, `steadhand_client_ip`, `steadhand_log_read_calls`, `steadhand_log_retention_days` and `steadhand_rate_limit_per_minute`, and the actions `steadhand_admin_agent_row`, `steadhand_admin_guardrails`, `steadhand_admin_log_entry`, `steadhand_admin_log_toolbar`, `steadhand_agent_capabilities_changed`, `steadhand_agent_created`, `steadhand_agent_deleted`, `steadhand_agent_disabled`, `steadhand_agent_enabled`, `steadhand_agent_ip_refused`, `steadhand_agent_ips_changed`, `steadhand_log_entry_stored`, `steadhand_presets_changed` and `steadhand_register_guardrails`. It also lists the WordPress hooks that Steadhand calls rather than attaches to: `the_content` (which `get-rendered` runs on purpose), `wp_get_nav_menu_items` (the classic menu reader), `image_memory_limit` (the media tools), `wp_check_post_lock_window` (the edit-lock rule) `wp_update_nav_menu` (which the menu writer fires, as wp-admin does) and `application_password_failed_authentication` (which the IP allowlist's second layer fires, as core does for a wrong password). Today the output has twenty-seven lines: one for each of the twenty Steadhand hook calls (six filters and fourteen actions), one for each of the six other WordPress hook calls, and one comment line that mentions `wp_update_nav_menu`. Any other `apply_filters()` or `do_action()` call in this output is a mistake, or a new extension point that needs a section here:
+To check, run this from the repository root. It lists the call sites of Steadhand's own hooks: the filters `steadhand_allowed_options`, `steadhand_allowed_post_types`, `steadhand_client_ip`, `steadhand_daily_write_limit`, `steadhand_log_read_calls`, `steadhand_log_retention_days` and `steadhand_rate_limit_per_minute`, and the actions `steadhand_admin_agent_row`, `steadhand_admin_guardrails`, `steadhand_admin_log_entry`, `steadhand_admin_log_toolbar`, `steadhand_agent_capabilities_changed`, `steadhand_agent_created`, `steadhand_agent_deleted`, `steadhand_agent_disabled`, `steadhand_agent_enabled`, `steadhand_agent_ip_refused`, `steadhand_agent_ips_changed`, `steadhand_log_entry_stored`, `steadhand_presets_changed` and `steadhand_register_guardrails`. It also lists the WordPress hooks that Steadhand calls rather than attaches to: `the_content` (which `get-rendered` runs on purpose), `wp_get_nav_menu_items` (the classic menu reader), `image_memory_limit` (the media tools), `wp_check_post_lock_window` (the edit-lock rule) `wp_update_nav_menu` (which the menu writer fires, as wp-admin does) and `application_password_failed_authentication` (which the IP allowlist's second layer fires, as core does for a wrong password). Today the output has twenty-eight lines: one for each of the twenty-one Steadhand hook calls (seven filters and fourteen actions), one for each of the six other WordPress hook calls, and one comment line that mentions `wp_update_nav_menu`. Any other `apply_filters()` or `do_action()` call in this output is a mistake, or a new extension point that needs a section here:
 
 ```
 grep -rnE "apply_filters\(|do_action\(" includes steadhand.php uninstall.php --exclude-dir=vendor
@@ -212,6 +212,33 @@ This example allows 60 writes a minute for every agent:
 add_filter(
 	'steadhand_rate_limit_per_minute',
 	static fn( int $limit ): int => 60
+);
+```
+
+This filter is public API. The [stability policy](#stability-policy) above applies. Any new parameter will go at the end.
+
+### `steadhand_daily_write_limit`
+
+Sets how many writes an agent may make in one rolling 24 hours. It is applied in `Steadhand\Guardrails\Rules\DailyWriteLimit` on every write, before the write runs, right after the per-minute rate limit.
+
+- **Since:** unreleased (after 0.5.1).
+- **Type:** filter.
+- **Parameters:**
+  - `$limit` (`int`), the current limit. The default is 1000.
+  - `$user_id` (`int`), the agent user making the write.
+- **Return:** `int`, a whole number from 1 to 10000. Steadhand checks it before use:
+  - A string made only of digits, such as `'500'`, is converted to an integer.
+  - Any other value is replaced by 1000, the default. This covers zero, negative numbers, floats, booleans, `null`, arrays, other strings and values above 10000.
+  - If a callback throws, 1000 is used.
+- **It cannot turn the cap off.** Zero and negative numbers give 1000, not no limit.
+- **What is counted:** the change-log rows for write abilities (every ability that is not read-only, uploads included) made by this user, with result `ok`, `fixed` or `error`, in the last 24 hours. Refused calls are not counted.
+
+This example allows 200 writes a day for every agent:
+
+```php
+add_filter(
+	'steadhand_daily_write_limit',
+	static fn( int $limit ): int => 200
 );
 ```
 

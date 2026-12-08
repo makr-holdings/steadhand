@@ -834,6 +834,33 @@ final class UploadMediaTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * The daily write cap (1000 writes of any kind in a day) applies to uploads, and refuses one even when the upload count is
+	 * under the upload cap. Nothing is stored, and the refusal is logged as blocked.
+	 */
+	public function test_an_upload_at_the_daily_write_cap_is_refused_even_under_the_upload_cap(): void {
+		$agent = $this->act_as_agent( array( 'steadhand_media' => true ) );
+		$this->daily_rows( $agent, 1000, 7200, 'steadhand/update-post' );
+		$files = $this->uploads_files();
+
+		$result = $this->refused( $this->args( $this->encode_image( 'png' ), 'capped.png' ), 'steadhand_guardrail_blocked' );
+
+		$this->assertSame( 422, $result->get_error_data()['status'] );
+		$this->assertStringContainsString( 'limit of 1000 changes in 24 hours', $result->get_error_message() );
+		$this->assertSame( $files, $this->uploads_files() );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
+	}
+
+	/**
+	 * One write below the daily write cap leaves room for an upload.
+	 */
+	public function test_an_upload_one_below_the_daily_write_cap_passes(): void {
+		$agent = $this->act_as_agent( array( 'steadhand_media' => true ) );
+		$this->daily_rows( $agent, 999, 7200, 'steadhand/update-post' );
+
+		$this->assertIsArray( $this->upload( $this->args( $this->encode_image( 'png' ), 'below.png' ) ) );
+	}
+
+	/**
 	 * Ninety-nine uploads in the day leave room for one more.
 	 */
 	public function test_ninety_nine_uploads_in_a_day_leave_room_for_one_more(): void {
@@ -953,16 +980,17 @@ final class UploadMediaTest extends PostWriteTestCase {
 	/**
 	 * Adds successful upload rows for an agent, all at the same age.
 	 *
-	 * @param int $agent   Agent user ID.
-	 * @param int $count   How many rows.
-	 * @param int $seconds Age of each row, in seconds.
+	 * @param int    $agent   Agent user ID.
+	 * @param int    $count   How many rows.
+	 * @param int    $seconds Age of each row, in seconds.
+	 * @param string $ability Ability of each row. Uploads by default.
 	 */
-	private function daily_rows( int $agent, int $count, int $seconds ): void {
+	private function daily_rows( int $agent, int $count, int $seconds, string $ability = self::ABILITY ): void {
 		for ( $i = 0; $i < $count; $i++ ) {
 			$this->insert_row(
 				array(
 					'user_id'    => $agent,
-					'ability'    => self::ABILITY,
+					'ability'    => $ability,
 					'result'     => 'ok',
 					'created_at' => gmdate( 'Y-m-d H:i:s', time() - $seconds ),
 				)
