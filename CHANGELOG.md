@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- `steadhand/get-rendered` omitted nothing for a navigation link or submenu that names a post by ID. Whether the block appeared showed that a published post with that ID existed, of any type. Such a block is now omitted unless the agent may read the post.
+- `steadhand/get-rendered` rendered a post-navigation link with any taxonomy, which showed the neighbouring posts that share a term in a taxonomy the agent cannot read. A link with a taxonomy outside the allowlist is now omitted.
+- `steadhand/get-rendered` let one query loop block load and render every post on the site, because `perPage` had no upper limit. The count is now capped at 100.
+
 ## [0.5.2] - 2026-12-08
 
 ### Security
