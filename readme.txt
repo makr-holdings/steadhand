@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.5.1
+Stable tag: 0.5.2
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.2 =
 * Security: the dev build names this repository as its update URI, so WordPress.org offers no update for the Steadhand slug. The WordPress.org build does not carry that line.
 * Security: on a multisite network, an agent's role on any site locks that agent on every site, and Steadhand does not connect there.
 * Security: update-menu no longer returns the title or address of a trashed, missing or filtered-out linked page or term for an item get-menu does not list. Such an item returns only its own stored label and no address.
@@ -193,6 +193,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.2 =
+Security release. Fixes from an internal security review, and a new limit of 1,000 writes per agent in any 24 hours. Steadhand refuses every connection on a multisite network. Update now.
 
 = 0.5.1 =
 Fixes the order that the menu tool reports, and adds a movable field to steadhand-get-menu. Reconnect your MCP client after updating.

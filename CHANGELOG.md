@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-08
+
 ### Security
 - The plugin had no `Update URI` header, so WordPress.org could answer for the `steadhand` slug on a site running the dev build without its updater turned on. Someone who registered that slug there could have offered an update to such a site. The source and dev build now name this repository, and WordPress.org offers no update for a plugin whose `Update URI` is not on WordPress.org. The WordPress.org build has that line removed, and the release gate fails if it is present.
 - `steadhand/update-menu` could return the title and address of a trashed or missing linked page or term, or of an item a filter hides, for an item that `steadhand/get-menu` does not list. Such an item now returns only the label stored on the item (empty when it has none) and no address.
