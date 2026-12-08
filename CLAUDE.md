@@ -39,7 +39,7 @@ includes/
   Admin/                 # admin screens: the change-log screen is built, with its Undo button (UndoEntry.php, the administrator's undo, and UndoHandler.php, the admin-post handler); the Agents screen is built (AgentsScreen.php, the rendering, and AgentsHandler.php, its actions); the guardrails screen is built (GuardrailsScreen.php, the rendering, and GuardrailsHandler.php, its one action, Save presets)
   Dev/                   # dev-only updater (Updater.php) and its Plugin Update Checker library; excluded from the WordPress.org build
 tests/
-bin/                     # build.sh (release zips), check-wporg-build.sh (leak check), test-wporg-gate.sh (gate self-test), create-agent.sh (local agent user)
+bin/                     # build.sh (release zips), check-wporg-build.sh (leak check), test-wporg-gate.sh (gate self-test), test-build-clean.sh (clean-tree self-test), create-agent.sh (local agent user)
 .github/workflows/       # ci.yml (PHPCS, tests, Plugin Check, build) and release.yml (vX.Y.Z tags)
 docs/SPEC.md
 docs/HOOKS.md            # public extension points (the API Pro builds on)
@@ -54,9 +54,10 @@ composer phpcs           # WordPress Coding Standards; must pass
 composer test            # PHPUnit, run inside wp-env's tests environment (tests-cli container)
 npx wp-env start         # local WordPress with the MCP Adapter
 composer dev-updater:install  # installs the dev-only updater library into includes/Dev/vendor (needed for the tests)
-bin/build.sh <dev|wporg> [version]  # release zip into build/ (dev: with the updater; wporg: checked for update-checker code)
+bin/build.sh <dev|wporg> [version] [--allow-dirty]  # release zip into build/ from tracked files; refuses a dirty tree (--allow-dirty: local only, refused under CI)
 bin/check-wporg-build.sh <zip-or-dir>  # fails if a WordPress.org build contains update-checker or dev/test code
 bin/test-wporg-gate.sh        # self-test: plants each known violation and checks the gate catches it (needs composer dev-updater:install)
+bin/test-build-clean.sh       # self-test: build refuses untracked, modified, staged and deleted files; --allow-dirty behaviour (works on a dirty checkout; never writes to it)
 bin/create-agent.sh [username] [label]  # local wp-env only: agent user + Application Password (password printed once)
 ```
 Update this section if they change.

@@ -266,6 +266,11 @@ jobs:
         working-directory: steadhand
         run: bash bin/test-wporg-gate.sh
 
+      # The build must refuse a dirty tree and never stage an untracked file (bin/build.sh).
+      - name: Build clean-tree self-test
+        working-directory: steadhand
+        run: bash bin/test-build-clean.sh
+
       - name: Upload dev zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

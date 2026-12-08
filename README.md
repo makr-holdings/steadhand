@@ -312,7 +312,7 @@ Nothing is wrong on the site. The client rejects the result after the site has a
 Build a release zip:
 
 ```
-bin/build.sh <dev|wporg> [version]
+bin/build.sh <dev|wporg> [version] [--allow-dirty]
 ```
 
 The optional version must match the `Version:` header in `steadhand.php`, with or without a leading `v`. A release must also bump `Stable tag` in `readme.txt` to the same version; the build fails if the two differ.
@@ -324,11 +324,15 @@ Each build writes one zip into `build/`:
 
 Both builds leave out the files listed in `.distignore`. The version comes from the `Version:` header in `steadhand.php`, which must match `STEADHAND_VERSION`. A build that fails at any step leaves no zip behind.
 
-The build stages the files git tracks, plus untracked files that git does not ignore. A new file counts before its first commit, so commit or remove stray files before you build. Ignored files such as `vendor/` and `build/` are not staged from your working tree; the build creates the autoloader itself.
+The build stages only the files git tracks (`git ls-files --cached`), so a zip holds committed files. Untracked files are never staged, and ignored files such as `vendor/` and `build/` are not either; the build creates the autoloader itself.
+
+The build refuses to run when the working tree is not clean: an untracked file that git does not ignore, or a tracked file that differs from HEAD (staged or not, deletions included), stops it with a list of up to 20 paths. Commit or remove those files and build again. A tracked file that is missing from the disk is also refused.
+
+For local work only, `--allow-dirty` stages tracked files as they are on disk. The build then prints a warning that the zip does not match any commit, and lists the untracked files it left out. Untracked files are still never staged. The build refuses `--allow-dirty` when `CI` or `GITHUB_ACTIONS` is set, and the release and CI workflows never use it.
 
 The build needs these tools on the `PATH`: `git`, `rsync`, `zip`, `unzip`, `composer` and `php`. The gate needs `find`, `grep`, `head`, `od`, `tr`, `iconv`, `wc` and `unzip`. The gate self-test (`bin/test-wporg-gate.sh`) also needs `zip`, `python3` and `iconv`.
 
-`bin/check-wporg-build.sh` is the release gate. It fails if a WordPress.org build contains update-checker code, dev-only folders, dev and test tooling, or anything that cannot be read as plain source. CI runs it on every build. `bin/test-wporg-gate.sh` plants each known way of smuggling the updater into the WordPress.org build and checks that the gate catches it. CI runs that too.
+`bin/check-wporg-build.sh` is the release gate. It fails if a WordPress.org build contains update-checker code, dev-only folders, dev and test tooling, or anything that cannot be read as plain source. CI runs it on every build. `bin/test-wporg-gate.sh` plants each known way of smuggling the updater into the WordPress.org build and checks that the gate catches it. `bin/test-build-clean.sh` checks the clean-tree rule above, case by case. CI runs both self-tests.
 
 To release, tag a commit on `main` with `vX.Y.Z`, for example `v0.1.0`. The `release.yml` workflow checks that the tagged commit is on `main`, builds and gates both zips, and creates a GitHub Release with both zips attached. The tag must match the `Version:` header and `STEADHAND_VERSION` in `steadhand.php`. Versions follow [Semantic Versioning](https://semver.org/). There is no WordPress.org deploy yet. That lands in milestone M4.
 
