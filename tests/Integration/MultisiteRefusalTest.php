@@ -25,6 +25,12 @@ use WP_Error;
  */
 final class MultisiteRefusalTest extends TestCase {
 
+	protected function setUp(): void {
+		parent::setUp();
+		// The fixtures write the agent role, which AgentRoleGrants refuses unless a super admin is acting.
+		$this->act_as_super_admin();
+	}
+
 	private const NETWORK_MESSAGE = 'Steadhand does not run on a multisite network.';
 
 	protected function tearDown(): void {

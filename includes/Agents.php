@@ -138,6 +138,18 @@ final class Agents {
 	}
 
 	/**
+	 * Whether a user meta key is a capability map: `{base_prefix}capabilities` or `{base_prefix}{N}_capabilities`.
+	 *
+	 * @param string $meta_key User meta key.
+	 * @return bool
+	 */
+	public static function is_capability_key( string $meta_key ): bool {
+		global $wpdb;
+
+		return 1 === preg_match( '/^' . preg_quote( (string) $wpdb->base_prefix, '/' ) . '(?:\d+_)?capabilities\z/', $meta_key );
+	}
+
+	/**
 	 * What the user's capability maps say about its roles on every site of the network (SPEC §4.1, D13).
 	 *
 	 * Core keeps one capability map per site: user meta `{base_prefix}capabilities` for the main site and
@@ -153,8 +165,6 @@ final class Agents {
 	 *                                                         has another truthy key. readable: false when the meta or a map is not an array.
 	 */
 	private static function network_roles( \WP_User $user ): array {
-		global $wpdb;
-
 		$found = array(
 			'agent_key' => false,
 			'other'     => false,
@@ -166,10 +176,8 @@ final class Agents {
 			return $found;
 		}
 
-		$pattern = '/^' . preg_quote( (string) $wpdb->base_prefix, '/' ) . '(?:\d+_)?capabilities\z/';
-
 		foreach ( array_keys( $all ) as $key ) {
-			if ( 1 !== preg_match( $pattern, (string) $key ) ) {
+			if ( ! self::is_capability_key( (string) $key ) ) {
 				continue;
 			}
 

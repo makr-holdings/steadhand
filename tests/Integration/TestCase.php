@@ -38,7 +38,21 @@ abstract class TestCase extends WP_UnitTestCase {
 		remove_filter( 'wp_is_application_passwords_available', '__return_true' );
 		// A network seam (Agents::set_network_for_tests()) must not outlive the test that set it.
 		Agents::set_network_for_tests( null );
+		// The acting user from act_as_super_admin() must not outlive the test either.
+		wp_set_current_user( 0 );
 		parent::tearDown();
+	}
+
+	/**
+	 * Makes the current user a super admin, so that the test may write the agent role on a network (AgentRoleGrants). On a single
+	 * site an administrator is a super admin; on a real network the user is also listed as one.
+	 */
+	protected function act_as_super_admin(): void {
+		$id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		if ( is_multisite() ) {
+			grant_super_admin( $id );
+		}
+		wp_set_current_user( $id );
 	}
 
 	/**

@@ -20,6 +20,12 @@ use WP_User;
  */
 final class MultisiteRealNetworkTest extends TestCase {
 
+	protected function setUp(): void {
+		parent::setUp();
+		// The fixtures write the agent role, which AgentRoleGrants refuses unless a super admin is acting.
+		$this->act_as_super_admin();
+	}
+
 	/**
 	 * Skips the test unless the suite runs as a network.
 	 */

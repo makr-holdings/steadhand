@@ -21,6 +21,12 @@ use WP_User;
  */
 final class MultisiteAgentIdentityTest extends TestCase {
 
+	protected function setUp(): void {
+		parent::setUp();
+		// The fixtures write the agent role, which AgentRoleGrants refuses unless a super admin is acting.
+		$this->act_as_super_admin();
+	}
+
 	/**
 	 * Creates a user with no role on this site, and writes the given capability map for site $site.
 	 *

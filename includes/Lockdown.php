@@ -76,6 +76,8 @@ final class Lockdown {
 		// Core calls this after an application password matched and before its last-used record is written, so a refusal here
 		// leaves last_used and last_ip untouched. PHP_INT_MAX: nothing runs after it.
 		add_action( 'wp_authenticate_application_password_errors', array( $this, 'refuse_agent_from_unlisted_address' ), PHP_INT_MAX, 2 );
+		// On a network only a super admin may grant the agent role (SPEC §4.1, D13). Does nothing on a single site.
+		AgentRoleGrants::register();
 		self::$ip_refusal_reported = false;
 	}
 

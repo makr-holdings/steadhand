@@ -45,6 +45,8 @@ final class MultisiteLockdownTest extends TestCase {
 	protected function setUp(): void {
 		parent::setUp();
 		Agents::set_network_for_tests( true );
+		// The fixtures write the agent role, which AgentRoleGrants refuses unless a super admin is acting.
+		$this->act_as_super_admin();
 		// Core records the address of an application password's use, so a request address must exist. The IP tests set their own.
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- Test fixture: the value is restored, never printed.
 		$this->remote_addr_before = $_SERVER['REMOTE_ADDR'] ?? null;
