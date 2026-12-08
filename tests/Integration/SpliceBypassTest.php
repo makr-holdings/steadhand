@@ -444,6 +444,9 @@ final class SpliceBypassTest extends PostWriteTestCase {
 	}
 
 	public function test_sent_markup_that_leaves_html_open_before_stored_bytes_is_refused_and_the_row_is_unchanged(): void {
+		// Under the legacy parser the textarea survives the filter, so the open HTML is what refuses the call. The default parser
+		// removes it, which the test below covers.
+		$this->legacy_kses_parser();
 		$post   = $this->raw_post( self::paragraph( 'One' ) . "\n\n" . self::paragraph( 'Two' ) );
 		$before = $this->row( $post );
 
@@ -461,6 +464,31 @@ final class SpliceBypassTest extends PostWriteTestCase {
 
 		$this->assertSame( 'steadhand_refused_unsupported_markup', $this->refusal_code( $result ) );
 		$this->assertStringContainsString( 'leaves HTML open', $result->get_error_message() );
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
+	public function test_sent_markup_that_leaves_html_open_is_refused_on_the_default_parser_and_the_row_is_unchanged(): void {
+		$post   = $this->raw_post( self::paragraph( 'One' ) . "\n\n" . self::paragraph( 'Two' ) );
+		$before = $this->row( $post );
+
+		$result = $this->call(
+			$post,
+			array(
+				array(
+					'op'     => 'insert_before',
+					'path'   => '1',
+					'name'   => 'core/paragraph',
+					'markup' => '<textarea>abc',
+				),
+			)
+		);
+
+		// On WordPress 7.2 the default parser removes the open textarea whole, so the sent markup is refused as removed (see
+		// EditBlocks::validate_input()). On WordPress 6.9 the legacy parser keeps it, and it is refused as left open. Both refuse.
+		$this->assertWPError( $result );
+		if ( '' === trim( wp_kses_post( '<textarea>abc' ) ) ) {
+			$this->assertSame( 'steadhand_invalid_input', $this->refusal_code( $result ) );
+		}
 		$this->assertSame( $before, $this->row( $post ) );
 	}
 

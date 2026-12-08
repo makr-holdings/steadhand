@@ -22,6 +22,9 @@ defined( 'ABSPATH' ) || exit;
  * - Every delimiter is tokenized with the same grammar as core's parser, WP_Block_Parser::next_token() in
  *   wp-includes/class-wp-block-parser.php (WordPress 7.1). A delimiter is an opener, a closer or a void block. Its name
  *   gets the core/ prefix when it has no namespace. A delimiter's JSON attributes must decode to an object.
+ * - The delimiters found must be exactly the ones core's own tokeniser, WP_Block_Processor (WordPress 6.9 and later),
+ *   finds: the same start, length, kind and name, item by item (see agrees_with_core()). Markup the two do not agree on
+ *   is refused, because the two would store and show different blocks.
  * - A loose count of the comments that look like delimiters (an opening comment, optional whitespace, then wp:, and the
  *   same with a slash before wp:) must equal the strict count of openers plus voids, and of closers. A mismatch means a delimiter is malformed, so WordPress would show it as
  *   plain text.
@@ -44,7 +47,9 @@ final class BlockMarkup implements Rule {
 
 	/**
 	 * Core's block delimiter grammar, copied from WP_Block_Parser::next_token() in wp-includes/class-wp-block-parser.php
-	 * (WordPress 7.1). Keep it identical to core's, so that the rule agrees with what WordPress reads.
+	 * (WordPress 7.1). Keep it identical to core's, so that the rule agrees with what WordPress reads. The grammar alone is
+	 * not enough: WordPress 7.2 reads a delimiter only as far as its first "-->", so agrees_with_core() also requires
+	 * WP_Block_Processor to find the same delimiters.
 	 */
 	public const TOKEN = '/<!--[ \t\f\r\n]+(?P<closer>\/)?wp:(?P<namespace>[a-z][a-z0-9_-]*\/)?(?P<name>[a-z][a-z0-9_-]*)[ \t\f\r\n]+(?P<attrs>{(?:(?:[^}]+|}+(?=})|(?!}[ \t\f\r\n]+\/?-->).)*+)?}[ \t\f\r\n]+)?(?P<void>\/)?-->/s';
 
@@ -136,7 +141,7 @@ final class BlockMarkup implements Rule {
 		}
 
 		if ( $loose_openers !== $strict_openers || $loose_closers !== $strict_closers ) {
-			return __( 'a block comment is malformed, so WordPress would show it as plain text. Every block comment must read <!-- wp:name --> or <!-- wp:name {"valid":"JSON"} -->, with exactly one space after <!-- and after wp:, and each block needs a matching <!-- /wp:name -->. Check the attributes are valid JSON inside the braces.', 'steadhand' );
+			return $this->malformed();
 		}
 
 		return $this->balance( $tokens );
@@ -203,23 +208,62 @@ final class BlockMarkup implements Rule {
 	}
 
 	/**
-	 * Tokenizes the delimiters, as core does. Stops at the first delimiter whose attributes are not valid JSON, and at a
-	 * PCRE failure. On failure returns null and sets $failure.
+	 * Reads the delimiters, as core does: scan() with the grammar of TOKEN, then the JSON check, then agrees_with_core(). Stops at
+	 * the first delimiter whose attributes are not valid JSON, and at a PCRE failure. On failure returns null and sets $failure.
 	 *
 	 * @param string      $markup  Content.
 	 * @param string|null $failure What is wrong, set when the result is null.
 	 * @return array<int, array{kind: string, name: string}>|null
 	 */
 	private function tokens( string $markup, ?string &$failure ): ?array {
+		$scanned = self::scan( $markup );
+		if ( null === $scanned ) {
+			$failure = $this->unchecked();
+			return null;
+		}
+
+		$tokens = array();
+		foreach ( $scanned as $token ) {
+			// Core ignores the attributes of a closer, so they are not checked here.
+			if ( null !== $token['attrs'] && self::CLOSER !== $token['kind'] && null === json_decode( $token['attrs'], true ) ) {
+				$failure = sprintf(
+					/* translators: %s: block name, such as paragraph, without the core/ prefix. */
+					__( 'the attributes of <!-- wp:%s --> are not valid JSON. Write them as one JSON object between { and }, with double quotes around every key and string.', 'steadhand' ),
+					$this->short( $token['name'] )
+				);
+				return null;
+			}
+
+			$tokens[] = array(
+				'kind' => $token['kind'],
+				'name' => $token['name'],
+			);
+		}
+
+		if ( ! self::agrees_with_core( $markup, $scanned ) ) {
+			$failure = $this->malformed();
+			return null;
+		}
+
+		return $tokens;
+	}
+
+	/**
+	 * Scans a text for block delimiters with TOKEN, as Steadhand reads them, and returns each one in document order. Null when
+	 * PCRE fails. The JSON attributes are returned as text and not checked here; each caller checks them.
+	 *
+	 * @param string $text Text.
+	 * @return array<int, array{start: int, length: int, kind: string, name: string, attrs: string|null}>|null
+	 */
+	public static function scan( string $text ): ?array {
 		$tokens = array();
 		$offset = 0;
 
 		while ( true ) {
 			$matches = null;
-			$found   = preg_match( self::TOKEN, $markup, $matches, PREG_OFFSET_CAPTURE, $offset );
+			$found   = preg_match( self::TOKEN, $text, $matches, PREG_OFFSET_CAPTURE, $offset );
 
 			if ( false === $found || PREG_NO_ERROR !== preg_last_error() ) {
-				$failure = $this->unchecked();
 				return null;
 			}
 
@@ -227,43 +271,92 @@ final class BlockMarkup implements Rule {
 				return $tokens;
 			}
 
-			list( $text, $start ) = $matches[0];
+			list( $whole, $start ) = $matches[0];
+			$is_closer             = isset( $matches['closer'] ) && -1 !== $matches['closer'][1];
+			$is_void               = isset( $matches['void'] ) && -1 !== $matches['void'][1];
+			$has_attrs             = isset( $matches['attrs'] ) && -1 !== $matches['attrs'][1];
+			$namespace             = isset( $matches['namespace'] ) && -1 !== $matches['namespace'][1] ? $matches['namespace'][0] : 'core/';
 
-			$is_closer = isset( $matches['closer'] ) && -1 !== $matches['closer'][1];
-			$is_void   = isset( $matches['void'] ) && -1 !== $matches['void'][1];
-			$has_attrs = isset( $matches['attrs'] ) && -1 !== $matches['attrs'][1];
-			$namespace = isset( $matches['namespace'] ) && -1 !== $matches['namespace'][1] ? $matches['namespace'][0] : 'core/';
-			$name      = $namespace . $matches['name'][0];
-
-			// Core ignores the attributes of a closer, so they are not checked here.
-			if ( $has_attrs && ! $is_closer && null === json_decode( $matches['attrs'][0], true ) ) {
-				$failure = sprintf(
-					/* translators: %s: block name, such as paragraph, without the core/ prefix. */
-					__( 'the attributes of <!-- wp:%s --> are not valid JSON. Write them as one JSON object between { and }, with double quotes around every key and string.', 'steadhand' ),
-					$this->short( $name )
-				);
-				return null;
-			}
-
+			$kind = self::OPENER;
 			if ( $is_void ) {
-				$tokens[] = array(
-					'kind' => self::VOID,
-					'name' => $name,
-				);
+				$kind = self::VOID;
 			} elseif ( $is_closer ) {
-				$tokens[] = array(
-					'kind' => self::CLOSER,
-					'name' => $name,
-				);
-			} else {
-				$tokens[] = array(
-					'kind' => self::OPENER,
-					'name' => $name,
-				);
+				$kind = self::CLOSER;
 			}
 
-			$offset = $start + strlen( $text );
+			$tokens[] = array(
+				'start'  => $start,
+				'length' => strlen( $whole ),
+				'kind'   => $kind,
+				'name'   => $namespace . $matches['name'][0],
+				'attrs'  => $has_attrs ? $matches['attrs'][0] : null,
+			);
+
+			$offset = $start + strlen( $whole );
 		}
+	}
+
+	/**
+	 * Whether core's own tokeniser finds exactly the delimiters Steadhand found. WP_Block_Processor (in core since WordPress 6.9)
+	 * is walked with next_delimiter(), which visits every opener, closer and void block and skips freeform HTML. For each one it
+	 * gives the span (get_span()), the kind (get_delimiter_type(): 'opener', 'closer' or 'void', the same strings this class uses)
+	 * and the block name with its core/ prefix (get_block_type()). The two lists must be equal item by item, in order, on start,
+	 * length, kind and name. A difference, a missing class or method, or a null from the processor returns false, and the caller
+	 * refuses. Nothing here falls back to another reading.
+	 *
+	 * @param string                                                                                     $text    The text both tokenisers read.
+	 * @param array<int, array{start: int, length: int, kind: string, name: string, attrs: string|null}> $scanned The delimiters scan() found in it.
+	 * @return bool
+	 */
+	public static function agrees_with_core( string $text, array $scanned ): bool {
+		if (
+			! class_exists( 'WP_Block_Processor' ) ||
+			! method_exists( 'WP_Block_Processor', 'next_delimiter' ) ||
+			! method_exists( 'WP_Block_Processor', 'get_span' ) ||
+			! method_exists( 'WP_Block_Processor', 'get_delimiter_type' ) ||
+			! method_exists( 'WP_Block_Processor', 'get_block_type' )
+		) {
+			return false;
+		}
+
+		$processor = new \WP_Block_Processor( $text );
+		$core      = array();
+		while ( $processor->next_delimiter() ) {
+			$span = $processor->get_span();
+			$kind = $processor->get_delimiter_type();
+			$name = $processor->get_block_type();
+			if ( null === $span || null === $kind || null === $name ) {
+				return false;
+			}
+
+			$core[] = array(
+				'start'  => $span->start,
+				'length' => $span->length,
+				'kind'   => $kind,
+				'name'   => $name,
+			);
+		}
+
+		$mine = array();
+		foreach ( $scanned as $token ) {
+			$mine[] = array(
+				'start'  => $token['start'],
+				'length' => $token['length'],
+				'kind'   => $token['kind'],
+				'name'   => $token['name'],
+			);
+		}
+
+		return $core === $mine;
+	}
+
+	/**
+	 * The message for a delimiter that WordPress would not read as a block, or that core's tokeniser and Steadhand read differently.
+	 *
+	 * @return string
+	 */
+	private function malformed(): string {
+		return __( 'a block comment is malformed, so WordPress would show it as plain text. Every block comment must read <!-- wp:name --> or <!-- wp:name {"valid":"JSON"} -->, with exactly one space after <!-- and after wp:, and each block needs a matching <!-- /wp:name -->. Check the attributes are valid JSON inside the braces.', 'steadhand' );
 	}
 
 	/**

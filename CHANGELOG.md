@@ -26,6 +26,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Release zips are built from the objects of the commit they name, not from the working tree. `bin/build.sh` used to copy files from disk, so an edited, filtered or line-ending-converted file, or one with a changed mode, could ship with content that is not in the commit, and untracked files could ship too. A clean build now reads every file from HEAD and refuses a tree with uncommitted or untracked changes. The local `--allow-dirty` flag copies from disk, names its zip `-dirty`, and is refused in CI.
 - An agent could make writes all day, bounded only by the per-minute rate limit (30 a minute by default, so up to 43,200 a day). Each agent is now limited to 1,000 writes in any rolling 24 hours, uploads included, and a refused call is logged as blocked. A site can raise or lower the limit with the `steadhand_daily_write_limit` filter (1 to 10,000), but cannot turn it off.
 
+### Fixed
+- Block markup is read the way WordPress 7.2 reads it. A block comment that core's tokeniser reads differently from Steadhand's own scan is refused, for example a `-->` inside a block's JSON attributes, or a block comment that starts inside an unclosed comment. Each write that could store such markup refuses it, and `steadhand/edit-blocks` refuses a stored post that core reads differently. Before this, WordPress 7.2 could store such content as blocks it did not show.
+- Markup that WordPress's save filters remove entirely is refused, not stored. `steadhand/edit-blocks` used to succeed and store only the separators for markup such as `<script>alert(1)</script>` or an open `<textarea>`, and `steadhand/update-post` and `steadhand/create-post` could store empty content for a `content` the filters removed. Each now refuses with `steadhand_invalid_input`, and nothing is changed.
+- The warning for `content_modified_on_save` says what WordPress did: it filtered the markup on save, which may have removed a tag or an attribute it does not allow, or only rewritten the markup in its own form, such as the order of attributes or a self-closing slash.
+- Tested with WordPress 7.2. CI also runs WordPress 6.9.
+
 ## [0.5.1] - 2026-11-26
 
 ### Fixed

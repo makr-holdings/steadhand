@@ -19,10 +19,12 @@ defined( 'ABSPATH' ) || exit;
  * Paths are the ones PostReader::walk() gives: dot-separated indexes, whitespace-only freeform text is not counted, and
  * freeform nodes exist only at the root. Offsets are bytes.
  *
- * Trust: spans() scans the content with core's own delimiter grammar (BlockMarkup::TOKEN) and then compares its tree with
- * parse_blocks(), name by name and level by level. Any disagreement, or any markup that is not balanced, makes spans() return
- * null, and apply() refuses the call as unsupported. Each span is computed from the same tokens core reads, so a per-block
- * check against core adds nothing the whole-tree comparison does not already prove.
+ * Trust: spans() scans the content with core's own delimiter grammar (BlockMarkup::TOKEN). It then requires two agreements: the
+ * delimiters must be exactly the ones WP_Block_Processor finds (BlockMarkup::agrees_with_core(), which WordPress 7.2 needs, since
+ * it reads a delimiter only up to its first "-->"), and the tree must match parse_blocks(), name by name and level by level. Any
+ * disagreement, or any markup that is not balanced, makes spans() return null, and apply() refuses the call as unsupported.
+ * Each span is computed from the same tokens core reads, so a per-block check against core adds nothing the whole-tree
+ * comparison does not already prove.
  */
 final class BlockEditor {
 
@@ -69,7 +71,8 @@ final class BlockEditor {
 	/**
 	 * Scans the content into a tree of blocks, each with its path and byte span. Root freeform text that is not
 	 * whitespace-only is a node with name null. Returns null when the markup is not balanced, when a delimiter's attributes
-	 * are not JSON, when the content is not UTF-8, or when core's parser disagrees with the scan.
+	 * are not JSON, when the content is not UTF-8, when core's tokeniser (WP_Block_Processor) finds other delimiters than the
+	 * scan, or when parse_blocks() disagrees with the scan.
 	 *
 	 * @param string $content Stored post content.
 	 * @return array<int, array{path: string, name: string|null, start: int, end: int, children: array<int, mixed>}>|null
@@ -79,33 +82,23 @@ final class BlockEditor {
 			return null;
 		}
 
+		$scanned = BlockMarkup::scan( $content );
+		if ( null === $scanned || ! BlockMarkup::agrees_with_core( $content, $scanned ) ) {
+			return null;
+		}
+
 		$frames = array();
 		$roots  = array();
-		$offset = 0;
+		foreach ( $scanned as $token ) {
+			$start = $token['start'];
+			$end   = $start + $token['length'];
+			$name  = $token['name'];
 
-		while ( true ) {
-			$matches = null;
-			$found   = preg_match( BlockMarkup::TOKEN, $content, $matches, PREG_OFFSET_CAPTURE, $offset );
-			if ( false === $found || PREG_NO_ERROR !== preg_last_error() ) {
-				return null;
-			}
-			if ( 0 === $found ) {
-				break;
-			}
-
-			list( $text, $start ) = $matches[0];
-			$end                  = $start + strlen( $text );
-			$is_closer            = null !== self::group( $matches, 'closer' );
-			$is_void              = null !== self::group( $matches, 'void' );
-			$attrs                = self::group( $matches, 'attrs' );
-			$namespace            = self::group( $matches, 'namespace' );
-			$name                 = ( null === $namespace ? 'core/' : $namespace[0] ) . $matches['name'][0];
-
-			if ( null !== $attrs && ! $is_closer && null === json_decode( $attrs[0], true ) ) {
+			if ( null !== $token['attrs'] && 'closer' !== $token['kind'] && null === json_decode( $token['attrs'], true ) ) {
 				return null;
 			}
 
-			if ( $is_void ) {
+			if ( 'void' === $token['kind'] ) {
 				self::attach(
 					$frames,
 					$roots,
@@ -116,7 +109,7 @@ final class BlockEditor {
 						'children' => array(),
 					)
 				);
-			} elseif ( $is_closer ) {
+			} elseif ( 'closer' === $token['kind'] ) {
 				if ( array() === $frames ) {
 					return null;
 				}
@@ -143,8 +136,6 @@ final class BlockEditor {
 					'children' => array(),
 				);
 			}
-
-			$offset = $end;
 		}
 
 		if ( array() !== $frames ) {
@@ -560,24 +551,24 @@ final class BlockEditor {
 	}
 
 	/**
-	 * Every block delimiter in a text, as core's grammar reads it (BlockMarkup::TOKEN), with its byte span. Null when PCRE fails.
+	 * Every block delimiter in a text, as core's grammar reads it (BlockMarkup::scan(), and only when core's tokeniser agrees,
+	 * BlockMarkup::agrees_with_core()), with its byte span. Null when PCRE fails or core's tokeniser disagrees.
 	 *
 	 * @param string $text Text.
 	 * @return array<int, array{start: int, end: int, text: string}>|null
 	 */
 	public static function tokens( string $text ): ?array {
-		$matches = null;
-		$found   = preg_match_all( BlockMarkup::TOKEN, $text, $matches, PREG_OFFSET_CAPTURE );
-		if ( false === $found || PREG_NO_ERROR !== preg_last_error() ) {
+		$scanned = BlockMarkup::scan( $text );
+		if ( null === $scanned || ! BlockMarkup::agrees_with_core( $text, $scanned ) ) {
 			return null;
 		}
 
 		$out = array();
-		foreach ( $matches[0] as $match ) {
+		foreach ( $scanned as $token ) {
 			$out[] = array(
-				'start' => $match[1],
-				'end'   => $match[1] + strlen( $match[0] ),
-				'text'  => $match[0],
+				'start' => $token['start'],
+				'end'   => $token['start'] + $token['length'],
+				'text'  => substr( $text, $token['start'], $token['length'] ),
 			);
 		}
 
@@ -1089,17 +1080,6 @@ final class BlockEditor {
 		}
 
 		return true;
-	}
-
-	/**
-	 * The match for a named group of a preg_match() with PREG_OFFSET_CAPTURE, or null when the group did not take part.
-	 *
-	 * @param array<string, array{0: string, 1: int}> $matches Matches.
-	 * @param string                                  $group   Group name.
-	 * @return array{0: string, 1: int}|null
-	 */
-	private static function group( array $matches, string $group ): ?array {
-		return isset( $matches[ $group ] ) && -1 !== $matches[ $group ][1] ? $matches[ $group ] : null;
 	}
 
 	/**

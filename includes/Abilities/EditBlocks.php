@@ -481,14 +481,14 @@ final class EditBlocks extends Ability {
 	}
 
 	/**
-	 * Sets the output's content_modified_on_save and adds the warning that WordPress changed part of the markup sent. The
+	 * Sets the output's content_modified_on_save and adds the warning that WordPress filtered the markup sent. The
 	 * warnings stay within PostFields::MAX_WARNINGS.
 	 *
 	 * @param array<string, mixed> $output The output update-post returned.
 	 * @return array<string, mixed>
 	 */
 	private function report_altered( array $output ): array {
-		$message  = __( 'WordPress changed part of the markup you sent when it was saved, for example by removing a tag or an attribute it does not allow. Call steadhand/get-blocks to see what was stored.', 'steadhand' );
+		$message  = __( 'WordPress filtered the markup you sent when it saved it. It may have removed a tag or an attribute it does not allow, or it may only have rewritten the markup in its own form, such as the order of attributes or the slash in a self-closing tag. Call steadhand/get-blocks to see what was stored.', 'steadhand' );
 		$warnings = array_values( (array) ( $output['warnings'] ?? array() ) );
 
 		if ( ! in_array( $message, $warnings, true ) ) {
@@ -534,6 +534,19 @@ final class EditBlocks extends Ability {
 		$segments = BlockEditor::segments( $stored, is_array( $input['operations'] ?? null ) ? $input['operations'] : array() );
 		if ( is_wp_error( $segments ) ) {
 			return self::refused( $segments );
+		}
+
+		// A sent run is the markup of adjacent operations, with the separators between them. Its filtered text must not be blank
+		// when the run is not: markup the save filters remove entirely would store nothing, and the call would still succeed.
+		foreach ( $segments as $segment ) {
+			if ( 'sent' !== $segment['type'] ) {
+				continue;
+			}
+
+			$emptied = PostFields::filtered_to_nothing( $post_id, (string) $segment['text'] );
+			if ( null !== $emptied ) {
+				return self::refused( $emptied );
+			}
 		}
 
 		$preview = PostWriter::assemble_report( $post_id, $stored, $segments );

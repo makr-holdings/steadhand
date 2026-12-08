@@ -136,6 +136,14 @@ final class CreatePost extends Ability {
 			return $text;
 		}
 
+		// WordPress would store the content as the save filters leave it. Content that they remove entirely is refused, not stored empty.
+		if ( isset( $input['content'] ) ) {
+			$emptied = PostFields::filtered_to_nothing( 0, (string) $input['content'] );
+			if ( null !== $emptied ) {
+				return $emptied;
+			}
+		}
+
 		$status = (string) ( $input['status'] ?? 'draft' );
 		if ( 'draft' !== $status && ! PostFields::user_can_publish() ) {
 			return PostFields::publish_refusal();

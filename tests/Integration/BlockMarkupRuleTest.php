@@ -147,18 +147,40 @@ final class BlockMarkupRuleTest extends TestCase {
 	public function test_a_comment_that_contains_a_delimiter_is_read_as_core_reads_it(): void {
 		$markup = '<!-- a note <!-- wp:paragraph --> -->';
 
-		// Core reads the inner comment as an opener that is never closed, so the rule must refuse it as well.
-		$named = array_values(
-			array_filter(
-				parse_blocks( $markup ),
-				static fn( array $block ): bool => null !== $block['blockName']
-			)
-		);
-		$this->assertSame( 'core/paragraph', $named[0]['blockName'] ?? null, 'Control: core sees a paragraph block.' );
-
+		// parse_blocks() may read the inner comment as an opener (WordPress 6.9 does, and WordPress 7.2 does not). The tokeniser does
+		// not read it either way, so the scan and the tokeniser disagree, and the rule refuses the content as malformed.
 		$result = $this->evaluate( $markup );
 		$this->assertSame( Result::MODE_BLOCK, $result->mode() );
-		$this->assertStringContainsString( 'never closed', $result->message() );
+		$this->assertStringContainsString( 'malformed', $result->message() );
+	}
+
+	public function test_a_stored_group_whose_paragraph_opener_core_does_not_read_as_the_first_comment_is_refused(): void {
+		$markup = '<!-- wp:group -->' . "\n" . '<div class="wp-block-group"><!-- wp:paragraph {"a":"--><!-- wp:paragraph -->"} -->' . "\n<p>x</p>\n<!-- /wp:paragraph --></div>\n<!-- /wp:group -->";
+
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $markup )->mode() );
+	}
+
+	public function test_a_paragraph_opened_inside_an_unterminated_comment_is_refused(): void {
+		$markup = "<code><!-- x</code><!-- wp:paragraph -->\n<p>a</p>\n<!-- /wp:paragraph -->";
+
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $markup )->mode() );
+	}
+
+	public function test_an_arrow_in_a_json_attribute_is_refused_unless_core_tokeniser_reads_the_whole_opener(): void {
+		$opener = '<!-- wp:paragraph {"x":"-->"} -->';
+		$markup = $opener . "\n<p>a</p>\n<!-- /wp:paragraph -->";
+
+		// The expectation comes from core's tokeniser: if it reads the whole opener, the rule allows the content, and otherwise it refuses it.
+		$processor = new \WP_Block_Processor( $markup );
+		$reads     = $processor->next_delimiter() && 'core/paragraph' === $processor->get_block_type() && 0 === $processor->get_span()->start && strlen( $opener ) === $processor->get_span()->length;
+
+		$this->assertSame( $reads ? Result::MODE_ALLOW : Result::MODE_BLOCK, $this->evaluate( $markup )->mode() );
+	}
+
+	public function test_editor_markup_with_escaped_dashes_in_json_is_allowed(): void {
+		$markup = '<!-- wp:paragraph {"className":"a\u002d\u002db"} -->' . "\n<p>a</p>\n<!-- /wp:paragraph -->";
+
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( $markup )->mode() );
 	}
 
 	public function test_a_valid_block_inside_a_comment_with_its_closer_is_balanced_as_core_balances_it(): void {

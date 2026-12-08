@@ -12,6 +12,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\MetaCaps;
+use Steadhand\Pipeline\PostWriter;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -247,6 +248,23 @@ final class PostFields {
 	 */
 	public static function invalid( string $message ): \WP_Error {
 		return new \WP_Error( 'steadhand_invalid_input', $message, array( 'status' => 400 ) );
+	}
+
+	/**
+	 * A refusal for markup that is not blank and that the save filters reduce to blank, so that WordPress would store nothing
+	 * for it (for example a script with no other text, or a textarea left open that the filter removes whole). Null when the
+	 * markup is blank or survives the filter. Runs the save filters, so it needs a write call (PostWriter::filtered_content()).
+	 *
+	 * @param int    $post_id Post ID the filters are run for: 0 for a new post.
+	 * @param string $markup  Markup as sent, unslashed.
+	 * @return \WP_Error|null
+	 */
+	public static function filtered_to_nothing( int $post_id, string $markup ): ?\WP_Error {
+		if ( '' === trim( $markup ) || '' !== trim( PostWriter::filtered_content( $post_id, $markup ) ) ) {
+			return null;
+		}
+
+		return self::invalid( __( 'The markup you sent was removed entirely when WordPress filtered it on save, so nothing would be saved. Nothing was changed. Send markup that WordPress allows for your user.', 'steadhand' ) );
 	}
 
 	/**

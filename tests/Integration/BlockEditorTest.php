@@ -111,14 +111,92 @@ final class BlockEditorTest extends TestCase {
 		$this->assertSame( $void, substr( $content, $spans[1]['start'], $spans[1]['end'] - $spans[1]['start'] ) );
 	}
 
+	/**
+	 * The delimiters core's own tokeniser, WP_Block_Processor, finds in a text, as [kind, name, start, length] rows. It is the
+	 * reference the scan is checked against (BlockMarkup::agrees_with_core()).
+	 *
+	 * @param string $text Text.
+	 * @return array<int, array{kind: string|null, name: string|null, start: int, length: int}>
+	 */
+	private static function core_delimiters( string $text ): array {
+		$processor = new \WP_Block_Processor( $text );
+		$out       = array();
+		while ( $processor->next_delimiter() ) {
+			$span  = $processor->get_span();
+			$out[] = array(
+				'kind'   => $processor->get_delimiter_type(),
+				'name'   => $processor->get_block_type(),
+				'start'  => null === $span ? -1 : $span->start,
+				'length' => null === $span ? -1 : $span->length,
+			);
+		}
+
+		return $out;
+	}
+
 	public function test_an_arrow_inside_a_json_attribute_does_not_end_the_block(): void {
-		$content = '<!-- wp:paragraph {"x":"-->"} -->' . "\n<p>a</p>\n<!-- /wp:paragraph -->";
+		$opener  = '<!-- wp:paragraph {"x":"-->"} -->';
+		$content = $opener . "\n<p>a</p>\n<!-- /wp:paragraph -->";
+
+		// Decided by core's tokeniser. WordPress 7.2 reads a delimiter only up to its first "-->", so the opener does not reach
+		// the JSON's closing bracket there, and the scan must refuse. Where the processor reads the whole opener, the scan must
+		// agree with it and keep the old expectations.
+		$first = self::core_delimiters( $content )[0] ?? null;
+		$reads = null !== $first && 'opener' === $first['kind'] && 'core/paragraph' === $first['name'] && 0 === $first['start'] && strlen( $opener ) === $first['length'];
+
+		if ( ! $reads ) {
+			$this->assertNull( BlockEditor::spans( $content ), 'Core\'s tokeniser does not read this opener, so the content must be refused.' );
+			return;
+		}
 
 		$spans = BlockEditor::spans( $content );
 
 		$this->assertSame( array( '0' => 'core/paragraph' ), self::flat( $spans ) );
 		$this->assertSame( $content, substr( $content, $spans[0]['start'], $spans[0]['end'] - $spans[0]['start'] ) );
 		$this->assertSame( self::flat_get_blocks( $content ), self::flat( $spans ) );
+	}
+
+	public function test_a_comment_that_core_reads_as_a_delimiter_inside_a_block_is_refused(): void {
+		// The processor reads the stored group as a group and a paragraph that starts at the second comment, and the scan starts
+		// it at the first. The names agree, so only the tokeniser comparison can refuse it.
+		$content = '<!-- wp:group -->' . "\n" . '<div class="wp-block-group"><!-- wp:paragraph {"a":"--><!-- wp:paragraph -->"} -->' . "\n<p>x</p>\n<!-- /wp:paragraph --></div>\n<!-- /wp:group -->";
+
+		$this->assertNull( BlockEditor::spans( $content ) );
+		$this->assertNull( BlockEditor::tokens( $content ) );
+	}
+
+	public function test_a_paragraph_opened_inside_a_comment_is_refused_by_the_tokeniser_check(): void {
+		// The scan reads "<!-- wp:paragraph -->" inside the unterminated comment, and the processor skips that comment whole.
+		$content = "<code><!-- x</code><!-- wp:paragraph -->\n<p>a</p>\n<!-- /wp:paragraph -->";
+
+		$this->assertNull( BlockEditor::spans( $content ) );
+		$this->assertNull( BlockEditor::tokens( $content ) );
+	}
+
+	public function test_ordinary_editor_markup_is_read_and_its_spans_are_unchanged(): void {
+		// Nested blocks, a void block, and JSON with "--" escaped as the editor writes it (\u002d). Each form must be read as
+		// both core's tokeniser and parse_blocks() read it, with the same paths and names.
+		$content = '<!-- wp:group {"className":"x\u002d\u002dy"} -->' . "\n"
+			. '<div class="wp-block-group x--y">' . self::paragraph( 'a' ) . "\n"
+			. '<!-- wp:spacer {"height":"10px"} /-->' . "\n"
+			. self::paragraph( 'b' ) . '</div>' . "\n"
+			. '<!-- /wp:group -->';
+
+		$spans = BlockEditor::spans( $content );
+
+		$this->assertNotNull( $spans );
+		$this->assertSame(
+			array(
+				'0'   => 'core/group',
+				'0.0' => 'core/paragraph',
+				'0.1' => 'core/spacer',
+				'0.2' => 'core/paragraph',
+			),
+			self::flat( $spans )
+		);
+		$this->assertSame( self::flat_get_blocks( $content ), self::flat( $spans ) );
+		$this->assertSame( $content, substr( $content, $spans[0]['start'], $spans[0]['end'] - $spans[0]['start'] ) );
+		$this->assertNotNull( BlockEditor::tokens( $content ) );
 	}
 
 	public function test_offsets_are_bytes_so_multibyte_text_before_a_block_is_counted_in_bytes(): void {
