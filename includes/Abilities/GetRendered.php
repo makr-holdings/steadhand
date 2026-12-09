@@ -256,7 +256,11 @@ final class GetRendered extends Ability {
 	 *
 	 * The list REFUSED_IN_LOOP works the same way for the blocks that run their own query or list their own items. A block
 	 * on that list renders as '' while $loop_depth is above 0, and it does not change the count itself, so it does not
-	 * raise it for the blocks inside it. Outside a loop it is not refused. Its skip_inner_blocks flag is not touched.
+	 * raise it for the blocks inside it. Outside a loop it is not refused. Its skip_inner_blocks flag is not touched. The
+	 * wrapper runs inside the block's callback, so for a refused block that does not skip its children, WP_Block::render()
+	 * has already rendered them once: core/query-no-results is one such block. Its inner blocks run once and their output
+	 * is dropped, and a loop or listed block among them is refused by the same rule. The flag is not forced on it, because
+	 * its callback uses its content.
 	 *
 	 * Core's term template and latest posts blocks do not set skip_inner_blocks, so WP_Block::render() would render their
 	 * inner blocks once before the callback runs, outside the count. Their callbacks discard that output. So while a render
@@ -287,7 +291,7 @@ final class GetRendered extends Ability {
 					return '';
 				}
 
-				if ( $block instanceof \WP_Block && $loop_depth > 0 && in_array( $block->name, self::REFUSED_IN_LOOP, true ) ) {
+				if ( $block instanceof \WP_Block && $loop_depth > 0 && self::refused_in_loop( $block ) ) {
 					return '';
 				}
 
@@ -371,7 +375,8 @@ final class GetRendered extends Ability {
 	 *   wrapper refuses a loop block (LOOP_BLOCKS: post template, latest posts, term template, comment template) while
 	 *   another loop block of the render runs, so a loop nested in a loop renders as ''. It also refuses the blocks on
 	 *   REFUSED_IN_LOOP (query pagination, query total, query no-results, page list, latest comments, categories, tag cloud,
-	 *   archives and navigation) while a loop block runs, so they do not run their own queries once per outer post. Siblings
+	 *   archives, navigation and comments pagination) while a loop block runs, and a dynamic core/gallery (refused_in_loop()),
+	 *   so they do not run their own queries once per outer post. Siblings
 	 *   are not limited, and a loop or listed block from another plugin, or a block type registered during the render, is
 	 *   not covered (see wrap_render_callbacks()). wrap_render_callbacks() also sets skip_inner_blocks to true on the four
 	 *   LOOP_BLOCKS types while the render runs, so WP_Block::render() does not render a loop's inner blocks before the
@@ -753,7 +758,9 @@ final class GetRendered extends Ability {
 	 * Block types that render as '' while a loop block of the same render is running (wrap_render_callbacks()). Each one
 	 * runs its own query or lists its own items, once for every post or term the outer loop shows, so it is refused inside
 	 * a loop without being a loop itself. They are refused only inside a loop, so a block of this list outside a loop renders
-	 * as before. Their skip_inner_blocks flag is not changed.
+	 * as before. Their skip_inner_blocks flag is not changed. The list covers the query pagination, total and no-results
+	 * blocks, the comments pagination blocks (each builds its own comment query), page list, latest comments, categories,
+	 * tag cloud, archives and navigation. A dynamic core/gallery is refused too (refused_in_loop()).
 	 */
 	private const REFUSED_IN_LOOP = array(
 		'core/query-pagination-numbers',
@@ -767,7 +774,26 @@ final class GetRendered extends Ability {
 		'core/tag-cloud',
 		'core/archives',
 		'core/navigation',
+		'core/comments-pagination-numbers',
+		'core/comments-pagination-next',
+		'core/comments-pagination-previous',
 	);
+
+	/**
+	 * Whether a block renders as '' while a loop block of the render is running. That is a block on REFUSED_IN_LOOP, or a
+	 * core/gallery with a dynamicContent attribute. A dynamic gallery resolves its images with a query for the context post,
+	 * so inside a loop it runs one query for each post the loop shows. A static gallery (no dynamicContent) runs no query and
+	 * is not refused.
+	 *
+	 * @param \WP_Block $block Block being rendered.
+	 */
+	private static function refused_in_loop( \WP_Block $block ): bool {
+		if ( 'core/gallery' === $block->name ) {
+			return ! empty( $block->attributes['dynamicContent'] );
+		}
+
+		return in_array( $block->name, self::REFUSED_IN_LOOP, true );
+	}
 
 	/**
 	 * The query a core query loop block builds, or one that matches nothing when it names a post type that is not

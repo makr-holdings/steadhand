@@ -3170,20 +3170,21 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	 * Renders the content of a post, and counts the WP_Query objects that were run for the render (pre_get_posts fires
 	 * once per query).
 	 *
-	 * @param int $id Post ID to render.
+	 * @param int    $id   Post ID to render.
+	 * @param string $hook Action to count: pre_get_posts for post queries, pre_get_comments for comment queries.
 	 * @return array{html: string, queries: int}
 	 */
-	private function render_counting_queries( int $id ): array {
+	private function render_counting_queries( int $id, string $hook = 'pre_get_posts' ): array {
 		$count  = 0;
 		$record = static function () use ( &$count ): void {
 			++$count;
 		};
 
-		add_action( 'pre_get_posts', $record );
+		add_action( $hook, $record );
 		try {
 			$html = $this->output( self::TOOL_NAME, array( 'id' => $id ) )['html'];
 		} finally {
-			remove_action( 'pre_get_posts', $record );
+			remove_action( $hook, $record );
 		}
 
 		return array(
@@ -3219,7 +3220,8 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		foreach ( array( 'A', 'B', 'C' ) as $letter ) {
 			$this->admin_post( array( 'post_title' => "NESTED-LIST-$letter-7731" ) );
 		}
-		$nested              = '<!-- wp:query {"query":{"postType":"post","inherit":false,"excludeCurrent":true}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --><!-- wp:query-total /--><!-- wp:query-pagination-numbers /--><!-- wp:query-no-results /--></div><!-- /wp:query -->';
+		// The search matches no post, so the no-results block has something to show: its paragraph renders only when it runs.
+		$nested              = '<!-- wp:query {"query":{"postType":"post","inherit":false,"excludeCurrent":true,"search":"NO-SUCH-SEARCH-7731-ZZ"}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --><!-- wp:query-total /--><!-- wp:query-pagination-numbers /--><!-- wp:query-pagination-previous /--><!-- wp:query-pagination-next /--><!-- wp:query-no-results --><!-- wp:paragraph --><p>NO-RESULTS-MARKER-7731</p><!-- /wp:paragraph --><!-- /wp:query-no-results --></div><!-- /wp:query -->';
 		$host_with_nested    = $this->admin_post( array( 'post_content' => $this->loop_of( '<!-- wp:post-title /-->' . $nested ) ) );
 		$host_without_nested = $this->admin_post( array( 'post_content' => $this->loop_of( '<!-- wp:post-title /-->' ) ) );
 
@@ -3228,6 +3230,7 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 		$this->assertSame( $without['queries'], $with_nested['queries'], 'Query blocks nested in a loop must run no query of their own.' );
 		$this->assertStringContainsString( 'NESTED-LIST-A-7731', $with_nested['html'] );
+		$this->assertStringNotContainsString( 'NO-RESULTS-MARKER-7731', $with_nested['html'], 'A query no-results block inside a loop must render nothing.' );
 	}
 
 	/**
@@ -3351,8 +3354,10 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 	/**
 	 * A query loop inside a widget group, or inside a navigation block, that sits inside a post template runs no loop of its
-	 * own. The same wrapper at the top level (the control) runs the loop. The navigation case is refused by its own entry in
-	 * the refused-in-loop list, so the widget group case is the one that tests the loop rule.
+	 * own. The same wrapper at the top level (the control) runs the loop. The widget group case is the one that depends on
+	 * the loop rule: nothing refuses a widget group, so only the loop rule stops the inner loop. The navigation case is
+	 * refused by its REFUSED_IN_LOOP entry, which has its own data set in test_a_listed_block_renders_nothing_inside_a_loop.
+	 * Either way the inner loop does not run, so this test passes with the loop rule or the list entry alone.
 	 */
 	public function test_a_loop_inside_a_wrapper_inside_a_loop_runs_no_inner_loop(): void {
 		$this->require_block( 'core/query' );
@@ -3444,5 +3449,134 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 			$after[ $name ] = $this->skip_state( $name );
 		}
 		$this->assertSame( $before, $after, 'skip_inner_blocks must be restored for loop types, and not written on other types.' );
+	}
+
+	/**
+	 * The blocks of REFUSED_IN_LOOP that have no test of their own: the block name, its markup, and a marker that shows
+	 * only when the block runs. The categories and tag cloud marker is a term name; the archives marker is the month and
+	 * year of the post made in the test; the navigation marker is the label of a custom link.
+	 *
+	 * @return array<string, array{string, string, string}>
+	 */
+	public static function refused_list_blocks(): array {
+		return array(
+			'categories' => array( 'core/categories', '<!-- wp:categories /-->', 'LISTED-TERM-7731' ),
+			'tag-cloud'  => array( 'core/tag-cloud', '<!-- wp:tag-cloud {"taxonomy":"category"} /-->', 'LISTED-TERM-7731' ),
+			'archives'   => array( 'core/archives', '<!-- wp:archives /-->', date_i18n( 'F Y' ) ),
+			'navigation' => array( 'core/navigation', '<!-- wp:navigation --><!-- wp:navigation-link {"label":"LISTED-NAV-LABEL-7731","url":"https://example.test/listed"} /--><!-- /wp:navigation -->', 'LISTED-NAV-LABEL-7731' ),
+		);
+	}
+
+	/**
+	 * Each block in the data set renders nothing inside a loop: its marker is absent from the loop's render. At the top level
+	 * (the control) the same block renders the marker. Removing its entry from REFUSED_IN_LOOP makes that data set fail.
+	 *
+	 * @dataProvider refused_list_blocks
+	 * @param string $block  Block name.
+	 * @param string $markup Block markup.
+	 * @param string $marker Text that appears only when the block runs.
+	 */
+	public function test_a_listed_block_renders_nothing_inside_a_loop( string $block, string $markup, string $marker ): void {
+		$this->require_block( $block );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'LISTED-TERM-7731', '' );
+		$this->admin_post( array( 'post_title' => 'LISTED-OUTER-TITLE-7731' ) );
+
+		$html    = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $markup ) . "\n\n" . $this->paragraph( 'CONTROL-LISTED-LOOP' ) );
+		$control = $this->rendered( $markup . "\n\n" . $this->paragraph( 'CONTROL-LISTED-TOP' ) );
+
+		$this->assertStringContainsString( $marker, $control, "Control: $block at the top level renders its marker." );
+		$this->assertStringNotContainsString( $marker, $html, "$block inside a loop must render nothing." );
+		$this->assertStringContainsString( 'LISTED-OUTER-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-LISTED-LOOP', $html );
+	}
+
+	/**
+	 * Comments pagination blocks (previous, numbers and next) inside a comments block that sits in a loop run no comment
+	 * query of their own: the loop runs as many comment queries as the same loop without them.
+	 */
+	public function test_comments_pagination_blocks_nested_in_a_loop_run_no_comment_query(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->require_block( 'core/comments-pagination' );
+		$this->require_block( 'core/comments-pagination-numbers' );
+		$this->require_block( 'core/comments-pagination-next' );
+		$this->require_block( 'core/comments-pagination-previous' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$comments = '<!-- wp:comments {"pageComments":true,"commentsPerPage":1} --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /--><!-- /wp:comment-template -->';
+		$paging   = '<!-- wp:comments-pagination --><!-- wp:comments-pagination-previous /--><!-- wp:comments-pagination-numbers /--><!-- wp:comments-pagination-next /--><!-- /wp:comments-pagination -->';
+		$hosts    = array();
+		foreach ( array( 'with', 'without' ) as $variant ) {
+			$inside  = 'with' === $variant ? $comments . $paging . '</div><!-- /wp:comments -->' : $comments . '</div><!-- /wp:comments -->';
+			$hosts[] = $this->admin_post(
+				array(
+					'post_title'     => strtoupper( $variant ) . '-PAGING-HOST-7731',
+					'comment_status' => 'open',
+					'post_content'   => $this->loop_of( '<!-- wp:post-title /-->' . $inside ),
+				)
+			);
+		}
+		foreach ( $hosts as $host ) {
+			foreach ( array( 'one', 'two', 'three' ) as $word ) {
+				$this->approved_comment( $host, "PAGING-COMMENT-$word-7731" );
+			}
+		}
+
+		$with    = $this->render_counting_queries( $hosts[0], 'pre_get_comments' );
+		$without = $this->render_counting_queries( $hosts[1], 'pre_get_comments' );
+
+		$this->assertSame( $without['queries'], $with['queries'], 'Comment pagination blocks inside a loop must run no comment query of their own.' );
+		$this->assertStringContainsString( 'WITH-PAGING-HOST-7731', $with['html'] );
+	}
+
+	/**
+	 * A static gallery (no dynamicContent) inside a loop still renders its image: the rule covers only a dynamic gallery.
+	 */
+	public function test_a_static_gallery_inside_a_loop_still_renders_its_image(): void {
+		$this->require_block( 'core/gallery' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'STATIC-GALLERY-OUTER-7731' ) );
+		$gallery = '<!-- wp:gallery {"linkTo":"none"} --><figure class="wp-block-gallery has-nested-images columns-default is-cropped"><!-- wp:image {"url":"https://example.test/static-gallery.jpg","alt":"STATIC-GALLERY-ALT-7731","linkDestination":"none"} --><figure class="wp-block-image"><img src="https://example.test/static-gallery.jpg" alt="STATIC-GALLERY-ALT-7731"/></figure><!-- /wp:image --></figure><!-- /wp:gallery -->';
+
+		$html = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $gallery ) . "\n\n" . $this->paragraph( 'CONTROL-STATIC-GALLERY' ) );
+
+		$this->assertStringContainsString( 'STATIC-GALLERY-ALT-7731', $html, 'A static gallery inside a loop must still render its image.' );
+		$this->assertStringContainsString( 'STATIC-GALLERY-OUTER-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-STATIC-GALLERY', $html );
+	}
+
+	/**
+	 * A dynamic gallery (dynamicContent, which resolves the attachments of the context post with a query) inside a loop
+	 * renders no image of any listed post. The control is a dynamic gallery at the top level of a post that holds an image.
+	 */
+	public function test_a_dynamic_gallery_inside_a_loop_runs_no_attachment_query(): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$gallery = '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->';
+		$host_a  = $this->admin_post( array( 'post_title' => 'DYN-HOST-A-7731' ) );
+		$image_a = $this->image( $host_a );
+		$host_b  = $this->admin_post( array( 'post_title' => 'DYN-HOST-B-7731' ) );
+		$image_b = $this->image( $host_b );
+		$control = $this->admin_post( array( 'post_content' => $gallery ) );
+		$image_c = $this->image( $control );
+
+		$html        = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $gallery ) . "\n\n" . $this->paragraph( 'CONTROL-DYNAMIC-GALLERY' ) );
+		$top_control = $this->output( self::TOOL_NAME, array( 'id' => $control ) )['html'];
+
+		$this->assertStringContainsString( 'wp-image-' . $image_c, $top_control, 'Control: a top-level dynamic gallery renders its post\'s image.' );
+		$this->assertStringNotContainsString( 'wp-image-' . $image_a, $html, 'A dynamic gallery inside a loop must not render the images of a listed post.' );
+		$this->assertStringNotContainsString( 'wp-image-' . $image_b, $html, 'A dynamic gallery inside a loop must not render the images of a listed post.' );
+		$this->assertStringContainsString( 'CONTROL-DYNAMIC-GALLERY', $html );
 	}
 }
