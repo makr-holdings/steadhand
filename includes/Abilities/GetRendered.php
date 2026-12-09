@@ -254,17 +254,24 @@ final class GetRendered extends Ability {
 	 * nested in another loop is reached while the outer count is raised. Siblings are not limited: each one runs when no
 	 * loop is running.
 	 *
+	 * The list REFUSED_IN_LOOP works the same way for the blocks that run their own query or list their own items. A block
+	 * on that list renders as '' while $loop_depth is above 0, and it does not change the count itself, so it does not
+	 * raise it for the blocks inside it. Outside a loop it is not refused. Its skip_inner_blocks flag is not touched.
+	 *
 	 * Core's term template and latest posts blocks do not set skip_inner_blocks, so WP_Block::render() would render their
-	 * inner blocks once before the callback runs, outside the count. Their callbacks discard that output. While the render
-	 * runs, the four loop types therefore have skip_inner_blocks set, so only the callback renders their inner blocks. The
-	 * original flag of each type is kept in $wrapped and put back by restore_render_callbacks().
+	 * inner blocks once before the callback runs, outside the count. Their callbacks discard that output. So while a render
+	 * runs, the four LOOP_BLOCKS types have skip_inner_blocks set to true, and only their callbacks render their inner
+	 * blocks. Only those four types are touched. For each one, the wrapper records whether the property existed and its
+	 * value. restore_render_callbacks() puts the value back, or removes the property if it did not exist before (the
+	 * class has no declared property for it, and reads return null through __get()).
 	 *
-	 * The limits: a loop block from another plugin is not in LOOP_BLOCKS, so it is not limited. A block type registered
-	 * during the render is not wrapped. So the number of loops in one render is bounded only by the content size, not by
-	 * this rule.
+	 * The limits: a loop or refused block from another plugin is not on either list, so it is not limited. A block type
+	 * registered during the render is not wrapped. Siblings are not limited: loops side by side each run. So the number of
+	 * loops and listed blocks in one render is bounded only by the content size. A term template, comment template, page
+	 * list or latest comments block outside a loop is not capped by this change.
 	 *
-	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure, skip: bool}> $wrapped    Filled in place.
-	 * @param int                                                                                        $loop_depth Count of loop blocks running in this render, updated by the wrappers.
+	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure, skip?: array{set: bool, value: mixed}}> $wrapped    Filled in place.
+	 * @param int                                                                                                                   $loop_depth Count of loop blocks running in this render, updated by the wrappers.
 	 */
 	private static function wrap_render_callbacks( array &$wrapped, int &$loop_depth ): void {
 		foreach ( \WP_Block_Type_Registry::get_instance()->get_all_registered() as $type ) {
@@ -273,10 +280,14 @@ final class GetRendered extends Ability {
 			}
 
 			$original = $type->render_callback;
-			$skip     = (bool) $type->skip_inner_blocks;
+			$is_loop  = in_array( $type->name, self::LOOP_BLOCKS, true );
 			$wrapper  = static function ( mixed ...$args ) use ( $original, &$loop_depth ): mixed {
 				$block = $args[2] ?? null;
 				if ( $block instanceof \WP_Block && is_array( $block->parsed_block ) && self::omit_block( $block->parsed_block ) ) {
+					return '';
+				}
+
+				if ( $block instanceof \WP_Block && $loop_depth > 0 && in_array( $block->name, self::REFUSED_IN_LOOP, true ) ) {
 					return '';
 				}
 
@@ -296,30 +307,46 @@ final class GetRendered extends Ability {
 				}
 			};
 
-			$wrapped[]             = array(
+			$entry = array(
 				'type'     => $type,
 				'original' => $original,
 				'wrapper'  => $wrapper,
-				'skip'     => $skip,
 			);
+			if ( $is_loop ) {
+				$entry['skip'] = array(
+					'set'   => property_exists( $type, 'skip_inner_blocks' ),
+					'value' => property_exists( $type, 'skip_inner_blocks' ) ? $type->skip_inner_blocks : null,
+				);
+			}
+
+			$wrapped[]             = $entry;
 			$type->render_callback = $wrapper; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in finally.
-			if ( in_array( $type->name, self::LOOP_BLOCKS, true ) ) {
+			if ( $is_loop ) {
 				$type->skip_inner_blocks = true; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in restore_render_callbacks().
 			}
 		}
 	}
 
 	/**
-	 * Puts back the original render_callback, and the original skip_inner_blocks flag, of each block type that
-	 * wrap_render_callbacks() wrapped. A type whose callback has since been replaced by something else is left alone.
+	 * Puts back the original render_callback of each block type that wrap_render_callbacks() wrapped. A type whose
+	 * callback has since been replaced by something else is left alone (its callback is not touched). The skip_inner_blocks
+	 * flag is restored for each LOOP_BLOCKS type that was recorded, whether or not its callback was replaced: the value
+	 * the type had before the render, or the property removed again if it did not exist before.
 	 *
-	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure, skip: bool}> $wrapped What wrap_render_callbacks() returned.
+	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure, skip?: array{set: bool, value: mixed}}> $wrapped What wrap_render_callbacks() returned.
 	 */
 	private static function restore_render_callbacks( array $wrapped ): void {
 		foreach ( $wrapped as $entry ) {
 			if ( $entry['type']->render_callback === $entry['wrapper'] ) {
-				$entry['type']->render_callback   = $entry['original']; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
-				$entry['type']->skip_inner_blocks = $entry['skip']; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
+				$entry['type']->render_callback = $entry['original']; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
+			}
+
+			if ( isset( $entry['skip'] ) ) {
+				if ( $entry['skip']['set'] ) {
+					$entry['type']->skip_inner_blocks = $entry['skip']['value']; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
+				} else {
+					unset( $entry['type']->skip_inner_blocks ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Removes the property this render added.
+				}
 			}
 		}
 	}
@@ -342,10 +369,13 @@ final class GetRendered extends Ability {
 	 *   block sits. This reaches the inner blocks of core's navigation, navigation-submenu, navigation-link and widget-group
 	 *   blocks, which those blocks render by calling render() directly, where pre_render_block never fires. The same
 	 *   wrapper refuses a loop block (LOOP_BLOCKS: post template, latest posts, term template, comment template) while
-	 *   another loop block of the render runs, so a loop nested in a loop renders as ''. Siblings are not limited, and a
-	 *   loop block from another plugin, or a block type registered during the render, is not covered (see
-	 *   wrap_render_callbacks()). While the render runs, the same wrapper sets skip_inner_blocks on the loop block types,
-	 *   so WP_Block::render() does not render a loop's inner blocks before the loop's own callback.
+	 *   another loop block of the render runs, so a loop nested in a loop renders as ''. It also refuses the blocks on
+	 *   REFUSED_IN_LOOP (query pagination, query total, query no-results, page list, latest comments, categories, tag cloud,
+	 *   archives and navigation) while a loop block runs, so they do not run their own queries once per outer post. Siblings
+	 *   are not limited, and a loop or listed block from another plugin, or a block type registered during the render, is
+	 *   not covered (see wrap_render_callbacks()). wrap_render_callbacks() also sets skip_inner_blocks to true on the four
+	 *   LOOP_BLOCKS types while the render runs, so WP_Block::render() does not render a loop's inner blocks before the
+	 *   loop's own callback.
 	 * - pre_render_block (PHP_INT_MAX), layer 2: blocks whose output is site data the agent could not read directly are
 	 *   omitted before they render (see omit_block()). It covers top-level blocks, and inner blocks that a parent renders
 	 *   through WP_Block::render(). It also omits every child of an omitted block (parent_is_omitted()), because
@@ -718,6 +748,26 @@ final class GetRendered extends Ability {
 	 * nested in another loop block renders as '' (wrap_render_callbacks()).
 	 */
 	private const LOOP_BLOCKS = array( 'core/post-template', 'core/latest-posts', 'core/term-template', 'core/comment-template' );
+
+	/**
+	 * Block types that render as '' while a loop block of the same render is running (wrap_render_callbacks()). Each one
+	 * runs its own query or lists its own items, once for every post or term the outer loop shows, so it is refused inside
+	 * a loop without being a loop itself. They are refused only inside a loop, so a block of this list outside a loop renders
+	 * as before. Their skip_inner_blocks flag is not changed.
+	 */
+	private const REFUSED_IN_LOOP = array(
+		'core/query-pagination-numbers',
+		'core/query-pagination-next',
+		'core/query-pagination-previous',
+		'core/query-total',
+		'core/query-no-results',
+		'core/page-list',
+		'core/latest-comments',
+		'core/categories',
+		'core/tag-cloud',
+		'core/archives',
+		'core/navigation',
+	);
 
 	/**
 	 * The query a core query loop block builds, or one that matches nothing when it names a post type that is not
