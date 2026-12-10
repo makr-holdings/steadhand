@@ -343,7 +343,7 @@ final class SetFeaturedImage extends Ability {
 	 */
 	public function execute( array $input ): array|\WP_Error {
 		// Every post and attachment the checks read is made fresh before the first check: the post, the new image and its parent
-		// (fresh_post_ids()). The writer's check below runs after this, on the same fresh copies.
+		// (fresh_post_ids()). The writer's check below makes them fresh again before it reads them.
 		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();
 		}
