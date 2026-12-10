@@ -4078,7 +4078,7 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 	/**
 	 * With 101 approved comments on allowed published posts, the latest-comments block lists 100 when commentsToShow is
-	 * 100, and lists 5 when commentsToShow is 500. Core's block.json schema (maximum 100) makes WP_Block_Type reverts 500
+	 * 100, and lists 5 when commentsToShow is 500. Core's block.json schema (maximum 100) makes WP_Block_Type revert 500
 	 * to the default of 5 before render, so the block never reaches the cap with 500. The cap itself is tested on its own
 	 * in test_the_latest_comments_number_is_capped_to_one_to_one_hundred_on_its_own.
 	 */
@@ -4504,5 +4504,131 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 		$ten = $this->rendered( '<!-- wp:tag-cloud {"numberOfTags":10} /-->' );
 		$this->assertStringContainsString( 'TAG-CLOUD-CAP-NAME-7731', $ten, 'A numberOfTags of 10 shows the tag.' );
+	}
+
+	/**
+	 * Archive lists run with at most 100 rows. With 101 published posts, postbypost and alpha (the list and the dropdown)
+	 * each print 100 post links, not 101. The dropdown has one placeholder option, so it has 101 option tags.
+	 */
+	public function test_archive_lists_print_at_most_one_hundred_posts_in_the_postbypost_and_alpha_types(): void {
+		$this->require_block( 'core/archives' );
+		$this->act_as_agent();
+		self::factory()->post->create_many(
+			101,
+			array(
+				'post_status' => 'publish',
+				'post_title'  => 'ARCHIVE-CAP-POST-7731',
+			)
+		);
+
+		$list = $this->rendered( '<!-- wp:archives {"type":"postbypost"} /-->' . "\n\n" . $this->paragraph( 'CONTROL-ARCHIVES-LIST' ) );
+		$this->assertSame( 100, substr_count( $list, '<li>' ), 'A postbypost archive must list 100 posts.' );
+		$this->assertStringContainsString( 'CONTROL-ARCHIVES-LIST', $list );
+
+		$alpha = $this->rendered( '<!-- wp:archives {"type":"alpha","displayAsDropdown":true} /-->' . "\n\n" . $this->paragraph( 'CONTROL-ARCHIVES-DROPDOWN' ) );
+		$this->assertSame( 101, substr_count( $alpha, '<option' ), 'An alpha dropdown must list 100 posts and its placeholder.' );
+		$this->assertStringContainsString( 'CONTROL-ARCHIVES-DROPDOWN', $alpha );
+	}
+
+	/**
+	 * A monthly archive still renders with the limit. Every post is in the current month, so the list has at least one row.
+	 */
+	public function test_a_monthly_archive_still_renders_with_the_limit(): void {
+		$this->require_block( 'core/archives' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'MONTHLY-ARCHIVE-POST-7731' ) );
+
+		$html = $this->rendered( '<!-- wp:archives /-->' . "\n\n" . $this->paragraph( 'CONTROL-ARCHIVES-MONTHLY' ) );
+
+		$this->assertGreaterThan( 0, substr_count( $html, '<li>' ), 'A monthly archive must list at least one month.' );
+		$this->assertStringContainsString( 'CONTROL-ARCHIVES-MONTHLY', $html );
+	}
+
+	/**
+	 * Unthreaded comments with a reply chain of 30 comments: with thread_comments and page_comments off, the template lists
+	 * all 30 comments, and each one asks for its children. Each children query names one parent and is flat, so no query has
+	 * parent__in set, and the total is the main query plus one per listed comment, with a small constant. Without the fix
+	 * every children query walked the rest of the chain, one query per level.
+	 */
+	public function test_unthreaded_comments_with_a_reply_chain_run_a_bounded_number_of_comment_queries(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->act_as_agent();
+		$previous = $this->set_options(
+			array(
+				'thread_comments' => '0',
+				'page_comments'   => '0',
+			)
+		);
+		try {
+			$host   = $this->admin_post(
+				array(
+					'comment_status' => 'open',
+					'post_content'   => $this->comments_markup(),
+				)
+			);
+			$parent = 0;
+			for ( $i = 1; $i <= 30; $i++ ) {
+				$parent = self::factory()->comment->create(
+					array(
+						'comment_post_ID'      => $host,
+						'comment_parent'       => $parent,
+						'comment_approved'     => '1',
+						'comment_content'      => 'CHAIN-COMMENT-' . $i . '-7731',
+						'comment_author'       => 'Probe Commenter',
+						'comment_author_email' => 'probe-commenter@example.test',
+						'comment_date_gmt'     => sprintf( '2020-01-%02d 00:00:00', $i ),
+						'comment_date'         => sprintf( '2020-01-%02d 00:00:00', $i ),
+					)
+				);
+			}
+
+			$result = $this->rendered_recording_comment_queries( $host );
+		} finally {
+			$this->set_options( $previous );
+		}
+
+		$this->assertSame( 30, substr_count( $result['html'], 'CHAIN-COMMENT-' ), 'The template must list all 30 comments (the control).' );
+		foreach ( $result['queries'] as $query ) {
+			$this->assertEmpty( $query['parent__in'], 'No comment query may walk the reply tree with parent__in.' );
+		}
+		$this->assertLessThanOrEqual( 33, count( $result['queries'] ), 'The queries must be the main query plus one per listed comment, with a small constant.' );
+	}
+
+	/**
+	 * Documents a side effect, it does not test a wanted behaviour. get_pages() takes the first 100 pages in core's order
+	 * (menu_order, then title) and builds the tree from them. With 101 pages sorted before a parent, the parent and its child
+	 * are both outside the first 100, so a page list with that parentPageID renders no child. The control shows the page list
+	 * renders.
+	 */
+	public function test_documents_that_a_page_list_drops_a_child_whose_parent_is_past_the_first_hundred_pages(): void {
+		$this->require_block( 'core/page-list' );
+		$this->act_as_agent();
+		for ( $i = 1; $i <= 101; $i++ ) {
+			$this->admin_post(
+				array(
+					'post_type'  => 'page',
+					'post_title' => 'AAA-FILLER-' . sprintf( '%03d', $i ),
+				)
+			);
+		}
+		$parent = $this->admin_post(
+			array(
+				'post_type'  => 'page',
+				'post_title' => 'ZZZ-PIN-PARENT-7731',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_title'  => 'ZZZ-PIN-CHILD-7731',
+				'post_parent' => $parent,
+			)
+		);
+
+		$html = $this->rendered( '<!-- wp:page-list {"parentPageID":' . $parent . '} /-->' . "\n\n" . $this->paragraph( 'CONTROL-PIN-PAGE-LIST' ) );
+
+		$this->assertStringNotContainsString( 'ZZZ-PIN-CHILD-7731', $html, 'The child is outside the first 100 pages, so it is not listed.' );
+		$this->assertStringContainsString( 'CONTROL-PIN-PAGE-LIST', $html );
 	}
 }

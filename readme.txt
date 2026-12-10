@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Security: get-rendered caps comment and page queries at 100 each (comment templates, page lists and navigation pages), and omits a terms query whose perPage is not from 1 to 100, so one block can no longer load every comment, page or term on the site.
+* Security: get-rendered limits the comments, pages and archive rows that one block prints to 100 each, and a terms query renders only the terms its perPage asks for (1 to 100; any other value omits the block). Categories still list every term of an allowed taxonomy.
 
 = 0.5.3 =
 * Security: a navigation link or submenu that names a post by ID is omitted from get-rendered unless the agent may read that post, so its presence no longer shows whether a published post with that ID exists.
