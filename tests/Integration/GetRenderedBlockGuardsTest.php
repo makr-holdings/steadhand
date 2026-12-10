@@ -3694,24 +3694,36 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * A context postId that is not a valid ID lists none of the rendered post's images. Each value is one core would
-	 * read as the rendered post (a suffix, a leading space or a float) or would read as nothing (zero, negative, array or
-	 * text). The first kind fails with the rule off; the second kind is refused by core too.
+	 * Creates the rendered post with a dynamic gallery, and three images: one attached to that post, one under a private
+	 * post of a type the agent cannot read, and one with no parent. Skips the test when this WordPress version has no
+	 * dynamic gallery.
 	 *
-	 * @dataProvider invalid_gallery_post_ids
-	 * @param string $kind Which invalid value to use.
+	 * @return array{0: int, 1: int, 2: int, 3: int} Rendered post, its own image, the secret image, the unattached image.
 	 */
-	public function test_a_dynamic_gallery_with_an_invalid_context_post_id_shows_no_image( string $kind ): void {
+	private function dynamic_gallery_fixture(): array {
 		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
 			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
 		}
 		$this->require_block( 'core/gallery' );
 		$this->act_as_agent();
-		$host  = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
-		$image = $this->image( $host );
-		$id    = (string) $host;
+		$host   = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$image  = $this->image( $host );
+		$secret = $this->secret_image_under( $this->secret_private_post() );
+		$loose  = $this->image( 0 );
 
-		$value = match ( $kind ) {
+		return array( $host, $image, $secret, $loose );
+	}
+
+	/**
+	 * The context postId value for a kind name. The test builds each value from the rendered post's ID.
+	 *
+	 * @param string $kind Kind name from a data provider.
+	 * @param int    $host Rendered post ID.
+	 */
+	private function gallery_post_id_value( string $kind, int $host ): mixed {
+		$id = (string) $host;
+
+		return match ( $kind ) {
 			'suffix'   => $id . 'abc',
 			'space'    => ' ' . $id,
 			'float'    => (float) $host,
@@ -3719,29 +3731,99 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 			'negative' => -$host,
 			'array'    => array( $host ),
 			'text'     => 'abc',
+			'true'     => true,
 			default    => '',
 		};
+	}
 
-		$html = $this->render_with_gallery_post_id( $host, $value );
+	/**
+	 * A context postId that is not numeric makes core drop the post_parent filter, so the gallery lists the newest images on
+	 * the whole site: a suffix, an array, text or true. The fixture's secret image and unattached image are listed then, as
+	 * well as the rendered post's own image. The rule refuses each of these, so none of the three shows. With the rule off,
+	 * each case fails on the secret image.
+	 *
+	 * @dataProvider gallery_post_ids_that_core_reads_as_every_image
+	 * @param string $kind Which invalid value to use.
+	 */
+	public function test_a_dynamic_gallery_whose_context_post_id_is_not_numeric_shows_no_image( string $kind ): void {
+		list( $host, $image, $secret, $loose ) = $this->dynamic_gallery_fixture();
+
+		$html = $this->render_with_gallery_post_id( $host, $this->gallery_post_id_value( $kind, $host ) );
+
+		$this->assertFalse( $this->shows_image( $secret, $html ), "A context postId of kind '$kind' must not list a private image of an unreadable type." );
+		$this->assertFalse( $this->shows_image( $loose, $html ), "A context postId of kind '$kind' must not list an unattached image." );
+		$this->assertFalse( $this->shows_image( $image, $html ), "A context postId of kind '$kind' must list no image of the rendered post." );
+	}
+
+	/**
+	 * A context postId that names the rendered post in a form core still reads as that post: a number with a leading space,
+	 * or a float. Core lists only that post's images for these. The rule refuses them, so the rendered post's own image does
+	 * not show. With the rule off, each case fails on that image.
+	 *
+	 * @dataProvider gallery_post_ids_that_core_reads_as_this_post
+	 * @param string $kind Which invalid value to use.
+	 */
+	public function test_a_dynamic_gallery_whose_context_post_id_names_the_post_in_another_form_shows_no_image( string $kind ): void {
+		list( $host, $image ) = $this->dynamic_gallery_fixture();
+
+		$html = $this->render_with_gallery_post_id( $host, $this->gallery_post_id_value( $kind, $host ) );
 
 		$this->assertFalse( $this->shows_image( $image, $html ), "A context postId of kind '$kind' must list no image." );
 	}
 
 	/**
-	 * The invalid context postId values, by name. The test builds each value from the rendered post's ID.
+	 * Pins, not proofs: a context postId of zero, a negative number or an empty string. Core already lists nothing for these,
+	 * so these tests pass with the rule off too. They are kept so that a future change to core, or to the rule, is caught.
+	 *
+	 * @dataProvider gallery_post_ids_that_core_reads_as_nothing
+	 * @param string $kind Which invalid value to use.
+	 */
+	public function test_a_dynamic_gallery_whose_context_post_id_is_zero_negative_or_empty_shows_no_image( string $kind ): void {
+		list( $host, $image, $secret, $loose ) = $this->dynamic_gallery_fixture();
+
+		$html = $this->render_with_gallery_post_id( $host, $this->gallery_post_id_value( $kind, $host ) );
+
+		$this->assertFalse( $this->shows_image( $image, $html ), "A context postId of kind '$kind' must list no image." );
+		$this->assertFalse( $this->shows_image( $secret, $html ), "A context postId of kind '$kind' must not list a secret image." );
+		$this->assertFalse( $this->shows_image( $loose, $html ), "A context postId of kind '$kind' must not list an unattached image." );
+	}
+
+	/**
+	 * Context postId values core reads as every image on the site (its post_parent filter is dropped).
 	 *
 	 * @return array<string, array{0: string}>
 	 */
-	public static function invalid_gallery_post_ids(): array {
+	public static function gallery_post_ids_that_core_reads_as_every_image(): array {
 		return array(
-			'digits followed by letters'  => array( 'suffix' ),
+			'digits followed by letters' => array( 'suffix' ),
+			'an array'                   => array( 'array' ),
+			'a non-numeric string'       => array( 'text' ),
+			'true'                       => array( 'true' ),
+		);
+	}
+
+	/**
+	 * Context postId values core reads as the rendered post.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function gallery_post_ids_that_core_reads_as_this_post(): array {
+		return array(
 			'digits with a leading space' => array( 'space' ),
 			'a float of the post ID'      => array( 'float' ),
-			'zero'                        => array( 'zero' ),
-			'a negative ID'               => array( 'negative' ),
-			'an array'                    => array( 'array' ),
-			'a non-numeric string'        => array( 'text' ),
-			'an empty string'             => array( 'empty' ),
+		);
+	}
+
+	/**
+	 * Context postId values core reads as nothing.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function gallery_post_ids_that_core_reads_as_nothing(): array {
+		return array(
+			'zero'            => array( 'zero' ),
+			'a negative ID'   => array( 'negative' ),
+			'an empty string' => array( 'empty' ),
 		);
 	}
 
@@ -3757,6 +3839,7 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 			'another source'      => array( '{"dynamicContent":{"source":"core/other"}}' ),
 			'a missing source'    => array( '{"dynamicContent":{"args":{"orderBy":"date"}}}' ),
 			'a non-string source' => array( '{"dynamicContent":{"source":5}}' ),
+			'a source of true'    => array( '{"dynamicContent":{"source":true}}' ),
 		);
 	}
 
