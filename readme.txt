@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Security: trash-post reads the front page, posts page, privacy policy page, sticky posts and attachment-page settings from the database before its checks, and so do update-post, edit-blocks, restore-post and the undo of a text change, so a change another request made before those checks is seen. The undo of a featured image, and set-featured-image, also read the image's parent from the database, so a trashed parent is refused.
+* Security: trash-post reads the front page, posts page, privacy policy page, sticky posts and attachment-page settings from the database before its checks, and the live-children check of update-post, edit-blocks, restore-post and the undo of a text change reads the attachment-pages setting from the database when it runs, so a change another request made before those checks is seen. A write that does not reach one of those checks reads nothing extra. The undo of a featured image, and set-featured-image, also read the image's parent from the database, so a trashed parent is refused.
 * Security: get-rendered limits the comments, pages and archive rows that one block prints to 100 each (with threaded comments, 100 top-level comments; their replies still print), and a terms query renders only the terms its perPage asks for (1 to 100; any other value omits the block). Categories still list every term of an allowed taxonomy.
 
 = 0.5.3 =

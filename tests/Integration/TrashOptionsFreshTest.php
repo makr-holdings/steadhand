@@ -374,4 +374,90 @@ final class TrashOptionsFreshTest extends TrashTestCase {
 		$this->assert_refused( $this->restore( $page ), 'steadhand_refused_live_children' );
 		$this->assertSame( 'trash', $this->status_of( $page ), 'The page must stay in the trash.' );
 	}
+
+	/**
+	 * Runs a call and returns how many queries load the autoloaded options, counted through the query filter. That is the query
+	 * wp_load_alloptions() runs when the option cache is empty: it selects from the options table where autoload is in a list.
+	 *
+	 * @param callable $work The call.
+	 * @return int
+	 */
+	private function autoload_reads( callable $work ): int {
+		$count       = 0;
+		$count_reads = static function ( string $query ) use ( &$count ): string {
+			if ( 1 === preg_match( '/FROM\s+\S*options\b.*\bautoload\s+IN\s*\(/is', $query ) ) {
+				++$count;
+			}
+
+			return $query;
+		};
+
+		add_filter( 'query', $count_reads );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $count_reads );
+		}
+
+		return $count;
+	}
+
+	/**
+	 * A title-only edit of a draft post, which is not hierarchical, checks no trash rule or live-children rule, so it reloads no
+	 * autoloaded option. The alloptions cache is warm before the call, so a reload would be the only query of that kind.
+	 */
+	public function test_a_title_only_update_of_a_draft_post_reloads_no_autoloaded_options(): void {
+		$post = $this->admin_post( array( 'post_status' => 'draft' ) );
+		$this->act_as_agent( array( Capabilities::WRITE_DRAFTS => true ) );
+		get_option( 'blogname' );
+
+		$reads = $this->autoload_reads(
+			function () use ( $post ): void {
+				$this->assertIsArray(
+					$this->execute_ability(
+						self::UPDATE,
+						array(
+							'id'    => $post,
+							'title' => 'Title only',
+						)
+					)
+				);
+			}
+		);
+
+		$this->assertSame( 0, $reads, 'A title-only update of a post must not reload the autoloaded options.' );
+	}
+
+	/**
+	 * The control for the test above: a draft page with an attachment child, edited by a caller without steadhand_publish, passes the
+	 * live-children rule's check, so it reloads the autoloaded options at least once.
+	 */
+	public function test_a_title_edit_of_a_draft_page_with_an_attachment_child_reloads_the_autoloaded_options(): void {
+		update_option( 'wp_attachment_pages_enabled', 0 );
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			)
+		);
+		$this->attachment_child_of( $page );
+		$this->act_as_agent( array( Capabilities::WRITE_DRAFTS => true ) );
+		get_option( 'blogname' );
+
+		$result = null;
+		$reads  = $this->autoload_reads(
+			function () use ( $page, &$result ): void {
+				$result = $this->execute_ability(
+					self::UPDATE,
+					array(
+						'id'    => $page,
+						'title' => 'Title only',
+					)
+				);
+			}
+		);
+
+		$this->assertIsArray( $result, 'The title edit must go through.' );
+		$this->assertGreaterThanOrEqual( 1, $reads, 'The live-children check must reload the autoloaded options.' );
+	}
 }

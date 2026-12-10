@@ -176,9 +176,6 @@ final class PostWriter {
 			return $post;
 		}
 
-		// The lock and the live-children check read wp_attachment_pages_enabled, so the trash-rule options are fresh first.
-		TrashRules::refresh_options();
-
 		// The lock is decided once for this write. A slug change by a locked post is refused (live_children_refusal()), and a
 		// locked post keeps its slug in the save (save() pins it).
 		$locked = self::locked( $post );
@@ -224,9 +221,6 @@ final class PostWriter {
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
-
-		// save() decides the lock, which reads wp_attachment_pages_enabled, so the trash-rule options are fresh first.
-		TrashRules::refresh_options();
 
 		if ( ! hash_equals( $stored_sha256, hash( 'sha256', (string) $post->post_content ) ) ) {
 			return self::content_changed();
@@ -316,9 +310,6 @@ final class PostWriter {
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
-
-		// save() decides the lock, which reads wp_attachment_pages_enabled, so the trash-rule options are fresh first.
-		TrashRules::refresh_options();
 
 		if ( ! self::holds_text( $post_id, $expected ) ) {
 			return self::changed_since();
@@ -736,8 +727,8 @@ final class PostWriter {
 			return $rule;
 		}
 
-		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()). The walk reads
-		// wp_attachment_pages_enabled, which was refreshed above.
+		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()). The walk's
+		// option is reloaded by locked(), inside live_children_refusal(), when the walk applies.
 		$child = self::live_children_refusal( $post, true );
 		if ( null !== $child ) {
 			return $child;
@@ -899,9 +890,7 @@ final class PostWriter {
 			return self::not_found();
 		}
 
-		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()). That check reads
-		// wp_attachment_pages_enabled, so the trash-rule options are made fresh first.
-		TrashRules::refresh_options();
+		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()).
 
 		$child = self::live_children_refusal( $post, true );
 		if ( null !== $child ) {
@@ -1324,6 +1313,10 @@ final class PostWriter {
 		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
 			return false;
 		}
+
+		// The walk reads wp_attachment_pages_enabled. It is reloaded here, so only a write that runs the walk pays for the reload.
+		// Every writer that asks for the lock (update, splice, restore, untrash, and the trash's live-children check) goes through here.
+		TrashRules::refresh_options();
 
 		return TrashRules::has_live_children( $post );
 	}
