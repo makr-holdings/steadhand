@@ -247,6 +247,10 @@ final class GetRendered extends Ability {
 	 * them. A block type with no render_callback is static and keeps the two older layers. So does a block type registered
 	 * during the render, which is not in the list taken here.
 	 *
+	 * The wrapper also refuses a core/gallery with a non-empty dynamicContent that dynamic_gallery_refused() rejects. The
+	 * check runs before the original callback, so core's attachment query for an unreadable post, or for a source Steadhand
+	 * has no rule for, never runs.
+	 *
 	 * The wrapper also limits loops. A block named in LOOP_BLOCKS renders as '' while another loop block of the same
 	 * render is running. $loop_depth counts the loop blocks that are running, and it is a local of render(), so it is 0 at
 	 * the start of each render. The count goes back down in a finally, so a throw does not leave it raised. Core's loop
@@ -292,6 +296,10 @@ final class GetRendered extends Ability {
 				}
 
 				if ( $block instanceof \WP_Block && $loop_depth > 0 && self::refused_in_loop( $block ) ) {
+					return '';
+				}
+
+				if ( $block instanceof \WP_Block && self::dynamic_gallery_refused( $block ) ) {
 					return '';
 				}
 
@@ -376,7 +384,9 @@ final class GetRendered extends Ability {
 	 *   another loop block of the render runs, so a loop nested in a loop renders as ''. It also refuses the blocks on
 	 *   REFUSED_IN_LOOP (query pagination, query total, query no-results, page list, latest comments, categories, tag cloud,
 	 *   archives, navigation and comments pagination) while a loop block runs, and a dynamic core/gallery (refused_in_loop()),
-	 *   so they do not run their own queries once per outer post. Siblings
+	 *   so they do not run their own queries once per outer post. A core/gallery
+	 *   with a non-empty dynamicContent is also refused, anywhere in the render, when dynamic_gallery_refused() rejects it
+	 *   (a source other than core/attached-media, or a postId the agent may not read). Siblings
 	 *   are not limited, and a loop or listed block from another plugin, or a block type registered during the render, is
 	 *   not covered (see wrap_render_callbacks()). wrap_render_callbacks() also sets skip_inner_blocks to true on the four
 	 *   LOOP_BLOCKS types while the render runs, so WP_Block::render() does not render a loop's inner blocks before the
@@ -793,6 +803,40 @@ final class GetRendered extends Ability {
 		}
 
 		return in_array( $block->name, self::REFUSED_IN_LOOP, true );
+	}
+
+	/**
+	 * Whether a core/gallery with a non-empty dynamicContent must render as '' (wrap_render_callbacks(), layer 1 of
+	 * render_guards()). A gallery with no dynamicContent, or an empty one, is not checked here.
+	 *
+	 * Core lists the attachments of a post that the block's source names. Only core/attached-media has a source in core
+	 * today, and it lists the image children of the post in the block's postId context, or of the post being rendered
+	 * when there is none. Steadhand refuses the block when:
+	 * - dynamicContent is not an array, or its source is not exactly core/attached-media. Other and future sources are
+	 *   refused until Steadhand has a rule for them.
+	 * - the post ID core would read is not an integer or a string of digits, is below 1, or is a post the agent may not
+	 *   read (PostReader::readable_post()). The ID is worked out as core does: the postId context, or get_the_ID().
+	 *
+	 * @param \WP_Block $block Block being rendered.
+	 */
+	private static function dynamic_gallery_refused( \WP_Block $block ): bool {
+		if ( 'core/gallery' !== $block->name || empty( $block->attributes['dynamicContent'] ) ) {
+			return false;
+		}
+
+		$source = $block->attributes['dynamicContent'];
+		if ( ! is_array( $source ) || 'core/attached-media' !== ( $source['source'] ?? null ) ) {
+			return true;
+		}
+
+		$post_id = $block->context['postId'] ?? get_the_ID();
+		if ( ! is_int( $post_id ) && ! ( is_string( $post_id ) && ctype_digit( $post_id ) ) ) {
+			return true;
+		}
+
+		$post_id = (int) $post_id;
+
+		return $post_id < 1 || null === PostReader::readable_post( $post_id );
 	}
 
 	/**

@@ -136,6 +136,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 * Security: get-rendered omits a latest-posts block whose postsToShow is not a number from 1 to 100, so one block can no longer load every post on the site.
 * Security: a guarded block nested inside a navigation or widget-group block no longer runs its code or its inner blocks in get-rendered, and bindings on navigation links and submenus are no longer processed; before, its output was dropped but its code ran.
 * Security: get-rendered does not run a loop block nested inside another loop block, nor query pagination, query total, query no-results, page list, latest comments, categories, tag cloud, archives, navigation, comments pagination or a dynamic gallery inside a loop. Loops side by side are not limited.
+* Security: get-rendered omits a dynamic gallery unless its source is core/attached-media and the post it reads from is one the agent may read, so a dynamic gallery can no longer list the images of a post the agent may not read.
 
 = 0.5.2 =
 * Fixed: block markup is read the way WordPress 7.2 reads it. Content that core reads as different blocks, such as a `-->` inside a block's JSON attributes, is refused by every write that could store it, and edit-blocks refuses a stored post that core reads differently.

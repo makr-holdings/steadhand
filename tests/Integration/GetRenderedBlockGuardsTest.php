@@ -3579,4 +3579,240 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		$this->assertStringNotContainsString( 'wp-image-' . $image_b, $html, 'A dynamic gallery inside a loop must not render the images of a listed post.' );
 		$this->assertStringContainsString( 'CONTROL-DYNAMIC-GALLERY', $html );
 	}
+
+	/**
+	 * Whether the HTML contains the image with this attachment ID (its wp-image-ID class, as core's gallery prints it).
+	 *
+	 * @param int    $id   Attachment ID.
+	 * @param string $html Rendered HTML.
+	 */
+	private function shows_image( int $id, string $html ): bool {
+		return 1 === preg_match( '/wp-image-' . $id . '(?!\d)/', $html );
+	}
+
+	/**
+	 * Renders a post as the agent, with the postId block context of its gallery block set by a filter that is removed
+	 * afterwards. Only the gallery block's context is changed.
+	 *
+	 * @param int   $host    Post to render.
+	 * @param mixed $post_id Value of the gallery block's postId context.
+	 */
+	private function render_with_gallery_post_id( int $host, mixed $post_id ): string {
+		$filter = static function ( mixed $context, mixed $parsed_block ) use ( $post_id ): mixed {
+			if ( is_array( $context ) && is_array( $parsed_block ) && 'core/gallery' === ( $parsed_block['blockName'] ?? null ) ) {
+				$context['postId'] = $post_id;
+			}
+
+			return $context;
+		};
+		add_filter( 'render_block_context', $filter, 10, 2 );
+		try {
+			return $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+		} finally {
+			remove_filter( 'render_block_context', $filter, 10 );
+		}
+	}
+
+	/**
+	 * A top-level dynamic gallery on a post shows that post's image attachment.
+	 */
+	public function test_a_top_level_dynamic_gallery_shows_the_image_of_the_rendered_post(): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$host  = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$image = $this->image( $host );
+
+		$html = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+
+		$this->assertTrue( $this->shows_image( $image, $html ), 'The rendered post\'s image must show in its dynamic gallery.' );
+	}
+
+	/**
+	 * A dynamic gallery shows only the rendered post's own images. An image of another readable post, and an image with no
+	 * parent, do not show.
+	 */
+	public function test_a_top_level_dynamic_gallery_shows_only_the_rendered_posts_own_images(): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$host    = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$own     = $this->image( $host );
+		$other   = $this->admin_post( array( 'post_title' => 'OTHER-READABLE-POST-7731' ) );
+		$foreign = $this->image( $other );
+		$loose   = $this->image( 0 );
+
+		$html = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+
+		$this->assertTrue( $this->shows_image( $own, $html ), 'The rendered post\'s own image must show.' );
+		$this->assertFalse( $this->shows_image( $foreign, $html ), 'An image of another post must not show.' );
+		$this->assertFalse( $this->shows_image( $loose, $html ), 'An image with no parent must not show.' );
+	}
+
+	/**
+	 * A context postId that names a post the agent may not read lists none of that post's images. Control: the same gallery
+	 * with a context postId naming a readable post shows that post's image.
+	 */
+	public function test_a_dynamic_gallery_whose_context_names_an_unreadable_post_shows_none_of_its_images(): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$host       = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$secret     = $this->secret_private_post();
+		$secret_img = $this->secret_image_under( $secret );
+		$readable   = $this->admin_post( array( 'post_title' => 'READABLE-CONTEXT-POST-7731' ) );
+		$readable_i = $this->image( $readable );
+
+		$with_secret   = $this->render_with_gallery_post_id( $host, $secret );
+		$with_readable = $this->render_with_gallery_post_id( $host, $readable );
+
+		$this->assertFalse( $this->shows_image( $secret_img, $with_secret ), 'A context naming an unreadable post must not list its image.' );
+		$this->assertTrue( $this->shows_image( $readable_i, $with_readable ), 'Control: a context naming a readable post lists its image.' );
+	}
+
+	/**
+	 * A string of digits naming a readable post is accepted as the context postId, and its image shows.
+	 */
+	public function test_a_dynamic_gallery_accepts_a_string_of_digits_naming_a_readable_post(): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$host  = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$image = $this->image( $host );
+
+		$html = $this->render_with_gallery_post_id( $host, (string) $host );
+
+		$this->assertTrue( $this->shows_image( $image, $html ), 'A string of digits naming a readable post must list its image.' );
+	}
+
+	/**
+	 * A context postId that is not a valid ID lists none of the rendered post's images. Each value is one core would
+	 * read as the rendered post (a suffix, a leading space or a float) or would read as nothing (zero, negative, array or
+	 * text). The first kind fails with the rule off; the second kind is refused by core too.
+	 *
+	 * @dataProvider invalid_gallery_post_ids
+	 * @param string $kind Which invalid value to use.
+	 */
+	public function test_a_dynamic_gallery_with_an_invalid_context_post_id_shows_no_image( string $kind ): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$host  = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$image = $this->image( $host );
+		$id    = (string) $host;
+
+		$value = match ( $kind ) {
+			'suffix'   => $id . 'abc',
+			'space'    => ' ' . $id,
+			'float'    => (float) $host,
+			'zero'     => 0,
+			'negative' => -$host,
+			'array'    => array( $host ),
+			'text'     => 'abc',
+			default    => '',
+		};
+
+		$html = $this->render_with_gallery_post_id( $host, $value );
+
+		$this->assertFalse( $this->shows_image( $image, $html ), "A context postId of kind '$kind' must list no image." );
+	}
+
+	/**
+	 * The invalid context postId values, by name. The test builds each value from the rendered post's ID.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function invalid_gallery_post_ids(): array {
+		return array(
+			'digits followed by letters'  => array( 'suffix' ),
+			'digits with a leading space' => array( 'space' ),
+			'a float of the post ID'      => array( 'float' ),
+			'zero'                        => array( 'zero' ),
+			'a negative ID'               => array( 'negative' ),
+			'an array'                    => array( 'array' ),
+			'a non-numeric string'        => array( 'text' ),
+			'an empty string'             => array( 'empty' ),
+		);
+	}
+
+	/**
+	 * The dynamicContent values that are not core/attached-media: an unknown source, a missing source and a non-string
+	 * source. A string dynamicContent is not in this list: core's attribute schema (type object) drops it before the
+	 * wrapper runs, so the callback gets no dynamicContent and the rule never sees it.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function refused_dynamic_content(): array {
+		return array(
+			'another source'      => array( '{"dynamicContent":{"source":"core/other"}}' ),
+			'a missing source'    => array( '{"dynamicContent":{"args":{"orderBy":"date"}}}' ),
+			'a non-string source' => array( '{"dynamicContent":{"source":5}}' ),
+		);
+	}
+
+	/**
+	 * A dynamic gallery whose source is not core/attached-media never reaches the gallery's own callback. The callback is
+	 * replaced for the render with one that counts its calls and returns a marker, and it is restored afterwards.
+	 *
+	 * @dataProvider refused_dynamic_content
+	 * @param string $attributes Gallery block attributes, as block comment JSON.
+	 */
+	public function test_a_dynamic_gallery_with_a_refused_source_runs_no_callback( string $attributes ): void {
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$calls = 0;
+		$type  = \WP_Block_Type_Registry::get_instance()->get_registered( 'core/gallery' );
+		$saved = $type->render_callback;
+		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property, restored in finally.
+		$type->render_callback = static function () use ( &$calls ): string {
+			++$calls;
+			return 'GALLERY-CALLBACK-MARKER-7731';
+		};
+		try {
+			$html = $this->rendered( '<!-- wp:gallery ' . $attributes . ' /-->' );
+		} finally {
+			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
+			$type->render_callback = $saved;
+		}
+
+		$this->assertSame( 0, $calls, 'A gallery with a refused source must not reach its callback.' );
+		$this->assertStringNotContainsString( 'GALLERY-CALLBACK-MARKER-7731', $html );
+	}
+
+	/**
+	 * Control for the test above: a dynamic gallery with core/attached-media on the rendered post reaches its callback once.
+	 */
+	public function test_a_dynamic_gallery_with_the_attached_media_source_on_the_rendered_post_reaches_its_callback(): void {
+		$this->require_block( 'core/gallery' );
+		$this->act_as_agent();
+		$host = $this->admin_post( array( 'post_content' => '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->' ) );
+		$this->image( $host );
+		$calls = 0;
+		$type  = \WP_Block_Type_Registry::get_instance()->get_registered( 'core/gallery' );
+		$saved = $type->render_callback;
+		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property, restored in finally.
+		$type->render_callback = static function () use ( &$calls ): string {
+			++$calls;
+			return 'GALLERY-CALLBACK-MARKER-7731';
+		};
+		try {
+			$html = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+		} finally {
+			// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the registry object's own property.
+			$type->render_callback = $saved;
+		}
+
+		$this->assertSame( 1, $calls, 'A core/attached-media gallery on the rendered post must reach its callback once.' );
+		$this->assertStringContainsString( 'GALLERY-CALLBACK-MARKER-7731', $html );
+	}
 }
