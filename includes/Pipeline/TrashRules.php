@@ -83,14 +83,13 @@ final class TrashRules {
 	 *
 	 * The reload is from the database, unless a persistent object cache is in use and another request has refilled 'alloptions' first.
 	 * In that case the value is a value another request read from the database, possibly just before this request's delete.
-	 * Cost: the autoloaded options are reloaded once each time a trash rule or the live-children rule is checked. A write that
-	 * does not reach one of those checks reloads nothing. With a persistent object cache the reload is site-wide.
+	 * Cost: each call reloads the autoloaded options once, with a persistent object cache site-wide. Only the writer calls it: the
+	 * live-children walk, when PostWriter::locked() is asked with $fresh, and PostWriter::move_to_trash(), which calls it twice (before
+	 * its protected-page and sticky checks, and right before the write). The permission checks before a writer read the cached value,
+	 * and the writer's own check decides. A write that does not reach the walk or a trash check reloads nothing.
 	 *
 	 * Reads stay on get_option(), so filters on these options still apply. Nothing is written. wp_cache_delete() is not affected by
 	 * wp_suspend_cache_invalidation(), which only stops clean_post_cache() and the other clean_*_cache() functions.
-	 *
-	 * Callers: PostWriter::locked(), before the live-children walk, and PostWriter::move_to_trash(), before and again right before its
-	 * protected-page and sticky checks. It is not called in a permission check or on a read path.
 	 */
 	public static function refresh_options(): void {
 		wp_cache_delete( 'alloptions', 'options' );

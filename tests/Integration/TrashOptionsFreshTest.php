@@ -458,6 +458,74 @@ final class TrashOptionsFreshTest extends TrashTestCase {
 		);
 
 		$this->assertIsArray( $result, 'The title edit must go through.' );
-		$this->assertGreaterThanOrEqual( 1, $reads, 'The live-children check must reload the autoloaded options.' );
+		$this->assertSame( 1, $reads, 'The writer reloads the autoloaded options once, for its live-children check.' );
+	}
+
+	/**
+	 * A draft page with an attachment child, trashed by a caller without steadhand_publish, reloads the autoloaded options exactly
+	 * twice: once before its protected-page and sticky checks, and once right before the write. Its live-children walk reuses the
+	 * first reload.
+	 */
+	public function test_trashing_a_draft_page_with_an_attachment_child_reloads_the_autoloaded_options_exactly_twice(): void {
+		update_option( 'wp_attachment_pages_enabled', 0 );
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			)
+		);
+		$this->attachment_child_of( $page );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		get_option( 'blogname' );
+
+		$result = null;
+		$reads  = $this->autoload_reads(
+			function () use ( $page, &$result ): void {
+				$result = $this->trash( $page );
+			}
+		);
+
+		$this->assertIsArray( $result, 'The page must be trashed while attachment pages are off.' );
+		$this->assertSame( 'trash', $this->status_of( $page ) );
+		$this->assertSame( 2, $reads, 'A trash reloads the autoloaded options exactly twice.' );
+	}
+
+	/**
+	 * A draft page with an attachment child, restored by a caller without steadhand_publish, reloads the autoloaded options exactly
+	 * once, in the writer's live-children check.
+	 */
+	public function test_restoring_a_draft_page_with_an_attachment_child_reloads_the_autoloaded_options_exactly_once(): void {
+		update_option( 'wp_attachment_pages_enabled', 0 );
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			)
+		);
+		$this->attachment_child_of( $page );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $page ) );
+		get_option( 'blogname' );
+
+		$result = null;
+		$reads  = $this->autoload_reads(
+			function () use ( $page, &$result ): void {
+				$result = $this->restore( $page );
+			}
+		);
+
+		$this->assertIsArray( $result, 'The page must be restored while attachment pages are off.' );
+		$this->assertSame( 'draft', $this->status_of( $page ) );
+		$this->assertSame( 1, $reads, 'A restore reloads the autoloaded options exactly once.' );
 	}
 }
