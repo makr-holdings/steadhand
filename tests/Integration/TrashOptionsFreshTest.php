@@ -21,6 +21,8 @@ use Steadhand\Pipeline\TrashRules;
  */
 final class TrashOptionsFreshTest extends TrashTestCase {
 
+	private const UPDATE = 'steadhand/update-post';
+
 	/** The refusal for a protected page. */
 	private const PROTECTED = 'This page is the site\'s front page, posts page or privacy policy page, and Steadhand does not trash it. Nothing was changed.';
 
@@ -283,5 +285,93 @@ final class TrashOptionsFreshTest extends TrashTestCase {
 			array( 'page_on_front', 'page_for_posts', 'wp_page_for_privacy_policy', 'sticky_posts', 'wp_attachment_pages_enabled' ),
 			TrashRules::FRESH_OPTIONS
 		);
+	}
+
+	/**
+	 * An attachment that is a child of the given page, as an attachment page would be.
+	 *
+	 * @param int $page Parent page ID.
+	 */
+	private function attachment_child_of( int $page ): void {
+		wp_insert_attachment(
+			array(
+				'post_type'      => 'attachment',
+				'post_status'    => 'inherit',
+				'post_mime_type' => 'application/pdf',
+				'post_title'     => 'Specification',
+				'post_author'    => $this->admin_id(),
+				'post_parent'    => $page,
+			),
+			false,
+			$page
+		);
+	}
+
+	/**
+	 * A draft page with an attachment child is refused a slug change when attachment pages are turned on behind the cache. The
+	 * permission check reads the stale value, so the refusal comes from the writer's live-children check in PostWriter::update().
+	 */
+	public function test_a_slug_change_is_refused_when_attachment_pages_are_turned_on_behind_the_cache(): void {
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'old-slug',
+			)
+		);
+		$this->attachment_child_of( $page );
+		update_option( 'wp_attachment_pages_enabled', 0 );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->prime( array( 'wp_attachment_pages_enabled' ) );
+		$this->stored_behind_cache( 'wp_attachment_pages_enabled', '1' );
+		$before = $this->state( $page );
+
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'   => $page,
+					'slug' => 'new-slug',
+				)
+			),
+			'steadhand_refused_live_children'
+		);
+
+		$this->assertSame( $before, $this->state( $page ), 'The slug must not change.' );
+		$this->assertSame( 'old-slug', (string) get_post( $page )->post_name );
+	}
+
+	/**
+	 * A page trashed while attachment pages were off cannot be restored once they are turned on behind the cache. The restore's
+	 * live-children check in PostWriter::untrash() must read the new value, so the writer refuses and the page stays in the trash.
+	 */
+	public function test_a_restore_is_refused_when_attachment_pages_are_turned_on_behind_the_cache(): void {
+		update_option( 'wp_attachment_pages_enabled', 0 );
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			)
+		);
+		$this->attachment_child_of( $page );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $page ), 'The page must be trashed while attachment pages are off.' );
+		$this->assertSame( 'trash', $this->status_of( $page ) );
+
+		$this->prime( array( 'wp_attachment_pages_enabled' ) );
+		$this->stored_behind_cache( 'wp_attachment_pages_enabled', '1' );
+
+		$this->assert_refused( $this->restore( $page ), 'steadhand_refused_live_children' );
+		$this->assertSame( 'trash', $this->status_of( $page ), 'The page must stay in the trash.' );
 	}
 }

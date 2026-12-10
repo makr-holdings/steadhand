@@ -122,6 +122,7 @@ final class FeaturedUndoFreshTest extends PostWriteTestCase {
 		$result = $this->admin_undo( $change['entry'] );
 
 		$this->assertWPError( $result, 'The administrator undo must be refused.' );
+		$this->assertSame( 'steadhand_refused_not_undoable', $result->get_error_code() );
 		$this->assertSame( $new, MediaWriter::stored_thumbnail( $change['post'] ), 'The featured image must be unchanged.' );
 		$this->assertSame( 0, (int) $this->stored( $change['entry'] )['undone_by'], 'The entry must not be marked undone.' );
 	}

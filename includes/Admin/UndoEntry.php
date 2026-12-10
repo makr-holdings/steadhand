@@ -23,6 +23,7 @@ use Steadhand\Guardrails\Engine;
 use Steadhand\Guardrails\Rules\EditLock;
 use Steadhand\Log\DbLogger;
 use Steadhand\Pipeline\AdminAction;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MediaWriter;
 use Steadhand\Pipeline\Pipeline;
 use Steadhand\Pipeline\PostWriter;
@@ -592,6 +593,13 @@ final class UndoEntry extends Ability implements AdminAction {
 	private function still_allowed( int $entry_id, int $post_id, ?\WP_Error &$refusal ): \Closure {
 		return function ( \WP_Post $post ) use ( $entry_id, $post_id, &$refusal ): bool {
 			if ( $post->ID !== $post_id ) {
+				return false;
+			}
+
+			// The posts the undo reads are made fresh again, right before the write (fresh_post_ids()).
+			if ( ! FreshPost::refresh( $this->fresh_post_ids( array( 'id' => $entry_id ) ) ) ) {
+				$refusal = $this->forbidden();
+
 				return false;
 			}
 

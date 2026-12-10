@@ -176,6 +176,9 @@ final class PostWriter {
 			return $post;
 		}
 
+		// The lock and the live-children check read wp_attachment_pages_enabled, so the trash-rule options are fresh first.
+		TrashRules::refresh_options();
+
 		// The lock is decided once for this write. A slug change by a locked post is refused (live_children_refusal()), and a
 		// locked post keeps its slug in the save (save() pins it).
 		$locked = self::locked( $post );
@@ -221,6 +224,9 @@ final class PostWriter {
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
+
+		// save() decides the lock, which reads wp_attachment_pages_enabled, so the trash-rule options are fresh first.
+		TrashRules::refresh_options();
 
 		if ( ! hash_equals( $stored_sha256, hash( 'sha256', (string) $post->post_content ) ) ) {
 			return self::content_changed();
@@ -310,6 +316,9 @@ final class PostWriter {
 		if ( $post instanceof \WP_Error ) {
 			return $post;
 		}
+
+		// save() decides the lock, which reads wp_attachment_pages_enabled, so the trash-rule options are fresh first.
+		TrashRules::refresh_options();
 
 		if ( ! self::holds_text( $post_id, $expected ) ) {
 			return self::changed_since();
@@ -718,24 +727,27 @@ final class PostWriter {
 		$previous_status = (string) $post->post_status;
 
 		// The trash rules read five options, and get_option() can serve them from a cache loaded before another request changed them.
-		// They are made fresh here, once, right before the protected-page and sticky checks below. The live-children check
-		// further down reads one of them too (wp_attachment_pages_enabled), so it is covered by the same refresh.
+		// They are made fresh before the first check here. The live-children walk below takes many queries, so the options are
+		// made fresh again, and checked again, right before the write.
 		TrashRules::refresh_options();
 
-		$protected = self::protected_page_refusal( $post_id );
-		if ( null !== $protected ) {
-			return $protected;
+		$rule = self::trash_rule_refusal( $post_id );
+		if ( null !== $rule ) {
+			return $rule;
 		}
 
-		$sticky = self::sticky_refusal( $post_id );
-		if ( null !== $sticky ) {
-			return $sticky;
-		}
-
-		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()).
+		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()). The walk reads
+		// wp_attachment_pages_enabled, which was refreshed above.
 		$child = self::live_children_refusal( $post, true );
 		if ( null !== $child ) {
 			return $child;
+		}
+
+		TrashRules::refresh_options();
+
+		$rule = self::trash_rule_refusal( $post_id );
+		if ( null !== $rule ) {
+			return $rule;
 		}
 
 		// wp_trash_post() saves the post again through the save filters, as an update does, so the text is kept as it is stored.
@@ -887,7 +899,10 @@ final class PostWriter {
 			return self::not_found();
 		}
 
-		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()).
+		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()). That check reads
+		// wp_attachment_pages_enabled, so the trash-rule options are made fresh first.
+		TrashRules::refresh_options();
+
 		$child = self::live_children_refusal( $post, true );
 		if ( null !== $child ) {
 			return $child;
@@ -1183,6 +1198,17 @@ final class PostWriter {
 		wp_cache_delete( $post_id, 'post_meta' );
 
 		return array() === get_post_meta( $post_id, self::TRASH_CORE_TIME_META, false );
+	}
+
+	/**
+	 * The refusal for a protected page, then for a sticky post, or null when neither applies. The options are read as get_option()
+	 * serves them, so the caller refreshes them first (TrashRules::refresh_options()).
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Error|null
+	 */
+	private static function trash_rule_refusal( int $post_id ): ?\WP_Error {
+		return self::protected_page_refusal( $post_id ) ?? self::sticky_refusal( $post_id );
 	}
 
 	/**

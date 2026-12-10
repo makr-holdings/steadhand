@@ -77,14 +77,20 @@ final class TrashRules {
 	);
 
 	/**
-	 * Makes the options the trash rules read fresh, so the next get_option() of each reads the database. get_option() serves
-	 * an option from the 'alloptions' cache, which is loaded when the request starts, and a change made in another request after
-	 * that does not reach this one. Deleting the 'alloptions' and 'notoptions' keys, and each option's own key, from the 'options'
-	 * group makes the next read go to the database, with or without a persistent object cache (wp_load_alloptions() reads the
-	 * table when the key is missing). Reads stay on get_option(), so filters on these options still apply. Nothing is written.
+	 * Makes the options the trash rules read fresh, so the next get_option() of each one reloads it. get_option() serves an option
+	 * from the 'alloptions' cache, which is loaded when the request starts, so a change another request made after that does not
+	 * reach this request. This deletes the 'alloptions' and 'notoptions' keys, and each option's own key, from the 'options' group.
 	 *
-	 * The wp_cache_delete() calls are not stopped by wp_suspend_cache_invalidation(), which only turns clean_post_cache() into a no-op.
-	 * Writers call this immediately before each trash-rule check that comes before a write, not in a permission check.
+	 * The reload is from the database, unless a persistent object cache is in use and another request has refilled 'alloptions' first.
+	 * That value was read from the database after this request's delete, so it is at least as new as this request's own read would be.
+	 * Cost: the autoloaded options are reloaded once per write, and with a persistent object cache that is site-wide.
+	 *
+	 * Reads stay on get_option(), so filters on these options still apply. Nothing is written. wp_cache_delete() is not affected by
+	 * wp_suspend_cache_invalidation(), which only stops clean_post_cache() and the other clean_*_cache() functions.
+	 *
+	 * Writers call this before the trash-rule checks that read these options, once per write. It is not called in a permission check
+	 * or on a read path. The writers are PostWriter::update(), splice(), restore(), untrash() and trash(), and trash() calls it twice:
+	 * before its checks, and again right before the write, because its live-children walk takes many queries.
 	 */
 	public static function refresh_options(): void {
 		wp_cache_delete( 'alloptions', 'options' );

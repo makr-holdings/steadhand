@@ -665,7 +665,7 @@ final class SetPostTerms extends Ability {
 			return $changed ? self::partial_error() : $this->generic_error();
 		}
 
-		// Output only, after any write: a cache that cannot be cleaned does not turn a finished call into an error.
+		// Output only, after any write: the result of this refresh is ignored.
 		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {

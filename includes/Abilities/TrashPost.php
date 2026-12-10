@@ -325,7 +325,7 @@ final class TrashPost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, array $trashed ): array|\WP_Error {
-		// Output only, after the trash: a cache that cannot be cleaned does not turn a finished trash into an error.
+		// Output only, after the trash: the result of this refresh is ignored.
 		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' !== (string) $post->post_status ) {

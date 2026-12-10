@@ -506,19 +506,15 @@ final class UndoChange extends Ability {
 	}
 
 	/**
-	 * Makes the post an entry is about fresh, when the entry is a post's. Nothing is written. Returns false when the post cannot be
-	 * made fresh because the cache invalidation is suspended, and the caller refuses then.
+	 * Makes fresh every post the entry's undo reads (fresh_post_ids(): the post, and for a featured image the before-state's image and
+	 * its parent). Nothing is written. Returns false when they cannot be made fresh because the cache invalidation is suspended, and
+	 * the caller refuses then.
 	 *
 	 * @param int $entry_id Change-log entry ID.
 	 * @return bool
 	 */
 	private function clean_entry_post( int $entry_id ): bool {
-		$row = $this->logger->find_any( $entry_id );
-		if ( null !== $row && 'post' === (string) $row['object_type'] && (int) $row['object_id'] > 0 ) {
-			return FreshPost::refresh( array( (int) $row['object_id'] ) );
-		}
-
-		return true;
+		return FreshPost::refresh( $this->fresh_post_ids( array( 'id' => $entry_id ) ) );
 	}
 
 	/**
@@ -646,7 +642,7 @@ final class UndoChange extends Ability {
 
 		// The warnings the direct set-post-terms call with the same set gives (SetPostTerms::result_warnings()). The undo's own
 		// before state is never saved, so the before-state warning does not apply to it.
-		// The write is done. A cache that cannot be cleaned changes only the warnings below, so the finished write is not refused.
+		// Output only, after the write: the result of this refresh is ignored.
 		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
@@ -686,7 +682,7 @@ final class UndoChange extends Ability {
 			$post_id,
 			$before,
 			$after,
-			fn( \WP_Post $post ): bool => $post->ID === $post_id && true === $this->restore_allowed( $row )
+			fn( \WP_Post $post ): bool => $post->ID === $post_id && FreshPost::refresh( $this->fresh_post_ids( array( 'id' => $entry_id ) ) ) && true === $this->restore_allowed( $row )
 		);
 
 		if ( is_wp_error( $written ) ) {

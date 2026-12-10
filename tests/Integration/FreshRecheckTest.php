@@ -781,6 +781,11 @@ final class FreshRecheckTest extends PostWriteTestCase {
 		$this->assertSame( '0', (string) $run['row']['snapshot_id'] );
 	}
 
+	/**
+	 * A regression test of the pipeline's refusal, not of UndoChange::clean_entry_post(). Pipeline::check_object() makes the entry's
+	 * posts fresh before the ability runs, and refuses while the cache invalidation is suspended, so this passes whether or not
+	 * clean_entry_post() refuses too. It keeps the undo refused under suspension and writes nothing.
+	 */
 	public function test_with_the_object_cache_suspended_undo_change_refuses_and_writes_nothing(): void {
 		$agent = $this->act_as_agent();
 		$post  = $this->agent_draft();

@@ -342,8 +342,9 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// The post is made fresh before the first check, so the check reads the post as it is now.
-		if ( ! FreshPost::refresh( array( (int) $input['id'] ) ) ) {
+		// Every post and attachment the checks read is made fresh before the first check: the post, the new image and its parent
+		// (fresh_post_ids()). The writer's check below runs after this, on the same fresh copies.
+		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();
 		}
 
@@ -368,7 +369,7 @@ final class SetFeaturedImage extends Ability {
 			$post_id,
 			$media_id,
 			$previous,
-			fn( \WP_Post $post ): bool => $post->ID === $post_id && $this->authorize_object( $input )
+			fn( \WP_Post $post ): bool => $post->ID === $post_id && FreshPost::refresh( $this->fresh_post_ids( $input ) ) && $this->authorize_object( $input )
 		);
 
 		if ( is_wp_error( $written ) ) {
@@ -399,7 +400,7 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, int $stored, int $previous, bool $changed, array $warnings ): array|\WP_Error {
-		// Output only, after any write: a cache that cannot be cleaned does not turn a finished call into an error.
+		// Output only, after any write: the result of this refresh is ignored.
 		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
