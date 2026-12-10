@@ -27,6 +27,10 @@ namespace Steadhand\Tests\Integration;
  * wins. The render_block layer is proven by the wrapper tests, which never reach pre_render_block at all.
  *
  * A test whose block, binding source or taxonomy is not available in the running WordPress version is skipped, not failed.
+ *
+ * The caps on the list blocks (latest comments, comment templates, page lists, terms queries and tag clouds) are tested at
+ * the end of the class. Their negative tests capture the count a query runs with, so the test shows the cap and not just
+ * the absence of a marker.
  */
 final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
@@ -95,6 +99,16 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	private const ORPHAN_TYPE = 'steadhand_orphan';
 
 	/**
+	 * Block whose render runs get_comments( array( 'count' => true ) ), so a test can see that a counting query keeps its own number.
+	 */
+	private const COMMENT_COUNT_BLOCK = 'steadhand/probe-comment-count';
+
+	/**
+	 * Block whose render runs get_comments( array( 'number' => 0 ) ), a plain query with no limit.
+	 */
+	private const COMMENT_ZERO_BLOCK = 'steadhand/probe-comment-zero';
+
+	/**
 	 * Removes the registered meta key, the widget options, the sidebar assignments and the types and taxonomies this
 	 * class registers.
 	 */
@@ -127,6 +141,11 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		}
 		if ( post_type_exists( self::ORPHAN_TYPE ) ) {
 			unregister_post_type( self::ORPHAN_TYPE );
+		}
+		foreach ( array( self::COMMENT_COUNT_BLOCK, self::COMMENT_ZERO_BLOCK ) as $name ) {
+			if ( \WP_Block_Type_Registry::get_instance()->is_registered( $name ) ) {
+				unregister_block_type( $name );
+			}
 		}
 
 		parent::tearDown();
@@ -3897,5 +3916,593 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 
 		$this->assertSame( 1, $calls, 'A core/attached-media gallery on the rendered post must reach its callback once.' );
 		$this->assertStringContainsString( 'GALLERY-CALLBACK-MARKER-7731', $html );
+	}
+
+	/**
+	 * Runs $run and returns the query vars of every comment query it runs. comments_pre_query runs after the
+	 * pre_get_comments guards, so each recorded value is the one the query runs with.
+	 *
+	 * @param callable $run Code that runs the comment queries.
+	 * @return array<int, array{number: mixed, count: mixed, post_id: mixed, parent__in: mixed}>
+	 */
+	private function comment_queries_during( callable $run ): array {
+		$queries = array();
+		$record  = static function ( mixed $data, \WP_Comment_Query $query ) use ( &$queries ): mixed {
+			$queries[] = array(
+				'number'     => $query->query_vars['number'],
+				'count'      => $query->query_vars['count'],
+				'post_id'    => $query->query_vars['post_id'] ?? null,
+				'parent__in' => $query->query_vars['parent__in'] ?? null,
+			);
+
+			return $data;
+		};
+
+		add_filter( 'comments_pre_query', $record, 10, 2 );
+		try {
+			$run();
+		} finally {
+			remove_filter( 'comments_pre_query', $record, 10 );
+		}
+
+		return $queries;
+	}
+
+	/**
+	 * The number of each comment query on one post that is not a query for descendants (parent__in is empty).
+	 *
+	 * @param array<int, array<string, mixed>> $queries Recorded queries.
+	 * @param int                              $post    Post ID.
+	 * @return array<int, mixed>
+	 */
+	private function top_level_numbers( array $queries, int $post ): array {
+		$numbers = array();
+		foreach ( $queries as $query ) {
+			if ( (int) $query['post_id'] === $post && empty( $query['parent__in'] ) ) {
+				$numbers[] = $query['number'];
+			}
+		}
+
+		return $numbers;
+	}
+
+	/**
+	 * Renders a post as the agent, and returns its HTML with the comment queries the render ran.
+	 *
+	 * @param int $id Post ID.
+	 * @return array{html: string, queries: array<int, array<string, mixed>>}
+	 */
+	private function rendered_recording_comment_queries( int $id ): array {
+		$html    = '';
+		$queries = $this->comment_queries_during(
+			function () use ( $id, &$html ): void {
+				$html = $this->output( self::TOOL_NAME, array( 'id' => $id ) )['html'];
+			}
+		);
+
+		return array(
+			'html'    => $html,
+			'queries' => $queries,
+		);
+	}
+
+	/**
+	 * Runs $run and returns the posts_per_page of every page query it runs (post type page), read at pre_get_posts. The
+	 * get_pages_query_args guard runs before that, so these are the values the query runs with.
+	 *
+	 * @param callable $run Code that runs the queries.
+	 * @return array<int, mixed>
+	 */
+	private function page_query_sizes( callable $run ): array {
+		$sizes  = array();
+		$record = static function ( \WP_Query $query ) use ( &$sizes ): void {
+			if ( 'page' === $query->get( 'post_type' ) ) {
+				$sizes[] = $query->get( 'posts_per_page' );
+			}
+		};
+
+		add_action( 'pre_get_posts', $record );
+		try {
+			$run();
+		} finally {
+			remove_action( 'pre_get_posts', $record );
+		}
+
+		return $sizes;
+	}
+
+	/**
+	 * Runs $run and returns how many term queries it runs. terms_pre_query runs for every WP_Term_Query.
+	 *
+	 * @param callable $run Code that runs the queries.
+	 */
+	private function term_query_count( callable $run ): int {
+		$count  = 0;
+		$record = static function ( mixed $terms ) use ( &$count ): mixed {
+			++$count;
+
+			return $terms;
+		};
+
+		add_filter( 'terms_pre_query', $record, 10, 1 );
+		try {
+			$run();
+		} finally {
+			remove_filter( 'terms_pre_query', $record, 10 );
+		}
+
+		return $count;
+	}
+
+	/**
+	 * Registers a block type whose render runs one get_comments() call with the given arguments.
+	 *
+	 * @param string               $name Block name.
+	 * @param array<string, mixed> $args Arguments for get_comments() in the render.
+	 */
+	private function register_comment_query_block( string $name, array $args ): void {
+		register_block_type(
+			$name,
+			array(
+				'render_callback' => static function () use ( $args ): string {
+					get_comments( $args );
+
+					return 'COMMENT-QUERY-BLOCK-OUTPUT';
+				},
+			)
+		);
+	}
+
+	/**
+	 * The markup of a comments block with a comment template that shows each comment's text.
+	 */
+	private function comments_markup(): string {
+		return '<!-- wp:comments --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /--><!-- /wp:comment-template --></div><!-- /wp:comments -->';
+	}
+
+	/**
+	 * Sets the given options and returns their values before the change, so the caller can put them back.
+	 *
+	 * @param array<string, mixed> $values Option values.
+	 * @return array<string, mixed>
+	 */
+	private function set_options( array $values ): array {
+		$previous = array();
+		foreach ( $values as $name => $value ) {
+			$previous[ $name ] = get_option( $name );
+			update_option( $name, $value );
+		}
+
+		return $previous;
+	}
+
+	/**
+	 * With 101 approved comments on allowed published posts, the latest-comments block lists 100 when commentsToShow is
+	 * 100, and lists 5 when commentsToShow is 500. Core's block.json schema (maximum 100) makes WP_Block_Type reverts 500
+	 * to the default of 5 before render, so the block never reaches the cap with 500. The cap itself is tested on its own
+	 * in test_the_latest_comments_number_is_capped_to_one_to_one_hundred_on_its_own.
+	 */
+	public function test_latest_comments_lists_one_hundred_for_a_count_of_one_hundred_and_the_default_for_five_hundred(): void {
+		$this->require_block( 'core/latest-comments' );
+		$this->act_as_agent();
+		$post = $this->admin_post( array( 'post_title' => 'LATEST-CAP-POST-7731' ) );
+		self::factory()->comment->create_many(
+			101,
+			array(
+				'comment_post_ID'      => $post,
+				'comment_content'      => 'LATEST-CAP-COMMENT-7731',
+				'comment_approved'     => '1',
+				'comment_author'       => 'Probe Commenter',
+				'comment_author_email' => 'probe-commenter@example.test',
+			)
+		);
+
+		$html = $this->rendered( '<!-- wp:latest-comments {"commentsToShow":100} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-CAP' ) );
+		$this->assertSame( 100, substr_count( $html, '<li class="wp-block-latest-comments__comment">' ), 'A commentsToShow of 100 lists 100 comments.' );
+		$this->assertStringContainsString( 'CONTROL-LATEST-CAP', $html );
+
+		$html = $this->rendered( '<!-- wp:latest-comments {"commentsToShow":500} /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-CAP' ) );
+		$this->assertSame( 5, substr_count( $html, '<li class="wp-block-latest-comments__comment">' ), 'A commentsToShow of 500 fails the schema, so the default of 5 is listed.' );
+		$this->assertStringContainsString( 'CONTROL-LATEST-CAP', $html );
+	}
+
+	/**
+	 * The latest-comments number rule on its own: 0, a negative number, a number above the cap, a non-number and an
+	 * absent number become 100; 1 to 100 is kept as an integer.
+	 */
+	public function test_the_latest_comments_number_is_capped_to_one_to_one_hundred_on_its_own(): void {
+		$method = new \ReflectionMethod( \Steadhand\Abilities\GetRendered::class, 'latest_comments_args' );
+
+		$cases = array(
+			array( 0, 100 ),
+			array( -1, 100 ),
+			array( 500, 100 ),
+			array( 'abc', 100 ),
+			array( null, 100 ),
+			array( 1, 1 ),
+			array( 3, 3 ),
+			array( '3', 3 ),
+			array( 100, 100 ),
+		);
+		foreach ( $cases as [ $input, $expected ] ) {
+			$args = $method->invoke( null, array( 'number' => $input ) );
+			$this->assertSame( $expected, $args['number'], 'number ' . wp_json_encode( $input ) . ' must become ' . $expected . '.' );
+		}
+
+		$absent = $method->invoke( null, array() );
+		$this->assertSame( 100, $absent['number'], 'A query with no number key must get 100.' );
+	}
+
+	/**
+	 * The latest-comments block runs its comment query with the count core passes it. Core's schema replaces 0, -1 and 500
+	 * with the default of 5 before render, so those run with 5. A count of 3 runs with 3, 100 with 100, and an absent
+	 * count with 5. Each case also checks that the approved comment is listed, so the block is shown to render.
+	 */
+	public function test_latest_comments_runs_its_query_with_the_count_core_passes_it(): void {
+		$this->require_block( 'core/latest-comments' );
+		$this->act_as_agent();
+		$post = $this->admin_post( array( 'post_title' => 'LATEST-NUMBER-POST-7731' ) );
+		$this->approved_comment( $post, 'LATEST-NUMBER-COMMENT-7731' );
+
+		$cases = array(
+			array( '{"commentsToShow":0}', 5 ),
+			array( '{"commentsToShow":-1}', 5 ),
+			array( '{"commentsToShow":500}', 5 ),
+			array( '{"commentsToShow":3}', 3 ),
+			array( '{"commentsToShow":100}', 100 ),
+			array( '', 5 ),
+		);
+		foreach ( $cases as [ $attributes, $expected ] ) {
+			$markup = '' === $attributes ? '<!-- wp:latest-comments /-->' : '<!-- wp:latest-comments ' . $attributes . ' /-->';
+			$host   = $this->admin_post( array( 'post_content' => $markup . "\n\n" . $this->paragraph( 'CONTROL-LATEST-NUMBER' ) ) );
+
+			$result = $this->rendered_recording_comment_queries( $host );
+
+			$this->assertContains( $expected, array_column( $result['queries'], 'number' ), 'commentsToShow ' . ( '' === $attributes ? 'absent' : $attributes ) . ' must run with ' . $expected . '.' );
+			$this->assertStringContainsString( 'LATEST-NUMBER-COMMENT-7731', $result['html'] );
+			$this->assertStringContainsString( 'CONTROL-LATEST-NUMBER', $result['html'] );
+		}
+	}
+
+	/**
+	 * A comment template with page_comments off loads its comments with no per-page number, which core reads as no limit.
+	 * The guard gives its query 100.
+	 */
+	public function test_comment_template_without_page_comments_runs_its_query_with_one_hundred(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->act_as_agent();
+		$previous = $this->set_options( array( 'page_comments' => '0' ) );
+		try {
+			$host = $this->admin_post(
+				array(
+					'comment_status' => 'open',
+					'post_content'   => $this->comments_markup(),
+				)
+			);
+			$this->approved_comment( $host, 'COMMENT-CAP-TEXT-7731' );
+
+			$result = $this->rendered_recording_comment_queries( $host );
+		} finally {
+			$this->set_options( $previous );
+		}
+
+		$this->assertStringContainsString( 'COMMENT-CAP-TEXT-7731', $result['html'] );
+		$this->assertContains( 100, $this->top_level_numbers( $result['queries'], $host ), 'The comment query must run with 100.' );
+	}
+
+	/**
+	 * With page_comments on and five comments per page, the comment template's query keeps its own number, 5.
+	 */
+	public function test_comment_template_with_page_comments_on_and_five_per_page_runs_with_five(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->act_as_agent();
+		$previous = $this->set_options(
+			array(
+				'page_comments'         => '1',
+				'comments_per_page'     => 5,
+				'default_comments_page' => 'oldest',
+			)
+		);
+		try {
+			$host = $this->admin_post(
+				array(
+					'comment_status' => 'open',
+					'post_content'   => $this->comments_markup(),
+				)
+			);
+			$this->approved_comment( $host, 'PAGED-COMMENT-TEXT-7731' );
+
+			$result = $this->rendered_recording_comment_queries( $host );
+		} finally {
+			$this->set_options( $previous );
+		}
+
+		$this->assertStringContainsString( 'PAGED-COMMENT-TEXT-7731', $result['html'] );
+		$numbers = $this->top_level_numbers( $result['queries'], $host );
+		$this->assertContains( 5, $numbers, 'The comment query must run with the per-page count of 5.' );
+		$this->assertNotContains( 100, $numbers, 'A per-page count of 5 must not become 100.' );
+	}
+
+	/**
+	 * A threaded reply to a comment on a later comments page still renders. Core copies paged into the query for the
+	 * replies. If the reply query were capped, that copied page would give it an offset and hide the reply.
+	 */
+	public function test_a_threaded_reply_on_a_later_comments_page_still_renders(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->act_as_agent();
+		$previous = $this->set_options(
+			array(
+				'thread_comments'       => '1',
+				'page_comments'         => '1',
+				'comments_per_page'     => 1,
+				'default_comments_page' => 'newest',
+			)
+		);
+		try {
+			$host   = $this->admin_post(
+				array(
+					'comment_status' => 'open',
+					'post_content'   => $this->comments_markup(),
+				)
+			);
+			$author = array(
+				'comment_post_ID'      => $host,
+				'comment_approved'     => '1',
+				'comment_author'       => 'Probe Commenter',
+				'comment_author_email' => 'probe-commenter@example.test',
+			);
+			self::factory()->comment->create(
+				$author + array(
+					'comment_content'  => 'FIRST-PAGE-COMMENT-7731',
+					'comment_date_gmt' => '2020-01-01 00:00:00',
+					'comment_date'     => '2020-01-01 00:00:00',
+				)
+			);
+			$second = self::factory()->comment->create(
+				$author + array(
+					'comment_content'  => 'LATER-PAGE-COMMENT-7731',
+					'comment_date_gmt' => '2020-01-02 00:00:00',
+					'comment_date'     => '2020-01-02 00:00:00',
+				)
+			);
+			self::factory()->comment->create(
+				$author + array(
+					'comment_parent'   => $second,
+					'comment_content'  => 'LATER-PAGE-REPLY-7731',
+					'comment_date_gmt' => '2020-01-03 00:00:00',
+					'comment_date'     => '2020-01-03 00:00:00',
+				)
+			);
+
+			$html = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+		} finally {
+			$this->set_options( $previous );
+		}
+
+		$this->assertStringContainsString( 'LATER-PAGE-COMMENT-7731', $html, 'The comment on the later page must render (the control).' );
+		$this->assertStringContainsString( 'LATER-PAGE-REPLY-7731', $html, 'The reply to it must render.' );
+	}
+
+	/**
+	 * A count query run during a render keeps its own number (''), and a plain query with number 0 runs with 100.
+	 */
+	public function test_a_counting_query_in_a_render_keeps_its_number_and_a_zero_number_query_gets_one_hundred(): void {
+		$this->register_comment_query_block( self::COMMENT_COUNT_BLOCK, array( 'count' => true ) );
+		$this->register_comment_query_block( self::COMMENT_ZERO_BLOCK, array( 'number' => 0 ) );
+		$this->act_as_agent();
+		$host = $this->admin_post(
+			array(
+				'post_content' => '<!-- wp:' . self::COMMENT_COUNT_BLOCK . ' /-->' . "\n\n" . '<!-- wp:' . self::COMMENT_ZERO_BLOCK . ' /-->',
+			)
+		);
+
+		$queries = $this->comment_queries_during(
+			function () use ( $host ): void {
+				$this->output( self::TOOL_NAME, array( 'id' => $host ) );
+			}
+		);
+
+		$counting = array_values( array_filter( $queries, static fn( array $query ): bool => ! empty( $query['count'] ) ) );
+		$plain    = array_values( array_filter( $queries, static fn( array $query ): bool => empty( $query['count'] ) ) );
+		$this->assertCount( 1, $counting, 'The counting query must run once.' );
+		$this->assertSame( '', $counting[0]['number'], 'A counting query must keep its own number.' );
+		$this->assertCount( 1, $plain, 'The plain query must run once.' );
+		$this->assertSame( 100, $plain[0]['number'], 'A plain query with number 0 must run with 100.' );
+	}
+
+	/**
+	 * After a render, the guards are gone. A plain comment query with number 0 and a plain get_pages() run with their own
+	 * values, 0 and -1.
+	 */
+	public function test_after_a_render_plain_comment_and_page_queries_run_with_their_own_values(): void {
+		$this->require_block( 'core/page-list' );
+		$this->act_as_agent();
+		$host = $this->admin_post( array( 'post_content' => '<!-- wp:page-list /-->' ) );
+		$this->output( self::TOOL_NAME, array( 'id' => $host ) );
+
+		$comments = $this->comment_queries_during(
+			static function (): void {
+				get_comments( array( 'number' => 0 ) );
+			}
+		);
+		$sizes    = $this->page_query_sizes(
+			static function (): void {
+				get_pages();
+			}
+		);
+
+		$this->assertSame( array( 0 ), array_column( $comments, 'number' ), 'A comment query after the render must keep number 0.' );
+		$this->assertSame( array( -1 ), $sizes, 'get_pages() after the render must keep posts_per_page -1.' );
+	}
+
+	/**
+	 * A page list runs its page query with 100 pages, not -1 (which loads every page). Its page title shows.
+	 */
+	public function test_page_list_runs_its_page_query_with_one_hundred_not_minus_one(): void {
+		$this->require_block( 'core/page-list' );
+		$this->act_as_agent();
+		$this->admin_post(
+			array(
+				'post_type'  => 'page',
+				'post_title' => 'PAGE-LIST-CAP-TITLE-7731',
+			)
+		);
+		$host = $this->admin_post( array( 'post_content' => '<!-- wp:page-list /-->' . "\n\n" . $this->paragraph( 'CONTROL-PAGE-LIST-CAP' ) ) );
+
+		$html  = '';
+		$sizes = $this->page_query_sizes(
+			function () use ( $host, &$html ): void {
+				$html = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+			}
+		);
+
+		$this->assertStringContainsString( 'PAGE-LIST-CAP-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-PAGE-LIST-CAP', $html );
+		$this->assertContains( 100, $sizes, 'The page query must run with 100.' );
+		$this->assertNotContains( -1, $sizes, 'The page query must not run with -1.' );
+	}
+
+	/**
+	 * The page rule on its own: posts_per_page 0, -1, 500, a non-number or an absent value becomes 100; 1 to 100 is kept.
+	 * nopaging is set to false when present. A value that is not an array is returned unchanged.
+	 */
+	public function test_the_page_query_rule_caps_posts_per_page_and_clears_nopaging(): void {
+		$method = new \ReflectionMethod( \Steadhand\Abilities\GetRendered::class, 'pages_query_args' );
+
+		$cases = array(
+			array( -1, 100 ),
+			array( 0, 100 ),
+			array( 500, 100 ),
+			array( 'abc', 100 ),
+			array( 7, 7 ),
+			array( '7', 7 ),
+		);
+		foreach ( $cases as [ $input, $expected ] ) {
+			$args = $method->invoke( null, array( 'posts_per_page' => $input ) );
+			$this->assertSame( $expected, $args['posts_per_page'], 'posts_per_page ' . wp_json_encode( $input ) . ' must become ' . $expected . '.' );
+		}
+
+		$this->assertSame( 100, $method->invoke( null, array() )['posts_per_page'], 'An absent posts_per_page must become 100.' );
+		$this->assertFalse(
+			$method->invoke(
+				null,
+				array(
+					'posts_per_page' => 5,
+					'nopaging'       => true,
+				)
+			)['nopaging'],
+			'nopaging must be cleared.'
+		);
+		$this->assertArrayNotHasKey( 'nopaging', $method->invoke( null, array( 'posts_per_page' => 5 ) ), 'An absent nopaging must not be added.' );
+		$this->assertSame( 'not an array', $method->invoke( null, 'not an array' ), 'A value that is not an array is returned unchanged.' );
+	}
+
+	/**
+	 * A terms query whose perPage is 0, -1, 500, a string that is not a number, an array, or absent is omitted, so its
+	 * term name does not render. A perPage of 10 is the control. The term is in the category taxonomy, which is allowed.
+	 */
+	public function test_a_terms_query_whose_per_page_is_not_bounded_renders_no_term(): void {
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'TERMS-CAP-NAME-7731', 'TERMS-CAP-DESC-7731' );
+
+		$base   = array(
+			'taxonomy'   => 'category',
+			'order'      => 'asc',
+			'orderBy'    => 'name',
+			'include'    => array(),
+			'hideEmpty'  => false,
+			'showNested' => false,
+			'inherit'    => false,
+		);
+		$render = function ( array $query ): string {
+			return $this->rendered(
+				'<!-- wp:terms-query ' . wp_json_encode( array( 'termQuery' => $query ) ) . ' --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->'
+				. "\n\n" . $this->paragraph( 'CONTROL-TERMS-CAP' )
+			);
+		};
+
+		$cases = array(
+			'zero'     => array( 'perPage', 0 ),
+			'negative' => array( 'perPage', -1 ),
+			'large'    => array( 'perPage', 500 ),
+			'text'     => array( 'perPage', 'abc' ),
+			'array'    => array( 'perPage', array( 10 ) ),
+		);
+		foreach ( $cases as $label => [ $key, $value ] ) {
+			$query         = $base;
+			$query[ $key ] = $value;
+			$html          = $render( $query );
+
+			$this->assertStringNotContainsString( 'TERMS-CAP-NAME-7731', $html, "perPage $label must omit the terms query." );
+			$this->assertStringContainsString( 'CONTROL-TERMS-CAP', $html );
+		}
+
+		$html = $render( $base );
+		$this->assertStringNotContainsString( 'TERMS-CAP-NAME-7731', $html, 'A terms query with no perPage must be omitted.' );
+		$this->assertStringContainsString( 'CONTROL-TERMS-CAP', $html );
+
+		$query            = $base;
+		$query['perPage'] = 10;
+		$html             = $render( $query );
+		$this->assertStringContainsString( 'TERMS-CAP-NAME-7731', $html, 'The control: a perPage of 10 shows the term.' );
+	}
+
+	/**
+	 * A term template with no terms query around it returns before any query runs, so it runs no term query. A terms query
+	 * with perPage 10 runs one (the control).
+	 */
+	public function test_a_term_template_with_no_terms_query_runs_no_term_query(): void {
+		$this->require_block( 'core/term-template' );
+		$this->require_block( 'core/terms-query' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'STANDALONE-TERM-NAME-7731', 'STANDALONE-TERM-DESC-7731' );
+		$standalone = $this->admin_post( array( 'post_content' => '<!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template -->' ) );
+		$control    = $this->admin_post(
+			array(
+				'post_content' => '<!-- wp:terms-query {"termQuery":{"perPage":10,"taxonomy":"category","order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":false}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /--><!-- /wp:term-template --></div><!-- /wp:terms-query -->',
+			)
+		);
+
+		$standalone_queries = $this->term_query_count(
+			function () use ( $standalone ): void {
+				$this->output( self::TOOL_NAME, array( 'id' => $standalone ) );
+			}
+		);
+		$control_queries    = $this->term_query_count(
+			function () use ( $control ): void {
+				$this->output( self::TOOL_NAME, array( 'id' => $control ) );
+			}
+		);
+
+		$this->assertSame( 0, $standalone_queries, 'A stand-alone term template must run no term query.' );
+		$this->assertGreaterThan( 0, $control_queries, 'The control: a terms query runs a term query.' );
+	}
+
+	/**
+	 * A tag cloud whose numberOfTags is 0, 500 or not a number is omitted, so its tag does not render. Absent (core's 45)
+	 * and 10 are the controls.
+	 */
+	public function test_a_tag_cloud_whose_number_of_tags_is_not_bounded_renders_no_tag(): void {
+		$this->require_block( 'core/tag-cloud' );
+		$this->act_as_agent();
+		$this->assigned_term( 'post_tag', 'TAG-CLOUD-CAP-NAME-7731', 'TAG-CLOUD-CAP-DESC-7731' );
+
+		foreach ( array( 0, 500, 'abc' ) as $number ) {
+			$html = $this->rendered( '<!-- wp:tag-cloud ' . wp_json_encode( array( 'numberOfTags' => $number ) ) . ' /-->' . "\n\n" . $this->paragraph( 'CONTROL-TAG-CLOUD-CAP' ) );
+
+			$this->assertStringNotContainsString( 'TAG-CLOUD-CAP-NAME-7731', $html, 'numberOfTags ' . wp_json_encode( $number ) . ' must omit the tag cloud.' );
+			$this->assertStringContainsString( 'CONTROL-TAG-CLOUD-CAP', $html );
+		}
+
+		$absent = $this->rendered( '<!-- wp:tag-cloud /-->' );
+		$this->assertStringContainsString( 'TAG-CLOUD-CAP-NAME-7731', $absent, 'An absent numberOfTags keeps core\'s default.' );
+
+		$ten = $this->rendered( '<!-- wp:tag-cloud {"numberOfTags":10} /-->' );
+		$this->assertStringContainsString( 'TAG-CLOUD-CAP-NAME-7731', $ten, 'A numberOfTags of 10 shows the tag.' );
 	}
 }

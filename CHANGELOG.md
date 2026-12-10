@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- `steadhand/get-rendered` could load every comment, page or term on the site through a comment template with comment paging off, a page list, a navigation block's page fallback, or a terms query whose `perPage` was 0 or missing. Comment and page queries now run with at most 100 each, a terms query whose `perPage` is not a number from 1 to 100 is omitted, and a tag cloud whose `numberOfTags` is not a number from 1 to 100 is omitted. Categories and archives are unchanged, because they take no count.
+
 ## [0.5.3] - 2026-12-10
 
 ### Security
