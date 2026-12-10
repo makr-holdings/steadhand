@@ -60,6 +60,12 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	private const THROWING_BLOCK = 'steadhand/probe-throws';
 
 	/**
+	 * A block type this class registers. It renders a query loop that holds THROWING_BLOCK, catches the throw, and returns a
+	 * marker, so the render goes on after a loop block has thrown.
+	 */
+	private const CATCHER_BLOCK = 'steadhand/probe-catcher';
+
+	/**
 	 * Block that counts its own renders, so a test can see whether its code ran.
 	 */
 	private const COUNTER_BLOCK = 'steadhand/probe-counter';
@@ -112,6 +118,9 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 		}
 		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::COUNTER_BLOCK ) ) {
 			unregister_block_type( self::COUNTER_BLOCK );
+		}
+		if ( \WP_Block_Type_Registry::get_instance()->is_registered( self::CATCHER_BLOCK ) ) {
+			unregister_block_type( self::CATCHER_BLOCK );
 		}
 		if ( null !== get_block_bindings_source( self::BINDING_SOURCE ) ) {
 			unregister_block_bindings_source( self::BINDING_SOURCE );
@@ -2870,5 +2879,704 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 			)
 		);
 		$this->assertFalse( $paged['nopaging'], 'nopaging must be cleared.' );
+	}
+
+	/**
+	 * The inner markup of a query loop block that lists posts of the given type, with its inner blocks in the post template.
+	 *
+	 * @param string $children  Inner markup of the post template.
+	 * @param string $post_type Post type the query reads.
+	 */
+	private function loop_of( string $children, string $post_type = 'post' ): string {
+		return '<!-- wp:query ' . wp_json_encode(
+			array(
+				'query' => array(
+					'postType' => $post_type,
+					'inherit'  => false,
+				),
+			)
+		) . ' --><div class="wp-block-query"><!-- wp:post-template -->' . $children . '<!-- /wp:post-template --></div><!-- /wp:query -->';
+	}
+
+	/**
+	 * The markup of the counter block, which counts its renders in self::$counter_renders.
+	 */
+	private function counter_marker(): string {
+		return '<!-- wp:' . self::COUNTER_BLOCK . ' /-->';
+	}
+
+	/**
+	 * A query loop nested in a query loop runs its inner post template for no post: the inner counter never renders, the
+	 * outer loop's own post still renders, and a counter in a single loop renders (the control).
+	 */
+	public function test_a_query_loop_nested_in_a_query_loop_runs_no_inner_post_template(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		$this->admin_post( array( 'post_title' => 'NESTED-OUTER-TITLE-7731' ) );
+		$inner = $this->loop_of( '<!-- wp:post-title /-->' . $this->counter_marker() );
+
+		$html          = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $inner ) . "\n\n" . $this->paragraph( 'CONTROL-NESTED-LOOPS' ) );
+		$inner_renders = self::$counter_renders;
+
+		self::$counter_renders = 0;
+		$this->rendered( $this->loop_of( $this->counter_marker() ) );
+		$single_renders = self::$counter_renders;
+
+		$this->assertSame( 0, $inner_renders, 'The inner post template of a loop nested in a loop must not run.' );
+		$this->assertGreaterThan( 0, $single_renders, 'Control: a counter in a single loop renders.' );
+		$this->assertStringContainsString( 'NESTED-OUTER-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-NESTED-LOOPS', $html );
+	}
+
+	/**
+	 * A query loop over posts whose post content holds a query loop: the inner loop runs for no post, and the rest of that
+	 * post's content still renders. The host post is listed by the outer loop too, so without the rule its inner loop runs.
+	 */
+	public function test_a_loop_nested_in_the_content_of_a_listed_post_runs_no_inner_post_template(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->require_block( 'core/post-content' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		$this->admin_post(
+			array(
+				'post_title'   => 'CONTENT-HOST-TITLE-7731',
+				'post_content' => $this->paragraph( 'A-BEFORE-7731' ) . $this->loop_of( '<!-- wp:post-title /-->' . $this->counter_marker() ) . $this->paragraph( 'A-AFTER-7731' ),
+			)
+		);
+
+		$html          = $this->rendered( $this->loop_of( '<!-- wp:post-title /--><!-- wp:post-content /-->' ) );
+		$inner_renders = self::$counter_renders;
+
+		self::$counter_renders = 0;
+		$this->rendered( $this->loop_of( $this->counter_marker() ) );
+		$single_renders = self::$counter_renders;
+
+		$this->assertSame( 0, $inner_renders, 'A loop in the content of a post shown by a loop must not run.' );
+		$this->assertGreaterThan( 0, $single_renders, 'Control: a counter in a single loop renders.' );
+		$this->assertStringContainsString( 'CONTENT-HOST-TITLE-7731', $html );
+		$this->assertStringContainsString( 'A-BEFORE-7731', $html );
+		$this->assertStringContainsString( 'A-AFTER-7731', $html );
+	}
+
+	/**
+	 * A core/latest-posts block inside a post template renders no post. The outer loop lists pages, so its own title still
+	 * renders. A top-level latest-posts block (the control) lists the post.
+	 */
+	public function test_latest_posts_nested_in_a_post_template_renders_no_post(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->act_as_agent();
+		$this->admin_post(
+			array(
+				'post_type'  => 'page',
+				'post_title' => 'OUTER-PAGE-TITLE-7731',
+			)
+		);
+		$this->admin_post( array( 'post_title' => 'LATEST-INNER-TITLE-7731' ) );
+
+		$html = $this->rendered( $this->loop_of( '<!-- wp:post-title /--><!-- wp:latest-posts /-->', 'page' ) . "\n\n" . $this->paragraph( 'CONTROL-LATEST-NESTED' ) );
+
+		$control = $this->rendered( '<!-- wp:latest-posts /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-TOP' ) );
+
+		$this->assertStringNotContainsString( 'LATEST-INNER-TITLE-7731', $html, 'A latest-posts block nested in a post template must render no post.' );
+		$this->assertStringContainsString( 'OUTER-PAGE-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-LATEST-NESTED', $html );
+		$this->assertStringContainsString( 'LATEST-INNER-TITLE-7731', $control, 'Control: a top-level latest-posts block lists the post.' );
+	}
+
+	/**
+	 * A term template inside a terms query runs a query loop for each term: the inner post template never runs, while the
+	 * term name still renders.
+	 */
+	public function test_a_query_loop_inside_a_term_template_runs_no_inner_post_template(): void {
+		$this->require_block( 'core/terms-query' );
+		$this->require_block( 'core/term-template' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		self::factory()->term->create(
+			array(
+				'taxonomy' => 'category',
+				'name'     => 'TERM-OUTER-NAME-7731',
+			)
+		);
+		$this->admin_post( array( 'post_title' => 'TERM-INNER-TITLE-7731' ) );
+		$terms = '<!-- wp:terms-query {"termQuery":{"perPage":10,"taxonomy":"category","order":"asc","orderBy":"name","include":[],"hideEmpty":false,"showNested":false,"inherit":false}} --><div class="wp-block-terms-query"><!-- wp:term-template --><!-- wp:term-name /-->' . $this->loop_of( '<!-- wp:post-title /-->' . $this->counter_marker() ) . '<!-- /wp:term-template --></div><!-- /wp:terms-query -->';
+
+		$term_type     = \WP_Block_Type_Registry::get_instance()->get_registered( 'core/term-template' );
+		$skip_before   = (bool) $term_type->skip_inner_blocks;
+		$html          = $this->rendered( $terms . "\n\n" . $this->paragraph( 'CONTROL-TERMS-LOOP' ) );
+		$skip_after    = (bool) $term_type->skip_inner_blocks;
+		$inner_renders = self::$counter_renders;
+
+		$this->assertSame( 0, $inner_renders, 'A query loop inside a term template must not run.' );
+		$this->assertSame( $skip_before, $skip_after, 'The skip_inner_blocks flag of the term template must be restored after a render.' );
+		$this->assertStringNotContainsString( 'TERM-INNER-TITLE-7731', $html );
+		$this->assertStringContainsString( 'TERM-OUTER-NAME-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-TERMS-LOOP', $html );
+	}
+
+	/**
+	 * A query loop placed inside a comment template runs for no comment: the inner counter never renders. The comment
+	 * text still renders, and the comment template's own content is the control.
+	 */
+	public function test_a_query_loop_inside_a_comment_template_runs_no_inner_post_template(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		$this->admin_post( array( 'post_title' => 'COMMENT-INNER-TITLE-7731' ) );
+		$host = $this->admin_post(
+			array(
+				'comment_status' => 'open',
+				'post_content'   => '<!-- wp:comments --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /-->' . $this->loop_of( '<!-- wp:post-title /-->' . $this->counter_marker() ) . '<!-- /wp:comment-template --></div><!-- /wp:comments -->' . "\n\n" . $this->paragraph( 'CONTROL-COMMENT-LOOP' ),
+			)
+		);
+		$this->approved_comment( $host, 'COMMENT-OUTER-TEXT-7731' );
+
+		$html          = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+		$inner_renders = self::$counter_renders;
+
+		$this->assertSame( 0, $inner_renders, 'A query loop inside a comment template must not run.' );
+		$this->assertStringNotContainsString( 'COMMENT-INNER-TITLE-7731', $html );
+		$this->assertStringContainsString( 'COMMENT-OUTER-TEXT-7731', $html, 'Control: the comment still renders.' );
+		$this->assertStringContainsString( 'CONTROL-COMMENT-LOOP', $html );
+	}
+
+	/**
+	 * A synced pattern that holds a query loop, placed in a query loop's post template with core/block: the pattern's loop
+	 * never runs there. The same pattern at the top level (the control) runs its loop.
+	 */
+	public function test_a_synced_pattern_with_a_query_loop_runs_no_loop_inside_a_post_template(): void {
+		$this->require_block( 'core/block' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		$this->admin_post( array( 'post_title' => 'PATTERN-INNER-TITLE-7731' ) );
+		$pattern = $this->admin_post(
+			array(
+				'post_type'    => 'wp_block',
+				'post_title'   => 'Steadhand probe pattern',
+				'post_content' => $this->loop_of( '<!-- wp:post-title /-->' . $this->counter_marker() ),
+			)
+		);
+
+		$html          = $this->rendered( $this->loop_of( $this->paragraph( 'PATTERN-OUTER-TEXT-7731' ) . '<!-- wp:block {"ref":' . $pattern . '} /-->' ) . "\n\n" . $this->paragraph( 'CONTROL-PATTERN' ) );
+		$inner_renders = self::$counter_renders;
+
+		self::$counter_renders = 0;
+		$this->rendered( '<!-- wp:block {"ref":' . $pattern . '} /-->' );
+		$top_renders = self::$counter_renders;
+
+		$this->assertSame( 0, $inner_renders, 'A synced pattern with a query loop, inside a post template, must not run the loop.' );
+		$this->assertGreaterThan( 0, $top_renders, 'Control: the pattern at the top level runs its loop.' );
+		$this->assertStringContainsString( 'PATTERN-OUTER-TEXT-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-PATTERN', $html );
+	}
+
+	/**
+	 * Two query loops side by side are siblings, not nested: each one renders the post.
+	 */
+	public function test_two_query_loops_side_by_side_both_render(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'SIBLING-TITLE-7731' ) );
+
+		$html = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' ) . $this->loop_of( '<!-- wp:post-title /-->' ) . "\n\n" . $this->paragraph( 'CONTROL-SIBLINGS' ) );
+
+		$this->assertGreaterThanOrEqual( 2, substr_count( $html, 'SIBLING-TITLE-7731' ), 'Both sibling loops must render the post.' );
+		$this->assertStringContainsString( 'CONTROL-SIBLINGS', $html );
+	}
+
+	/**
+	 * A query loop whose post template holds the title and the content renders both, for posts that hold no loop.
+	 */
+	public function test_a_query_loop_renders_the_title_and_content_of_each_post(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->require_block( 'core/post-content' );
+		$this->act_as_agent();
+		$this->admin_post(
+			array(
+				'post_title'   => 'PLAIN-LOOP-TITLE-7731',
+				'post_content' => $this->paragraph( 'PLAIN-LOOP-BODY-7731' ),
+			)
+		);
+
+		$html = $this->rendered( $this->loop_of( '<!-- wp:post-title /--><!-- wp:post-content /-->' ) );
+
+		$this->assertStringContainsString( 'PLAIN-LOOP-TITLE-7731', $html );
+		$this->assertStringContainsString( 'PLAIN-LOOP-BODY-7731', $html );
+	}
+
+	/**
+	 * A top-level core/comments block with a comment template still renders the comment text.
+	 */
+	public function test_a_top_level_comments_block_still_renders_its_comments(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->act_as_agent();
+		$host = $this->admin_post(
+			array(
+				'comment_status' => 'open',
+				'post_content'   => '<!-- wp:comments --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /--><!-- /wp:comment-template --></div><!-- /wp:comments -->',
+			)
+		);
+		$this->approved_comment( $host, 'TOP-COMMENT-TEXT-7731' );
+
+		$html = $this->output( self::TOOL_NAME, array( 'id' => $host ) )['html'];
+
+		$this->assertStringContainsString( 'TOP-COMMENT-TEXT-7731', $html );
+	}
+
+	/**
+	 * After a render in which a loop block's child throws, a later render runs a top-level loop normally. This shows only
+	 * that a later render works. It cannot show that the count went back down, because the count is a local of render()
+	 * and every render starts at 0. The check inside one render is test_a_loop_that_throws_is_undone_for_a_later_loop_in_the_same_render.
+	 */
+	public function test_a_later_render_after_a_loop_block_throws_runs_a_top_level_loop(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		register_block_type(
+			self::THROWING_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					throw new \RuntimeException( 'LOOP-THROW-DETAIL' );
+				},
+			)
+		);
+		$this->admin_post( array( 'post_title' => 'AFTER-THROW-TITLE-7731' ) );
+		$throwing = $this->admin_post( array( 'post_content' => $this->loop_of( '<!-- wp:' . self::THROWING_BLOCK . ' /-->' ) ) );
+
+		$result = $this->tool_result( self::TOOL_NAME, array( 'id' => $throwing ) );
+		$this->refusal_text( $result );
+		$this->assertStringNotContainsString( 'LOOP-THROW-DETAIL', wp_json_encode( $result ) );
+
+		$html = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' ) . "\n\n" . $this->paragraph( 'CONTROL-AFTER-THROW' ) );
+
+		$this->assertStringContainsString( 'AFTER-THROW-TITLE-7731', $html, 'A render after a loop throws must run a top-level loop.' );
+		$this->assertStringContainsString( 'CONTROL-AFTER-THROW', $html );
+	}
+
+	/**
+	 * Renders the content of a post, and counts the WP_Query objects that were run for the render (pre_get_posts fires
+	 * once per query).
+	 *
+	 * @param int    $id   Post ID to render.
+	 * @param string $hook Action to count: pre_get_posts for post queries, pre_get_comments for comment queries.
+	 * @return array{html: string, queries: int}
+	 */
+	private function render_counting_queries( int $id, string $hook = 'pre_get_posts' ): array {
+		$count  = 0;
+		$record = static function () use ( &$count ): void {
+			++$count;
+		};
+
+		add_action( $hook, $record );
+		try {
+			$html = $this->output( self::TOOL_NAME, array( 'id' => $id ) )['html'];
+		} finally {
+			remove_action( $hook, $record );
+		}
+
+		return array(
+			'html'    => $html,
+			'queries' => $count,
+		);
+	}
+
+	/**
+	 * The state of skip_inner_blocks on a block type: whether the property exists, and its value when it does.
+	 *
+	 * @param string $name Block name.
+	 * @return array{bool, mixed}
+	 */
+	private function skip_state( string $name ): array {
+		$type = \WP_Block_Type_Registry::get_instance()->get_registered( $name );
+
+		return array( property_exists( $type, 'skip_inner_blocks' ), property_exists( $type, 'skip_inner_blocks' ) ? $type->skip_inner_blocks : null );
+	}
+
+	/**
+	 * Query blocks nested in a query loop's post template (pagination, total and no-results, all with excludeCurrent) run no
+	 * WP_Query of their own: the nested render runs exactly as many queries as the same outer loop without them. Both posts
+	 * are created before either render, so both renders list the same posts.
+	 */
+	public function test_query_total_pagination_and_no_results_nested_in_a_loop_run_no_query(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->require_block( 'core/query-total' );
+		$this->require_block( 'core/query-pagination-numbers' );
+		$this->require_block( 'core/query-no-results' );
+		$this->act_as_agent();
+		foreach ( array( 'A', 'B', 'C' ) as $letter ) {
+			$this->admin_post( array( 'post_title' => "NESTED-LIST-$letter-7731" ) );
+		}
+		// The search matches no post, so the no-results block has something to show: its paragraph renders only when it runs.
+		$nested              = '<!-- wp:query {"query":{"postType":"post","inherit":false,"excludeCurrent":true,"search":"NO-SUCH-SEARCH-7731-ZZ"}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --><!-- wp:query-total /--><!-- wp:query-pagination-numbers /--><!-- wp:query-pagination-previous /--><!-- wp:query-pagination-next /--><!-- wp:query-no-results --><!-- wp:paragraph --><p>NO-RESULTS-MARKER-7731</p><!-- /wp:paragraph --><!-- /wp:query-no-results --></div><!-- /wp:query -->';
+		$host_with_nested    = $this->admin_post( array( 'post_content' => $this->loop_of( '<!-- wp:post-title /-->' . $nested ) ) );
+		$host_without_nested = $this->admin_post( array( 'post_content' => $this->loop_of( '<!-- wp:post-title /-->' ) ) );
+
+		$with_nested = $this->render_counting_queries( $host_with_nested );
+		$without     = $this->render_counting_queries( $host_without_nested );
+
+		$this->assertSame( $without['queries'], $with_nested['queries'], 'Query blocks nested in a loop must run no query of their own.' );
+		$this->assertStringContainsString( 'NESTED-LIST-A-7731', $with_nested['html'] );
+		$this->assertStringNotContainsString( 'NO-RESULTS-MARKER-7731', $with_nested['html'], 'A query no-results block inside a loop must render nothing.' );
+	}
+
+	/**
+	 * A query total block in a single query loop, beside its post template (not inside it), still renders.
+	 */
+	public function test_query_total_beside_the_post_template_of_a_single_loop_still_renders(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->require_block( 'core/query-total' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'TOTAL-SINGLE-TITLE-7731' ) );
+
+		$html = $this->rendered(
+			'<!-- wp:query {"query":{"postType":"post","inherit":false}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --><!-- wp:query-total /--></div><!-- /wp:query -->'
+			. "\n\n" . $this->paragraph( 'CONTROL-TOTAL-SINGLE' )
+		);
+
+		$this->assertStringContainsString( 'TOTAL-SINGLE-TITLE-7731', $html );
+		$this->assertStringContainsString( 'wp-block-query-total', $html, 'A query total beside the post template must render.' );
+	}
+
+	/**
+	 * A page list inside a post template renders no page. The top-level page list (the control) lists the page.
+	 */
+	public function test_page_list_nested_in_a_post_template_renders_no_page(): void {
+		$this->require_block( 'core/page-list' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post(
+			array(
+				'post_type'  => 'page',
+				'post_title' => 'NESTED-PAGE-LIST-7731',
+			)
+		);
+		$this->admin_post( array( 'post_title' => 'OUTER-PAGE-LIST-POST-7731' ) );
+
+		$html    = $this->rendered( $this->loop_of( '<!-- wp:post-title /--><!-- wp:page-list /-->' ) . "\n\n" . $this->paragraph( 'CONTROL-PAGE-LIST-NESTED' ) );
+		$control = $this->rendered( '<!-- wp:page-list /-->' . "\n\n" . $this->paragraph( 'CONTROL-PAGE-LIST-TOP' ) );
+
+		$this->assertStringNotContainsString( 'NESTED-PAGE-LIST-7731', $html, 'A page list inside a post template must render no page.' );
+		$this->assertStringContainsString( 'OUTER-PAGE-LIST-POST-7731', $html );
+		$this->assertStringContainsString( 'NESTED-PAGE-LIST-7731', $control, 'Control: a top-level page list lists the page.' );
+	}
+
+	/**
+	 * A latest comments block inside a post template renders no comment. The top-level block (the control) lists it.
+	 */
+	public function test_latest_comments_nested_in_a_post_template_renders_no_comment(): void {
+		$this->require_block( 'core/latest-comments' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$host = $this->admin_post( array( 'post_title' => 'OUTER-COMMENT-HOST-7731' ) );
+		$this->approved_comment( $host, 'NESTED-LATEST-COMMENT-7731' );
+
+		$html    = $this->rendered( $this->loop_of( '<!-- wp:post-title /--><!-- wp:latest-comments /-->' ) . "\n\n" . $this->paragraph( 'CONTROL-LATEST-COMMENTS-NESTED' ) );
+		$control = $this->rendered( '<!-- wp:latest-comments /-->' . "\n\n" . $this->paragraph( 'CONTROL-LATEST-COMMENTS-TOP' ) );
+
+		$this->assertStringNotContainsString( 'NESTED-LATEST-COMMENT-7731', $html, 'A latest comments block inside a post template must render no comment.' );
+		$this->assertStringContainsString( 'OUTER-COMMENT-HOST-7731', $html );
+		$this->assertStringContainsString( 'NESTED-LATEST-COMMENT-7731', $control, 'Control: a top-level latest comments block lists the comment.' );
+	}
+
+	/**
+	 * Latest posts as the outer loop, with full post content: a post whose content holds a query loop runs no inner loop
+	 * (the counter is 0). The control shows that the post's own paragraphs render in full.
+	 */
+	public function test_latest_posts_with_full_post_content_runs_no_loop_in_a_listed_post(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		$this->admin_post(
+			array(
+				'post_title'   => 'FULLPOST-HOST-7731',
+				'post_content' => $this->paragraph( 'FULLPOST-BEFORE-7731' ) . $this->loop_of( '<!-- wp:post-title /-->' . $this->counter_marker() ) . $this->paragraph( 'FULLPOST-AFTER-7731' ),
+			)
+		);
+
+		$html          = $this->rendered( '<!-- wp:latest-posts {"displayPostContent":true,"displayPostContentRadio":"full_post"} /-->' . "\n\n" . $this->paragraph( 'CONTROL-FULLPOST' ) );
+		$inner_renders = self::$counter_renders;
+
+		$this->assertSame( 0, $inner_renders, 'A loop in the full content of a post shown by latest posts must not run.' );
+		$this->assertStringContainsString( 'FULLPOST-BEFORE-7731', $html, 'Control: the full post content renders its paragraphs.' );
+		$this->assertStringContainsString( 'FULLPOST-AFTER-7731', $html );
+	}
+
+	/**
+	 * A comments block with a comment template, placed inside a post template, renders no comment.
+	 */
+	public function test_comments_block_nested_in_a_post_template_renders_no_comment(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$nested_host = $this->admin_post(
+			array(
+				'post_title'     => 'NESTED-COMMENTS-HOST-7731',
+				'comment_status' => 'open',
+			)
+		);
+		$this->approved_comment( $nested_host, 'NESTED-COMMENTS-TEXT-7731' );
+		$top_host = $this->admin_post(
+			array(
+				'comment_status' => 'open',
+				'post_content'   => '<!-- wp:comments --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /--><!-- /wp:comment-template --></div><!-- /wp:comments -->',
+			)
+		);
+		$this->approved_comment( $top_host, 'TOP-COMMENTS-TEXT-7731' );
+
+		$html    = $this->rendered( $this->loop_of( '<!-- wp:post-title /--><!-- wp:comments --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /--><!-- /wp:comment-template --></div><!-- /wp:comments -->' ) . "\n\n" . $this->paragraph( 'CONTROL-COMMENTS-NESTED' ) );
+		$control = $this->output( self::TOOL_NAME, array( 'id' => $top_host ) )['html'];
+
+		$this->assertStringNotContainsString( 'NESTED-COMMENTS-TEXT-7731', $html, 'A comments block inside a post template must render no comment.' );
+		$this->assertStringContainsString( 'NESTED-COMMENTS-HOST-7731', $html );
+		$this->assertStringContainsString( 'TOP-COMMENTS-TEXT-7731', $control, 'Control: a top-level comments block renders its comment.' );
+	}
+
+	/**
+	 * A query loop inside a widget group, or inside a navigation block, that sits inside a post template runs no loop of its
+	 * own. The same wrapper at the top level (the control) runs the loop. The widget group case is the one that depends on
+	 * the loop rule: nothing refuses a widget group, so only the loop rule stops the inner loop. The navigation case is
+	 * refused by its REFUSED_IN_LOOP entry, which has its own data set in test_a_listed_block_renders_nothing_inside_a_loop.
+	 * Either way the inner loop does not run, so this test passes with the loop rule or the list entry alone.
+	 */
+	public function test_a_loop_inside_a_wrapper_inside_a_loop_runs_no_inner_loop(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->require_block( 'core/widget-group' );
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$this->register_counter_block();
+		$this->admin_post( array( 'post_title' => 'WRAPPER-OUTER-TITLE-7731' ) );
+
+		foreach ( array( 'widget-group', 'navigation' ) as $wrapper ) {
+			$inside = '<!-- wp:' . $wrapper . ' -->' . $this->loop_of( $this->counter_marker() ) . '<!-- /wp:' . $wrapper . ' -->';
+
+			self::$counter_renders = 0;
+			$html                  = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $inside ) . "\n\n" . $this->paragraph( 'CONTROL-WRAPPER-LOOP' ) );
+			$nested_renders        = self::$counter_renders;
+
+			self::$counter_renders = 0;
+			$this->rendered( $inside );
+			$top_renders = self::$counter_renders;
+
+			$this->assertSame( 0, $nested_renders, "A loop inside $wrapper inside a loop must not run." );
+			$this->assertGreaterThan( 0, $top_renders, "Control: a loop inside $wrapper at the top level runs." );
+			$this->assertStringContainsString( 'WRAPPER-OUTER-TITLE-7731', $html );
+			$this->assertStringContainsString( 'CONTROL-WRAPPER-LOOP', $html );
+		}
+	}
+
+	/**
+	 * A loop block that throws inside a render, where a block catches the throw and the render goes on, leaves the count
+	 * back at 0: a top-level loop after the caught throw still renders. Without the finally that lowers the count, the
+	 * count stays raised and the sibling loop is refused.
+	 */
+	public function test_a_loop_that_throws_is_undone_for_a_later_loop_in_the_same_render(): void {
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'CATCH-SIBLING-TITLE-7731' ) );
+		register_block_type(
+			self::THROWING_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					throw new \RuntimeException( 'CATCH-LOOP-THROW-DETAIL' );
+				},
+			)
+		);
+		register_block_type(
+			self::CATCHER_BLOCK,
+			array(
+				'render_callback' => static function (): string {
+					$blocks = parse_blocks( '<!-- wp:query {"query":{"postType":"post","inherit":false}} --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:' . self::THROWING_BLOCK . ' /--><!-- /wp:post-template --></div><!-- /wp:query -->' );
+					try {
+						return (string) ( new \WP_Block( $blocks[0] ) )->render();
+					} catch ( \Throwable ) {
+						return 'CAUGHT-LOOP-THROW';
+					}
+				},
+			)
+		);
+
+		$html = $this->rendered(
+			'<!-- wp:' . self::CATCHER_BLOCK . ' /-->' . "\n\n" . $this->loop_of( '<!-- wp:post-title /-->' ) . "\n\n" . $this->paragraph( 'CONTROL-CATCH' )
+		);
+
+		$this->assertStringContainsString( 'CAUGHT-LOOP-THROW', $html, 'Control: the catcher caught the throw.' );
+		$this->assertStringContainsString( 'CATCH-SIBLING-TITLE-7731', $html, 'A loop after a caught loop throw must still run in the same render.' );
+		$this->assertStringNotContainsString( 'CATCH-LOOP-THROW-DETAIL', $html );
+	}
+
+	/**
+	 * The skip_inner_blocks flag is restored after a render for the loop types, and for a block type that is not a loop
+	 * (core/archives and core/navigation, which get no flag written). A type with no flag before the render has none after.
+	 */
+	public function test_skip_inner_blocks_is_restored_for_loop_types_and_not_written_on_other_types(): void {
+		$this->require_block( 'core/latest-posts' );
+		$this->require_block( 'core/archives' );
+		$this->require_block( 'core/navigation' );
+		$this->act_as_agent();
+		$names  = array( 'core/post-template', 'core/comment-template', 'core/term-template', 'core/latest-posts', 'core/archives', 'core/navigation' );
+		$before = array();
+		foreach ( $names as $name ) {
+			$before[ $name ] = $this->skip_state( $name );
+		}
+
+		$this->rendered( '<!-- wp:latest-posts /-->' . "\n\n" . $this->paragraph( 'CONTROL-SKIP-STATE' ) );
+
+		$after = array();
+		foreach ( $names as $name ) {
+			$after[ $name ] = $this->skip_state( $name );
+		}
+		$this->assertSame( $before, $after, 'skip_inner_blocks must be restored for loop types, and not written on other types.' );
+	}
+
+	/**
+	 * The blocks of REFUSED_IN_LOOP that have no test of their own: the block name, its markup, and a marker that shows
+	 * only when the block runs. The categories and tag cloud marker is a term name; the archives marker is the month and
+	 * year of the post made in the test; the navigation marker is the label of a custom link.
+	 *
+	 * @return array<string, array{string, string, string}>
+	 */
+	public static function refused_list_blocks(): array {
+		return array(
+			'categories' => array( 'core/categories', '<!-- wp:categories /-->', 'LISTED-TERM-7731' ),
+			'tag-cloud'  => array( 'core/tag-cloud', '<!-- wp:tag-cloud {"taxonomy":"category"} /-->', 'LISTED-TERM-7731' ),
+			'archives'   => array( 'core/archives', '<!-- wp:archives /-->', date_i18n( 'F Y' ) ),
+			'navigation' => array( 'core/navigation', '<!-- wp:navigation --><!-- wp:navigation-link {"label":"LISTED-NAV-LABEL-7731","url":"https://example.test/listed"} /--><!-- /wp:navigation -->', 'LISTED-NAV-LABEL-7731' ),
+		);
+	}
+
+	/**
+	 * Each block in the data set renders nothing inside a loop: its marker is absent from the loop's render. At the top level
+	 * (the control) the same block renders the marker. Removing its entry from REFUSED_IN_LOOP makes that data set fail.
+	 *
+	 * @dataProvider refused_list_blocks
+	 * @param string $block  Block name.
+	 * @param string $markup Block markup.
+	 * @param string $marker Text that appears only when the block runs.
+	 */
+	public function test_a_listed_block_renders_nothing_inside_a_loop( string $block, string $markup, string $marker ): void {
+		$this->require_block( $block );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->assigned_term( 'category', 'LISTED-TERM-7731', '' );
+		$this->admin_post( array( 'post_title' => 'LISTED-OUTER-TITLE-7731' ) );
+
+		$html    = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $markup ) . "\n\n" . $this->paragraph( 'CONTROL-LISTED-LOOP' ) );
+		$control = $this->rendered( $markup . "\n\n" . $this->paragraph( 'CONTROL-LISTED-TOP' ) );
+
+		$this->assertStringContainsString( $marker, $control, "Control: $block at the top level renders its marker." );
+		$this->assertStringNotContainsString( $marker, $html, "$block inside a loop must render nothing." );
+		$this->assertStringContainsString( 'LISTED-OUTER-TITLE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-LISTED-LOOP', $html );
+	}
+
+	/**
+	 * Comments pagination blocks (previous, numbers and next) inside a comments block that sits in a loop run no comment
+	 * query of their own: the loop runs as many comment queries as the same loop without them.
+	 */
+	public function test_comments_pagination_blocks_nested_in_a_loop_run_no_comment_query(): void {
+		$this->require_block( 'core/comments' );
+		$this->require_block( 'core/comment-template' );
+		$this->require_block( 'core/comments-pagination' );
+		$this->require_block( 'core/comments-pagination-numbers' );
+		$this->require_block( 'core/comments-pagination-next' );
+		$this->require_block( 'core/comments-pagination-previous' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$comments = '<!-- wp:comments {"pageComments":true,"commentsPerPage":1} --><div class="wp-block-comments"><!-- wp:comment-template --><!-- wp:comment-content /--><!-- /wp:comment-template -->';
+		$paging   = '<!-- wp:comments-pagination --><!-- wp:comments-pagination-previous /--><!-- wp:comments-pagination-numbers /--><!-- wp:comments-pagination-next /--><!-- /wp:comments-pagination -->';
+		$hosts    = array();
+		foreach ( array( 'with', 'without' ) as $variant ) {
+			$inside  = 'with' === $variant ? $comments . $paging . '</div><!-- /wp:comments -->' : $comments . '</div><!-- /wp:comments -->';
+			$hosts[] = $this->admin_post(
+				array(
+					'post_title'     => strtoupper( $variant ) . '-PAGING-HOST-7731',
+					'comment_status' => 'open',
+					'post_content'   => $this->loop_of( '<!-- wp:post-title /-->' . $inside ),
+				)
+			);
+		}
+		foreach ( $hosts as $host ) {
+			foreach ( array( 'one', 'two', 'three' ) as $word ) {
+				$this->approved_comment( $host, "PAGING-COMMENT-$word-7731" );
+			}
+		}
+
+		$with    = $this->render_counting_queries( $hosts[0], 'pre_get_comments' );
+		$without = $this->render_counting_queries( $hosts[1], 'pre_get_comments' );
+
+		$this->assertSame( $without['queries'], $with['queries'], 'Comment pagination blocks inside a loop must run no comment query of their own.' );
+		$this->assertStringContainsString( 'WITH-PAGING-HOST-7731', $with['html'] );
+	}
+
+	/**
+	 * A static gallery (no dynamicContent) inside a loop still renders its image: the rule covers only a dynamic gallery.
+	 */
+	public function test_a_static_gallery_inside_a_loop_still_renders_its_image(): void {
+		$this->require_block( 'core/gallery' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$this->admin_post( array( 'post_title' => 'STATIC-GALLERY-OUTER-7731' ) );
+		$gallery = '<!-- wp:gallery {"linkTo":"none"} --><figure class="wp-block-gallery has-nested-images columns-default is-cropped"><!-- wp:image {"url":"https://example.test/static-gallery.jpg","alt":"STATIC-GALLERY-ALT-7731","linkDestination":"none"} --><figure class="wp-block-image"><img src="https://example.test/static-gallery.jpg" alt="STATIC-GALLERY-ALT-7731"/></figure><!-- /wp:image --></figure><!-- /wp:gallery -->';
+
+		$html = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $gallery ) . "\n\n" . $this->paragraph( 'CONTROL-STATIC-GALLERY' ) );
+
+		$this->assertStringContainsString( 'STATIC-GALLERY-ALT-7731', $html, 'A static gallery inside a loop must still render its image.' );
+		$this->assertStringContainsString( 'STATIC-GALLERY-OUTER-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-STATIC-GALLERY', $html );
+	}
+
+	/**
+	 * A dynamic gallery (dynamicContent, which resolves the attachments of the context post with a query) inside a loop
+	 * renders no image of any listed post. The control is a dynamic gallery at the top level of a post that holds an image.
+	 */
+	public function test_a_dynamic_gallery_inside_a_loop_runs_no_attachment_query(): void {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->markTestSkipped( 'This WordPress version has no dynamic gallery (block_core_gallery_resolve_dynamic_source).' );
+		}
+		$this->require_block( 'core/gallery' );
+		$this->require_block( 'core/query' );
+		$this->require_block( 'core/post-template' );
+		$this->act_as_agent();
+		$gallery = '<!-- wp:gallery {"dynamicContent":{"source":"core/attached-media"}} /-->';
+		$host_a  = $this->admin_post( array( 'post_title' => 'DYN-HOST-A-7731' ) );
+		$image_a = $this->image( $host_a );
+		$host_b  = $this->admin_post( array( 'post_title' => 'DYN-HOST-B-7731' ) );
+		$image_b = $this->image( $host_b );
+		$control = $this->admin_post( array( 'post_content' => $gallery ) );
+		$image_c = $this->image( $control );
+
+		$html        = $this->rendered( $this->loop_of( '<!-- wp:post-title /-->' . $gallery ) . "\n\n" . $this->paragraph( 'CONTROL-DYNAMIC-GALLERY' ) );
+		$top_control = $this->output( self::TOOL_NAME, array( 'id' => $control ) )['html'];
+
+		$this->assertStringContainsString( 'wp-image-' . $image_c, $top_control, 'Control: a top-level dynamic gallery renders its post\'s image.' );
+		$this->assertStringNotContainsString( 'wp-image-' . $image_a, $html, 'A dynamic gallery inside a loop must not render the images of a listed post.' );
+		$this->assertStringNotContainsString( 'wp-image-' . $image_b, $html, 'A dynamic gallery inside a loop must not render the images of a listed post.' );
+		$this->assertStringContainsString( 'CONTROL-DYNAMIC-GALLERY', $html );
 	}
 }
