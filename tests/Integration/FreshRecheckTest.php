@@ -780,4 +780,32 @@ final class FreshRecheckTest extends PostWriteTestCase {
 		$this->assertSame( $run['seen'], $this->revision_ids_uncached( $post ), 'Steadhand must save no revision after the publish.' );
 		$this->assertSame( '0', (string) $run['row']['snapshot_id'] );
 	}
+
+	public function test_with_the_object_cache_suspended_undo_change_refuses_and_writes_nothing(): void {
+		$agent = $this->act_as_agent();
+		$post  = $this->agent_draft();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			)
+		);
+		$entry  = (int) $this->latest_row( $agent )['id'];
+		$before = $this->row( $post );
+
+		$result = $this->suspended(
+			fn(): mixed => $this->execute_ability( 'steadhand/undo-change', array( 'id' => $entry ) )
+		);
+
+		$this->assertSame( 'steadhand_forbidden', $this->refusal_code( $result ) );
+		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( 'Agent title', $this->row( $post )['post_title'] );
+		$this->assertIsArray(
+			$this->execute_ability( 'steadhand/undo-change', array( 'id' => $entry ) ),
+			'With the cache on again, the same undo is made.'
+		);
+	}
 }

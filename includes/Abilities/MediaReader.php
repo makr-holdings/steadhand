@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Abilities;
 
 use Steadhand\PostTypes;
+use Steadhand\Pipeline\FreshPost;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -118,6 +119,27 @@ final class MediaReader {
 		}
 
 		return PostTypes::is_allowed( $parent->post_type ) && 'trash' !== $parent->post_status;
+	}
+
+	/**
+	 * The attachment's parent post ID, read through FreshPost, as a list for an ability's fresh_post_ids(). The attachment is read
+	 * uncached first, so its post_parent is the stored one. Empty when the ID is 0, the attachment does not exist, it has no parent,
+	 * or the cache cannot be invalidated (FreshPost::read() gives null then, and the pipeline refuses the attachment itself).
+	 *
+	 * @param int $attachment_id Attachment ID, or 0.
+	 * @return int[]
+	 */
+	public static function fresh_parent_ids( int $attachment_id ): array {
+		if ( $attachment_id < 1 ) {
+			return array();
+		}
+
+		$attachment = FreshPost::read( $attachment_id );
+		if ( ! $attachment instanceof \WP_Post || (int) $attachment->post_parent < 1 ) {
+			return array();
+		}
+
+		return array( (int) $attachment->post_parent );
 	}
 
 	/**

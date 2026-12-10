@@ -63,6 +63,39 @@ final class TrashRules {
 	}
 
 	/**
+	 * The options the trash rules read with get_option(): the front page, the posts page, the privacy policy page, the sticky posts
+	 * and the attachment pages setting.
+	 *
+	 * @var string[]
+	 */
+	public const FRESH_OPTIONS = array(
+		'page_on_front',
+		'page_for_posts',
+		'wp_page_for_privacy_policy',
+		'sticky_posts',
+		'wp_attachment_pages_enabled',
+	);
+
+	/**
+	 * Makes the options the trash rules read fresh, so the next get_option() of each reads the database. get_option() serves
+	 * an option from the 'alloptions' cache, which is loaded when the request starts, and a change made in another request after
+	 * that does not reach this one. Deleting the 'alloptions' and 'notoptions' keys, and each option's own key, from the 'options'
+	 * group makes the next read go to the database, with or without a persistent object cache (wp_load_alloptions() reads the
+	 * table when the key is missing). Reads stay on get_option(), so filters on these options still apply. Nothing is written.
+	 *
+	 * The wp_cache_delete() calls are not stopped by wp_suspend_cache_invalidation(), which only turns clean_post_cache() into a no-op.
+	 * Writers call this immediately before each trash-rule check that comes before a write, not in a permission check.
+	 */
+	public static function refresh_options(): void {
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+
+		foreach ( self::FRESH_OPTIONS as $name ) {
+			wp_cache_delete( $name, 'options' );
+		}
+	}
+
+	/**
 	 * Whether this user trashed the post through steadhand/trash-post, and that trash is still the current one. It is true only when
 	 * each of the five keys (the four in MARKER_KEYS, with WordPress's own trash time) has exactly one row, and:
 	 * - the trashed-by marker is the user's ID, and the trash-time marker is the same string of digits as the single trash time

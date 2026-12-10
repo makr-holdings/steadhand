@@ -171,8 +171,19 @@ final class UndoEntry extends Ability implements AdminAction {
 	 */
 	public function fresh_post_ids( array $input ): array {
 		$row = $this->logger->find_any( (int) ( $input['id'] ?? 0 ) );
+		if ( null === $row || 'post' !== (string) $row['object_type'] ) {
+			return array();
+		}
 
-		return null !== $row && 'post' === (string) $row['object_type'] ? array( (int) $row['object_id'] ) : array();
+		$ids = array( (int) $row['object_id'] );
+		if ( UndoRules::KIND_FEATURED === UndoRules::kind_of( $row ) ) {
+			// featured_decision() checks the before-state's image itself (its status and type). The media parent rule is for the
+			// agent only, so the parent is not made fresh here.
+			$states = UndoRules::saved_states( $row );
+			$ids[]  = null === $states ? 0 : (int) $states['before']['featured_media'];
+		}
+
+		return $ids;
 	}
 
 	/**

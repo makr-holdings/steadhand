@@ -717,6 +717,11 @@ final class PostWriter {
 
 		$previous_status = (string) $post->post_status;
 
+		// The trash rules read five options, and get_option() can serve them from a cache loaded before another request changed them.
+		// They are made fresh here, once, right before the protected-page and sticky checks below. The live-children check
+		// further down reads one of them too (wp_attachment_pages_enabled), so it is covered by the same refresh.
+		TrashRules::refresh_options();
+
 		$protected = self::protected_page_refusal( $post_id );
 		if ( null !== $protected ) {
 			return $protected;

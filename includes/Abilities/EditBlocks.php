@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\PostWriter;
 use Steadhand\Pipeline\Snapshots;
 
@@ -308,7 +309,10 @@ final class EditBlocks extends Ability {
 		unset( $this->guarded[ $post_id ], $this->guarded_preview[ $post_id ], $this->plans[ $post_id ] );
 		$this->update->discard( $post_id );
 
-		clean_post_cache( $post_id );
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			throw new \RuntimeException( 'The post cannot be read, so its content cannot be checked.' );
+		}
+
 		$post = PostReader::readable_post( $post_id );
 		if ( null === $post ) {
 			throw new \RuntimeException( 'The post cannot be read, so its content cannot be checked.' );
@@ -428,7 +432,12 @@ final class EditBlocks extends Ability {
 			return $plan['refusal'];
 		}
 
-		clean_post_cache( $post_id );
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			$this->update->discard( $post_id );
+
+			return PostReader::not_found();
+		}
+
 		$post = PostReader::readable_post( $post_id );
 		if ( null === $post ) {
 			$this->update->discard( $post_id );
@@ -518,7 +527,9 @@ final class EditBlocks extends Ability {
 	 */
 	private function plan( array $input, ?string $guard, ?string $guard_preview ): array {
 		$post_id = (int) $input['id'];
-		clean_post_cache( $post_id );
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return self::refused( PostReader::not_found() );
+		}
 
 		$post = PostReader::readable_post( $post_id );
 		if ( null === $post ) {

@@ -12,6 +12,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\Log\SnapshotStore;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MediaWriter;
 use Steadhand\PostTypes;
 
@@ -258,7 +259,9 @@ final class SetFeaturedImage extends Ability {
 	 * @return int[]
 	 */
 	public function fresh_post_ids( array $input ): array {
-		return array( (int) ( $input['id'] ?? 0 ), (int) ( $input['media_id'] ?? 0 ) );
+		$media_id = (int) ( $input['media_id'] ?? 0 );
+
+		return array_merge( array( (int) ( $input['id'] ?? 0 ), $media_id ), MediaReader::fresh_parent_ids( $media_id ) );
 	}
 
 	/**
@@ -339,8 +342,11 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// The cache is cleaned before the first check, so the check reads the post as it is now.
-		clean_post_cache( (int) $input['id'] );
+		// The post is made fresh before the first check, so the check reads the post as it is now.
+		if ( ! FreshPost::refresh( array( (int) $input['id'] ) ) ) {
+			return PostReader::not_found();
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
@@ -393,7 +399,8 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, int $stored, int $previous, bool $changed, array $warnings ): array|\WP_Error {
-		clean_post_cache( $post_id );
+		// Output only, after any write: a cache that cannot be cleaned does not turn a finished call into an error.
+		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return $changed ? self::partial_error() : PostReader::not_found();

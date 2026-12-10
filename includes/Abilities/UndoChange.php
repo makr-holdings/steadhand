@@ -13,6 +13,7 @@ use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\Log\DbLogger;
 use Steadhand\PostTypes;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MediaWriter;
 use Steadhand\Pipeline\Pipeline;
 use Steadhand\Pipeline\PostWriter;
@@ -419,8 +420,19 @@ final class UndoChange extends Ability {
 	 */
 	public function fresh_post_ids( array $input ): array {
 		$row = $this->logger->find_any( (int) ( $input['id'] ?? 0 ) );
+		if ( null === $row || 'post' !== (string) $row['object_type'] ) {
+			return array();
+		}
 
-		return null !== $row && 'post' === (string) $row['object_type'] ? array( (int) $row['object_id'] ) : array();
+		$ids = array( (int) $row['object_id'] );
+		if ( UndoRules::KIND_FEATURED === UndoRules::kind_of( $row ) ) {
+			// The before-state's image is checked again by the undo (restore_allowed()), so it and its parent are made fresh too.
+			$states = UndoRules::saved_states( $row );
+			$media  = null === $states ? 0 : (int) $states['before']['featured_media'];
+			$ids    = array_merge( $ids, array( $media ), MediaReader::fresh_parent_ids( $media ) );
+		}
+
+		return $ids;
 	}
 
 	/**
@@ -460,8 +472,11 @@ final class UndoChange extends Ability {
 		$evaluated       = $this->evaluated;
 		$this->evaluated = null;
 
-		// The post's cache is cleaned before the first check, so the checks read the post as it is now.
-		$this->clean_entry_post( $entry_id );
+		// The post is made fresh before the first check, so the checks read the post as it is now. When it cannot be made fresh (the
+		// cache invalidation is suspended), the undo is refused before anything is read or written.
+		if ( ! $this->clean_entry_post( $entry_id ) ) {
+			return PostReader::not_found();
+		}
 
 		// The direct call the guardrails checked must be the one that is written. A change made since, or a read that fails now,
 		// refuses the undo before anything is written.
@@ -491,15 +506,19 @@ final class UndoChange extends Ability {
 	}
 
 	/**
-	 * Cleans the object cache of the post an entry is about, when the entry is a post's. Nothing is written.
+	 * Makes the post an entry is about fresh, when the entry is a post's. Nothing is written. Returns false when the post cannot be
+	 * made fresh because the cache invalidation is suspended, and the caller refuses then.
 	 *
 	 * @param int $entry_id Change-log entry ID.
+	 * @return bool
 	 */
-	private function clean_entry_post( int $entry_id ): void {
+	private function clean_entry_post( int $entry_id ): bool {
 		$row = $this->logger->find_any( $entry_id );
 		if ( null !== $row && 'post' === (string) $row['object_type'] && (int) $row['object_id'] > 0 ) {
-			clean_post_cache( (int) $row['object_id'] );
+			return FreshPost::refresh( array( (int) $row['object_id'] ) );
 		}
+
+		return true;
 	}
 
 	/**
@@ -627,7 +646,8 @@ final class UndoChange extends Ability {
 
 		// The warnings the direct set-post-terms call with the same set gives (SetPostTerms::result_warnings()). The undo's own
 		// before state is never saved, so the before-state warning does not apply to it.
-		clean_post_cache( $post_id );
+		// The write is done. A cache that cannot be cleaned changes only the warnings below, so the finished write is not refused.
+		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return $this->partial_error();
