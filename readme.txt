@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Security: get-rendered limits the comments, pages and archive rows that one block prints to 100 each, and a terms query renders only the terms its perPage asks for (1 to 100; any other value omits the block). Categories still list every term of an allowed taxonomy.
+* Security: get-rendered limits the comments, pages and archive rows that one block prints to 100 each (with threaded comments, 100 top-level comments; their replies still print), and a terms query renders only the terms its perPage asks for (1 to 100; any other value omits the block). Categories still list every term of an allowed taxonomy.
 
 = 0.5.3 =
 * Security: a navigation link or submenu that names a post by ID is omitted from get-rendered unless the agent may read that post, so its presence no longer shows whether a published post with that ID exists.

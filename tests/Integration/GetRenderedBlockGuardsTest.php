@@ -4598,8 +4598,8 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	/**
 	 * Documents a side effect, it does not test a wanted behaviour. get_pages() takes the first 100 pages in core's order
 	 * (menu_order, then title) and builds the tree from them. With 101 pages sorted before a parent, the parent and its child
-	 * are both outside the first 100, so a page list with that parentPageID renders no child. The control shows the page list
-	 * renders.
+	 * are both outside the first 100, so a page list with that parentPageID renders no child. The control is a paragraph: it
+	 * shows that the post rendered, not that the page list did.
 	 */
 	public function test_documents_that_a_page_list_drops_a_child_whose_parent_is_past_the_first_hundred_pages(): void {
 		$this->require_block( 'core/page-list' );
