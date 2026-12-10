@@ -12,7 +12,7 @@
  * Plugin URI:        https://github.com/makr-holdings/steadhand
  * Update URI:        https://github.com/makr-holdings/steadhand
  * Description:       Lets AI agents work on your site safely over MCP: least-privilege agent users, guardrails against site-breaking writes, and an audit trail with undo.
- * Version:           0.5.2
+ * Version:           0.5.3
  * Requires at least: 6.9
  * Requires PHP:      8.1
  * Requires Plugins:  mcp-adapter
@@ -37,7 +37,7 @@ declare( strict_types=1 );
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'STEADHAND_VERSION', '0.5.2' );
+define( 'STEADHAND_VERSION', '0.5.3' );
 define( 'STEADHAND_FILE', __FILE__ );
 define( 'STEADHAND_DIR', plugin_dir_path( __FILE__ ) );
 

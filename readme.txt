@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.2
+Stable tag: 0.5.3
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.3 =
 * Security: a navigation link or submenu that names a post by ID is omitted from get-rendered unless the agent may read that post, so its presence no longer shows whether a published post with that ID exists.
 * Security: a post navigation link with a taxonomy outside the allowlist is omitted from get-rendered, so it no longer shows the neighbouring posts that share a term in that taxonomy.
 * Security: get-rendered caps a query loop block at 100 posts, so one block can no longer load and render every post on the site. A perPage of 0 or none uses the site's posts_per_page setting, capped the same way.
@@ -206,6 +206,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.3 =
+Security release. More limits on what the get-rendered tool can read and load when it renders blocks. Update now.
 
 = 0.5.2 =
 Security release. Fixes from an internal security review, and a new limit of 1,000 writes per agent in any 24 hours. Steadhand refuses every connection on a multisite network. Works with WordPress 7.2. Update now.
