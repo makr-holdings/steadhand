@@ -816,7 +816,7 @@ final class GetRendered extends Ability {
 	 *   refused until Steadhand has a rule for them.
 	 * - the post ID core would read is not an integer or a string of digits, is below 1, or is a post the agent may not
 	 *   read (PostReader::readable_post()). The ID is worked out as core does: the postId context, or get_the_ID(). A value
-	 *   that is not numeric makes core drop its post_parent filter and list the newest images on the site, so it is refused.
+	 *   that is not numeric makes core drop its post_parent filter and list up to 100 images from the whole site, so it is refused.
 	 *   The source is compared strictly: core's own switch compares loosely, and a source of true would match it.
 	 *
 	 * @param \WP_Block $block Block being rendered.
