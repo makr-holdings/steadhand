@@ -428,7 +428,24 @@ final class GetRendered extends Ability {
 	 *   comment_form() during a render.
 	 * - widget_comments_args (PHP_INT_MAX): core's latest-comments block lists approved comments of every post type.
 	 *   The callback sets post_type to the allowed post types, and post_status to publish. When no type is allowed,
-	 *   post_type matches nothing.
+	 *   post_type matches nothing. It also caps number at MAX_QUERY_POSTS (latest_comments_args()). This is a backstop:
+	 *   core's block.json schema for commentsToShow (minimum 1, maximum 100, default 5) makes
+	 *   WP_Block_Type::prepare_attributes_for_render() replace 0, a negative number, a number above 100 or a non-number
+	 *   with 5 before the block renders, so through the block this rule never sees a value above 100.
+	 * - pre_get_comments (PHP_INT_MAX): every WP_Comment_Query during the render, including the comment template,
+	 *   comment pagination and a latest-comments block, gets a number from 1 to MAX_QUERY_POSTS (cap_comment_query()),
+	 *   except a counting query (count set) and a query for descendants (parent__in set). A query with one parent (the
+	 *   children of a comment, from get_children()) is made flat, so it loads direct children only. Core reads number 0
+	 *   or an empty number as no limit. Limit: with threaded comments, number limits the top-level comments of the query.
+	 *   The descendant queries core runs after it are not capped, so every reply to those comments loads: a stated
+	 *   limit. With page_comments on and comments_per_page above 100, the template and pagination run at 100 per page.
+	 * - widget_archives_args and widget_archives_dropdown_args (PHP_INT_MAX): core/archives passes its arguments through these
+	 *   filters, and with no limit postbypost and alpha list every published post. The callback sets limit with capped_count()
+	 *   (archives_args()). Only the block's arguments are seen here; wp_get_archives() called by other code is not capped.
+	 * - get_pages_query_args (PHP_INT_MAX): get_pages() sets posts_per_page to -1, which loads every page. This is the
+	 *   page list block and the navigation block's page fallback. The callback sets posts_per_page with the same rule as
+	 *   the comments (pages_query_args()), and clears nopaging when that key is present. A value that is not an array is
+	 *   returned unchanged, because core would not run a query on it.
 	 * - query_loop_block_query_vars (PHP_INT_MAX): core's query loop blocks (post template, pagination, total and
 	 *   no-results) build their query from the block's post type, which is post when the query names none. If any post
 	 *   type in that query is not allowed, the query is replaced by one that matches nothing, so a post template with no
@@ -491,6 +508,10 @@ final class GetRendered extends Ability {
 			array( 'pre_update_option_wp_calendar_block_has_published_posts', static fn( mixed $value, mixed $old ): mixed => $old, PHP_INT_MAX, 2 ),
 			array( 'comment_form_logged_in', static fn(): string => '', PHP_INT_MAX, 3 ),
 			array( 'widget_comments_args', static fn( mixed $args ): array => self::latest_comments_args( $args ), PHP_INT_MAX, 2 ),
+			array( 'pre_get_comments', static fn( mixed $query ): mixed => self::cap_comment_query( $query ), PHP_INT_MAX, 1 ),
+			array( 'get_pages_query_args', static fn( mixed $args ): mixed => self::pages_query_args( $args ), PHP_INT_MAX, 2 ),
+			array( 'widget_archives_args', static fn( mixed $args ): mixed => self::archives_args( $args ), PHP_INT_MAX, 1 ),
+			array( 'widget_archives_dropdown_args', static fn( mixed $args ): mixed => self::archives_args( $args ), PHP_INT_MAX, 1 ),
 			array( 'query_loop_block_query_vars', static fn( mixed $query ): mixed => self::query_loop_query_vars( $query ), PHP_INT_MAX, 3 ),
 			array( 'pre_get_avatar', static fn(): string => '', PHP_INT_MAX, 3 ),
 			array( 'get_avatar', static fn(): string => '', PHP_INT_MAX, 6 ),
@@ -598,7 +619,8 @@ final class GetRendered extends Ability {
 	 *   their attributes changes the type, so each is omitted unless that type is allowed. core/latest-posts also passes
 	 *   postsToShow straight to posts_per_page with no bound (-1 loads every post), so it is omitted when postsToShow is
 	 *   present and is not an integer, or a string of digits, from 1 to MAX_QUERY_POSTS. An absent postsToShow (core's
-	 *   default, 5) is unchanged.
+	 *   default, 5) is unchanged. core/archives with no limit lists every post (postbypost, alpha) or every period; its
+	 *   limit is capped in render_guards() (archives_args()), so it is not omitted here.
 	 * - core/comments with a truthy legacy attribute, and the deprecated core/post-comments block, run the theme's
 	 *   comments.php, which prints the comment form (with a logout link, and an unfiltered-HTML nonce for a user who
 	 *   has unfiltered_html). They are omitted. A non-legacy core/comments keeps its inner blocks, and its comment form
@@ -607,9 +629,13 @@ final class GetRendered extends Ability {
 	 * - core/terms-query, core/categories, core/tag-cloud and core/post-terms name a taxonomy in an attribute, and print
 	 *   the names and descriptions of its terms. Each is omitted unless that taxonomy is on the allowlist
 	 *   (Taxonomies::is_allowed()). core/terms-query is also omitted when termQuery is not an object with a taxonomy
-	 *   of its own, or when inherit is set, because core then reads the page's own taxonomy. The term blocks inside a
-	 *   terms-query (term-template, term-name, term-description, term-count) take their taxonomy from that query's
-	 *   context, and nothing else provides it, so they are not omitted on their own.
+	 *   of its own, or when inherit is set, because core then reads the page's own taxonomy. Its perPage must be present
+	 *   and bounded (term_query_is_allowed()), or core renders every term. The term blocks inside a terms-query
+	 *   (term-template, term-name, term-description, term-count) take their taxonomy from that query's context, and
+	 *   nothing else provides it, so they are not omitted on their own. A term-template with no terms-query context
+	 *   returns before any query runs (blocks/term-template.php), so it renders nothing. core/categories lists every
+	 *   term of its taxonomy, and core/post-terms lists the terms of one post; neither takes a count, so neither is
+	 *   capped. core/tag-cloud is omitted when numberOfTags is present and not bounded (tag_cloud_is_allowed()).
 	 * - core/query reads posts of the type named in query.postType, and the taxonomies named in query.taxQuery,
 	 *   categoryIds, tagIds and format. It is omitted unless each of those is allowed (PostTypes::is_allowed() and
 	 *   Taxonomies::is_allowed()). A query without a query attribute, or with inherit set, is omitted too: core's
@@ -688,7 +714,7 @@ final class GetRendered extends Ability {
 				return ! self::taxonomy_attribute_is_allowed( $attrs, 'taxonomy', 'category' );
 
 			case 'core/tag-cloud':
-				return ! self::taxonomy_attribute_is_allowed( $attrs, 'taxonomy', 'post_tag' );
+				return ! self::tag_cloud_is_allowed( $attrs );
 
 			case 'core/post-terms':
 				return ! self::taxonomy_attribute_is_allowed( $attrs, 'term', null );
@@ -739,6 +765,115 @@ final class GetRendered extends Ability {
 		$types               = PostTypes::allowed();
 		$args['post_type']   = array() === $types ? array( '' ) : $types;
 		$args['post_status'] = 'publish';
+		$args['number']      = self::capped_count( $args['number'] ?? null );
+
+		return $args;
+	}
+
+	/**
+	 * A count capped for one render: a numeric value from 1 to MAX_QUERY_POSTS is kept as an integer. Any other value
+	 * becomes MAX_QUERY_POSTS: absent, 0, a negative number, a number above the cap, or a value that is not numeric.
+	 *
+	 * @param mixed $value Count from a query argument.
+	 */
+	private static function capped_count( mixed $value ): int {
+		return is_numeric( $value ) && $value >= 1 && $value <= self::MAX_QUERY_POSTS ? (int) $value : self::MAX_QUERY_POSTS;
+	}
+
+	/**
+	 * Whether a count from a block attribute is an integer, or a string of digits, from 1 to MAX_QUERY_POSTS. Anything
+	 * else fails: a float, null, an array, a string with other characters, 0, a negative number, or a larger number.
+	 *
+	 * @param mixed $value Count from a block attribute.
+	 */
+	private static function is_bounded_count( mixed $value ): bool {
+		if ( is_string( $value ) && ctype_digit( $value ) ) {
+			$value = (int) $value;
+		}
+
+		return is_int( $value ) && $value >= 1 && $value <= self::MAX_QUERY_POSTS;
+	}
+
+	/**
+	 * Caps the number of a comment query that runs during a render. A query with a truthy count keeps its own number,
+	 * because it returns a count, not comments. A query for descendants (parent__in set) is left alone, as explained
+	 * below. Every other query gets capped_count() for its number, so a number that is unset, 0 or negative becomes
+	 * MAX_QUERY_POSTS. Core reads 0 as no limit.
+	 *
+	 * Threaded comments: number limits the top-level comments of the query. Core loads the descendants of those comments
+	 * through WP_Comment_Query::fill_descendants(), one query per level. Each of those queries sets parent__in and keeps
+	 * number 0, and it copies paged from the query that made it. Capping it would give it an offset on every page after
+	 * the first, and hide replies. So a query with parent__in is left alone. It loads every child of the comments the
+	 * capped query returned: a stated limit.
+	 *
+	 * A single parent: get_children() sends a query with parent set and a threaded hierarchical, and the comment template
+	 * calls it for every comment it lists. With thread_comments off, the template's main query is flat and leaves the
+	 * children unloaded, so get_children() would walk the whole reply tree, one query per level. Here hierarchical is set
+	 * to false, so the query loads that comment's direct children only. Limit: one direct-children query per listed
+	 * comment. With thread_comments on, the threaded main query fills every listed comment's children (populated_children),
+	 * so get_children() runs no query and this change does not run.
+	 *
+	 * Limits of the cap on comment queries: with page_comments on and comments_per_page above 100, the comment template
+	 * and the comments pagination run at 100 per page in get-rendered. The page and its links therefore differ from the
+	 * front end. Any other comment query during the render gets the same cap, for example one with paged set and no
+	 * number.
+	 *
+	 * @param mixed $query The WP_Comment_Query, about to run (pre_get_comments passes it by reference). It is changed in
+	 *                     place. Anything else is left alone.
+	 */
+	private static function cap_comment_query( mixed $query ): void {
+		if ( ! $query instanceof \WP_Comment_Query || ! empty( $query->query_vars['count'] ) || ! empty( $query->query_vars['parent__in'] ) ) {
+			return;
+		}
+
+		if ( ! empty( $query->query_vars['parent'] ) && ! empty( $query->query_vars['hierarchical'] ) ) {
+			$query->query_vars['hierarchical'] = false;
+		}
+
+		$query->query_vars['number'] = self::capped_count( $query->query_vars['number'] ?? null );
+	}
+
+	/**
+	 * The query arguments of get_pages() during a render. Without a number, get_pages() sets posts_per_page to -1, which
+	 * loads every page. posts_per_page gets capped_count(), and nopaging, when the key is present, is set to false.
+	 * A value that is not an array is returned unchanged, because core would not run a query on it.
+	 *
+	 * Side effects of the cap (documented, not changed): get_pages() builds its tree from the pages the query returned
+	 * (get_page_children()), in core's own order (menu_order, then title). So the first 100 pages are the only ones a page
+	 * list can show. A child whose parent is outside those 100 is not listed, and a page list with a parentPageID can
+	 * render nothing. The cap applies to every get_pages() call during the render, including one with include, child_of,
+	 * an explicit number above 100, or an offset. The pin test test_documents_that_a_page_list_drops_a_child_whose_parent_is_past_the_first_hundred_pages
+	 * shows the first of these.
+	 *
+	 * @param mixed $args Query arguments from the get_pages_query_args filter.
+	 */
+	private static function pages_query_args( mixed $args ): mixed {
+		if ( ! is_array( $args ) ) {
+			return $args;
+		}
+
+		$args['posts_per_page'] = self::capped_count( $args['posts_per_page'] ?? null );
+		if ( array_key_exists( 'nopaging', $args ) ) {
+			$args['nopaging'] = false;
+		}
+
+		return $args;
+	}
+
+	/**
+	 * The arguments of wp_get_archives() for core/archives, in both the list and the dropdown. Core's default for limit is
+	 * empty, which means no limit: postbypost and alpha then list every published post, and every other type lists every
+	 * month, day or year that has posts. limit gets capped_count(), so a list shows at most 100 rows. For the monthly,
+	 * yearly, daily and weekly types, 100 is the most periods listed. Other callers of wp_get_archives() are not capped.
+	 *
+	 * @param mixed $args Arguments from the widget_archives_args or widget_archives_dropdown_args filter.
+	 */
+	private static function archives_args( mixed $args ): mixed {
+		if ( ! is_array( $args ) ) {
+			return $args;
+		}
+
+		$args['limit'] = self::capped_count( $args['limit'] ?? null );
 
 		return $args;
 	}
@@ -753,8 +888,28 @@ final class GetRendered extends Ability {
 	);
 
 	/**
-	 * The most posts one query loop block may load. Core takes perPage as an absolute number with no upper limit, so a
-	 * single block could load and render every post on the site.
+	 * The most posts, pages, comments, archive links or terms that one block may load or render during a get-rendered
+	 * render. Core takes a count from the block (perPage, postsToShow, commentsToShow, numberOfTags), from its own query,
+	 * or from a limit (archives), with no upper limit. WP_Comment_Query, get_pages() and get_terms() read 0 or -1 as no
+	 * limit. The block.json schema of commentsToShow and numberOfTags (1 to 100) makes core replace an out-of-range value
+	 * with its default before render, so through those blocks the cap is a backstop.
+	 *
+	 * What is capped:
+	 * - Query loops (query_loop_query_vars()): posts, per block.
+	 * - Latest posts (postsToShow must be 1 to 100, or the block is omitted).
+	 * - Latest comments, comment templates and comment pagination: comment queries, through cap_comment_query().
+	 * - Page lists and the navigation page fallback: get_pages() queries, through pages_query_args().
+	 * - Archives: the limit of core/archives, through archives_args(). Both the list and the dropdown are capped.
+	 * - Terms queries (perPage must be 1 to 100, or the block is omitted): the terms the query renders. For a
+	 *   hierarchical taxonomy (category, by default) WP_Term_Query drops the SQL LIMIT and slices in PHP, so core still
+	 *   reads every term from the database. The cap bounds what is rendered, and the inner blocks run once per rendered
+	 *   term.
+	 * - Tag clouds (numberOfTags must be 1 to 100, or the block is omitted): fails closed, see tag_cloud_is_allowed().
+	 *
+	 * What is not capped: core/categories lists every term of an allowed taxonomy, because it takes no count. Blocks from
+	 * other plugins that list posts or terms with no count are not capped. Only comment and page queries, and archive
+	 * links through the two archive filters, are capped wherever they run during a render. wp_get_archives() called
+	 * outside those two blocks is not capped.
 	 */
 	public const MAX_QUERY_POSTS = 100;
 
@@ -919,9 +1074,15 @@ final class GetRendered extends Ability {
 
 	/**
 	 * Whether a core/terms-query block may render. Without a termQuery attribute, core uses the block's default, which
-	 * is the category taxonomy. With one, it must be an object with a string taxonomy that is on the allowlist, and
-	 * inherit must not be set: core does not restrict a query whose taxonomy is missing, so a missing key is refused
-	 * here rather than read as the default.
+	 * is the category taxonomy with a perPage of 10, so that default passes. With one, it must be an object with a string
+	 * taxonomy that is on the allowlist, and inherit must not be set: core does not restrict a query whose taxonomy is
+	 * missing, so a missing key is refused here rather than read as the default. Its perPage must be present and be an
+	 * integer, or a string of digits, from 1 to MAX_QUERY_POSTS. Core passes it to get_terms() as number, where 0 or a
+	 * missing value renders every term.
+	 *
+	 * What this bounds: the terms the block renders, and the inner blocks that run once per term. It does not bound what
+	 * core loads. For a hierarchical taxonomy, WP_Term_Query drops the SQL LIMIT and slices to number in PHP, so core
+	 * reads every term of the taxonomy from the database. For a flat taxonomy, the LIMIT applies in SQL.
 	 *
 	 * @param array<string, mixed> $attrs Block attributes.
 	 */
@@ -935,7 +1096,27 @@ final class GetRendered extends Ability {
 			return false;
 		}
 
+		if ( ! array_key_exists( 'perPage', $query ) || ! self::is_bounded_count( $query['perPage'] ) ) {
+			return false;
+		}
+
 		return self::is_allowed_taxonomy_value( $query['taxonomy'] ?? null );
+	}
+
+	/**
+	 * Whether a core/tag-cloud block may render. Its taxonomy must be on the allowlist (post_tag by default). An absent
+	 * numberOfTags keeps core's default of 45. A present one must be an integer, or a string of digits, from 1 to
+	 * MAX_QUERY_POSTS. This is checked on the raw attribute. Core's schema would replace an out-of-range value with 45
+	 * before render, so this rule omits the block instead, which fails closed; it is not a load fix on its own.
+	 *
+	 * @param array<string, mixed> $attrs Block attributes.
+	 */
+	private static function tag_cloud_is_allowed( array $attrs ): bool {
+		if ( ! self::taxonomy_attribute_is_allowed( $attrs, 'taxonomy', 'post_tag' ) ) {
+			return false;
+		}
+
+		return ! array_key_exists( 'numberOfTags', $attrs ) || self::is_bounded_count( $attrs['numberOfTags'] );
 	}
 
 	/**
@@ -1035,12 +1216,7 @@ final class GetRendered extends Ability {
 			return true;
 		}
 
-		$value = $attrs['postsToShow'];
-		if ( is_string( $value ) && ctype_digit( $value ) ) {
-			$value = (int) $value;
-		}
-
-		return is_int( $value ) && $value >= 1 && $value <= self::MAX_QUERY_POSTS;
+		return self::is_bounded_count( $attrs['postsToShow'] );
 	}
 
 	/**

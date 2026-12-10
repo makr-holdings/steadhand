@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- `steadhand/get-rendered` could print every comment of a post, and every page or post on the site: a comment template with comment paging off, a page list, a navigation block's page fallback, and a `core/archives` block with the postbypost or alpha type had no limit. Comments are now limited to 100 per query (with threads, the top-level comments; their replies still load), pages to 100, and archive rows to 100. A terms query with a `perPage` of 0 or none rendered every term. Now a `perPage` from 1 to 100 limits the terms it renders, and any other `perPage` omits the block. For a hierarchical taxonomy such as categories, core still reads every term from the database.
+
+### Changed
+- `steadhand/get-rendered` omits a tag cloud whose `numberOfTags` is not a number from 1 to 100. Core would show 45 tags for such a value, so this fails closed and is not a load fix.
+
 ## [0.5.3] - 2026-12-10
 
 ### Security
