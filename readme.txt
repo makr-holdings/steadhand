@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.3
+Stable tag: 0.5.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.4 =
 * Security: trash-post reads the front page, posts page, privacy policy page, sticky posts and attachment-page settings from the database before its checks. The writer of update-post, edit-blocks, restore-post and the undo of a text change reloads the attachment-pages setting once, when its live-children check runs; a trash reloads it twice. The permission checks read the cached value and the writer's check decides. A write that reaches neither check reads nothing extra. The undo of a featured image, and set-featured-image, also read the image's parent from the database, so a trashed parent is refused.
 * Security: get-rendered limits the comments, pages and archive rows that one block prints to 100 each (with threaded comments, 100 top-level comments; their replies still print), and a terms query renders only the terms its perPage asks for (1 to 100; any other value omits the block). Categories still list every term of an allowed taxonomy.
 * Security: update-menu reads the post or term a menu item links to from the database before it shows the item, renames it to an empty title, or adds it, and leaves a new item hidden if its post is no longer published. A parent with a published child in the same menu cannot be hidden; the children are read from the database.
@@ -211,6 +211,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.4 =
+Security release. More limits on the lists the get-rendered tool prints, and the trash, featured-image and menu tools now check current data before they write. Update now.
 
 = 0.5.3 =
 Security release. More limits on what the get-rendered tool can read and load when it renders blocks. Update now.

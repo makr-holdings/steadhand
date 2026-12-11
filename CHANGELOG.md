@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-11
+
 ### Security
 - `steadhand/trash-post` read the front page, posts page, privacy policy page, sticky posts and attachment-page settings from a cache loaded when the request started. A change another request made to one of them could be missed, so a page that had just become the front page could be trashed. The settings are now reloaded from the database before the trash's checks, and again right before the write. A change made between the last check and the write is not covered. The writer reloads the attachment-pages setting once per write that reaches the live-children rule, and a trash reloads the settings twice; the permission checks before a writer read the cached value, and the writer's own check decides. A write that does not reach either rule reloads nothing. With a persistent object cache, a reload is site-wide.
 - `steadhand/undo-change` and the administrator's undo of a featured image, and `steadhand/set-featured-image`, checked the image they restore or set, and its parent, from a cached copy. An image or parent trashed by another request could then be put back, or set, as the featured image of any post. The undo now reads the before-state's image from the database, and for the agent its parent too; set-featured-image now reads the new image's parent from the database. A trashed image or parent is refused, and nothing is written.
