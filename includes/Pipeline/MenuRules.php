@@ -257,6 +257,111 @@ final class MenuRules {
 	}
 
 	/**
+	 * Whether a child of an item is visible now, decided on fresh reads: the child exists, its parent link is this item, its status is
+	 * publish, and this menu is one of its menus (in_menu()). A child whose fresh state cannot be read is not counted, and neither is a
+	 * child in no menu or only in other menus. Its status and parent are read fresh, never taken from the rows, which can come from the
+	 * object cache.
+	 *
+	 * @param int $child_id  The child item's ID.
+	 * @param int $parent_id The parent item's ID.
+	 * @param int $menu_id   The menu's term ID.
+	 */
+	public static function visible_child( int $child_id, int $parent_id, int $menu_id ): bool {
+		$state = self::fresh_state( $child_id );
+		if ( null === $state || $state['parent'] !== $parent_id || 'publish' !== $state['status'] ) {
+			return false;
+		}
+
+		// An item in several menus has no single menu in its state, so membership is read from its terms.
+		return self::in_menu( $child_id, $menu_id );
+	}
+
+	/**
+	 * Whether an item is in a menu, by its nav_menu terms read now. Call it after fresh_state() for the item, which clears the item's
+	 * cached terms. An item in no menu, or only in other menus, is not in this one.
+	 *
+	 * @param int $item_id The item's ID.
+	 * @param int $menu_id The menu's term ID.
+	 */
+	public static function in_menu( int $item_id, int $menu_id ): bool {
+		$terms = wp_get_object_terms( $item_id, 'nav_menu', array( 'fields' => 'ids' ) );
+
+		return ! is_wp_error( $terms ) && in_array( $menu_id, array_map( 'intval', $terms ), true );
+	}
+
+	/**
+	 * Whether an item has a visible child. The candidates are the published children from a fresh query (fresh_published_child_ids())
+	 * and the children the rows call published; each candidate is decided by visible_child(). At the cap, the answer is true. This is
+	 * the one rule the hide check (UpdateMenu) and the writer's tree check (MenuWriter) both use.
+	 *
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw().
+	 * @param int                                                                                                 $item_id The item's ID.
+	 * @param int                                                                                                 $menu_id The menu's term ID.
+	 */
+	public static function has_visible_child( array $rows, int $item_id, int $menu_id ): bool {
+		$published = self::fresh_published_child_ids( $item_id );
+
+		// At the cap the menu cannot be checked in full, so the hide is refused (fail closed).
+		if ( count( $published ) >= self::MAX_ITEMS + 1 ) {
+			return true;
+		}
+
+		// A child the rows call published is checked too: a row that was moved out or unpublished fails visible_child().
+		$rows_published = array_values(
+			array_filter(
+				self::children( $rows, $item_id ),
+				static fn( array $row ): bool => 'publish' === $row['status']
+			)
+		);
+		$ids            = array_merge( $published, array_column( $rows_published, 'id' ) );
+
+		foreach ( array_unique( array_map( 'intval', $ids ) ) as $child_id ) {
+			if ( self::visible_child( $child_id, $item_id, $menu_id ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The IDs of the published nav_menu_item posts whose stored parent link is this item. The query does not read the query cache
+	 * (cache_results false), so a child moved under this item behind the object cache, or published behind it, is found too. The
+	 * rows (items_raw()) find children through cached parent links and cached post objects, so they can miss such a child.
+	 * Each returned ID is only a candidate: has_visible_child() decides it with visible_child(). Returns at most MAX_ITEMS + 1 IDs. Read-only.
+	 *
+	 * @param int $item_id The parent item's ID.
+	 * @return int[]
+	 */
+	public static function fresh_published_child_ids( int $item_id ): array {
+		if ( $item_id < 1 ) {
+			return array();
+		}
+
+		// suppress_filters is not set: get_posts() defaults it to true, as query_args() relies on for items_raw(). Setting it explicitly is
+		// prohibited by the Plugin Check rules.
+		$ids = get_posts(
+			array(
+				'post_type'              => 'nav_menu_item',
+				'post_status'            => 'publish',
+				'meta_key'               => self::PARENT_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- One lookup of the children of one item.
+				'meta_value'             => (string) $item_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The same lookup.
+				'fields'                 => 'ids',
+				'posts_per_page'         => self::MAX_ITEMS + 1,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'cache_results'          => false,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
+				'no_found_rows'          => true,
+				'ignore_sticky_posts'    => true,
+			)
+		);
+
+		return array_values( array_map( 'intval', $ids ) );
+	}
+
+	/**
 	 * The depth of an item: how many items lie on the path from it up to the top level, the item itself included. A top-level
 	 * item has depth 1.
 	 *
