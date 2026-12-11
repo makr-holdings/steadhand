@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Log;
 
 use Steadhand\Abilities\PostReader;
+use Steadhand\Pipeline\OptionRules;
 use Steadhand\Redactor;
 
 defined( 'ABSPATH' ) || exit;
@@ -912,7 +913,7 @@ final class DbLogger implements Logger {
 		$page      = max( 1, $page );
 		$offset    = ( $page - 1 ) * $per_page;
 		$condition = implode( ' AND ', $where );
-		$columns   = 'id, created_at, ability, object_type, object_id, result, message, guardrail_notes, undoable, undone_by';
+		$columns   = 'id, created_at, ability, object_type, object_id, result, message, guardrail_notes, undoable, undone_by, input';
 		if ( $all_users ) {
 			$columns .= ', user_id, agent_label';
 		}
@@ -960,6 +961,7 @@ final class DbLogger implements Logger {
 						'guardrail_notes' => (string) $row['guardrail_notes'],
 						'undoable'        => (bool) (int) $row['undoable'],
 						'undone_by'       => (int) $row['undone_by'],
+						'object_name'     => OptionRules::logged_name( (string) $row['ability'], (string) $row['object_type'], (string) $row['input'] ),
 					);
 					if ( $all_users ) {
 						$item['user_id']     = (int) $row['user_id'];

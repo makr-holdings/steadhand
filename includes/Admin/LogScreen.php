@@ -14,6 +14,7 @@ use Steadhand\Abilities\UndoRules;
 use Steadhand\Agents;
 use Steadhand\Log\DbLogger;
 use Steadhand\Log\Schema;
+use Steadhand\Pipeline\OptionRules;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -268,7 +269,7 @@ final class LogScreen {
 		printf( '<td title="%s">%s</td>', esc_attr( $created . ' UTC' ), esc_html( $this->site_time( $created ) ) );
 		printf( '<td>%s</td>', esc_html( $this->agent_name( (int) $item['user_id'], (string) $item['agent_label'] ) ) );
 		printf( '<td>%s</td>', esc_html( (string) $item['ability'] ) );
-		printf( '<td>%s</td>', esc_html( $this->object_label( (string) $item['object_type'], (int) $item['object_id'] ) ) );
+		printf( '<td>%s</td>', esc_html( $this->object_label( (string) $item['object_type'], (int) $item['object_id'], (string) $item['object_name'] ) ) );
 		printf( '<td>%s</td>', esc_html( $result ) );
 		$message = $this->may_see_object( $item ) ? $this->excerpt( (string) $item['message'] ) : $this->hidden();
 		printf( '<td>%s</td>', esc_html( $message ) );
@@ -388,7 +389,7 @@ final class LogScreen {
 		$this->detail( __( 'Agent user', 'steadhand' ), $login );
 		$this->detail( __( 'Agent label', 'steadhand' ), $this->or_none( (string) $row['agent_label'] ) );
 		$this->detail( __( 'Tool', 'steadhand' ), (string) $row['ability'] );
-		$this->detail( __( 'Object', 'steadhand' ), $this->object_label( (string) $row['object_type'], (int) $row['object_id'] ) );
+		$this->detail( __( 'Object', 'steadhand' ), $this->object_label( (string) $row['object_type'], (int) $row['object_id'], $this->option_name( $row ) ) );
 		$this->detail( __( 'Result', 'steadhand' ), (string) $row['result'] );
 		$this->detail( __( 'Message', 'steadhand' ), $visible ? $this->or_none( (string) $row['message'] ) : $this->hidden() );
 		$this->detail( __( 'Guardrail notes', 'steadhand' ), $visible ? $this->or_none( (string) $row['guardrail_notes'] ) : $this->hidden() );
@@ -727,14 +728,28 @@ final class LogScreen {
 	}
 
 	/**
-	 * The object an entry is about, as type #ID.
+	 * The object an entry is about, as type #ID, and the option it changed in brackets when the entry names one (for example
+	 * option #0 (blogname)). The name is in the stored input, so it is shown only when OptionRules::logged_name() returns one.
 	 *
 	 * @param string $type The object type.
 	 * @param int    $id   The object ID.
+	 * @param string $name The option name, or '' when the entry names none.
 	 * @return string
 	 */
-	private function object_label( string $type, int $id ): string {
-		return '' === $type ? '#' . $id : $type . ' #' . $id;
+	private function object_label( string $type, int $id, string $name = '' ): string {
+		$label = '' === $type ? '#' . $id : $type . ' #' . $id;
+
+		return '' === $name ? $label : $label . ' (' . $name . ')';
+	}
+
+	/**
+	 * The option an entry changed, read from its stored input (OptionRules::logged_name()), or '' when it names none.
+	 *
+	 * @param array<string, mixed> $row The entry, with its input.
+	 * @return string
+	 */
+	private function option_name( array $row ): string {
+		return OptionRules::logged_name( (string) $row['ability'], (string) $row['object_type'], (string) ( $row['input'] ?? '' ) );
 	}
 
 	/**

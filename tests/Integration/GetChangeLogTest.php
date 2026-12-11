@@ -48,7 +48,7 @@ final class GetChangeLogTest extends ReadToolTestCase {
 		$this->assertSame( 3, $output['total'] );
 		$this->assertSame( array( 'third', 'second', 'first' ), array_column( $output['items'], 'message' ) );
 		$this->assertSame(
-			array( 'id', 'created_at', 'ability', 'object_type', 'object_id', 'result', 'message', 'guardrail_notes', 'undoable', 'undone' ),
+			array( 'id', 'created_at', 'ability', 'object_type', 'object_id', 'result', 'message', 'guardrail_notes', 'undoable', 'undone', 'object_name' ),
 			array_keys( $output['items'][0] )
 		);
 		$this->assertMatchesRegularExpression( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $output['items'][0]['created_at'] );

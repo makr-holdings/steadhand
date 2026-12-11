@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Added
+- The change log shows which option an `steadhand/update-option` entry changed: `option #0 (blogname)` on the admin screen, and an `object_name` field in `steadhand/get-change-log`, read from the stored input when the log is read. Only an option the site allows now is named, so two entries on the same object can be told apart.
+
 ## [0.5.5] - 2026-12-11
 
 ### Security

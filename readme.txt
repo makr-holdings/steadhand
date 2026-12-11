@@ -129,6 +129,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
+= Unreleased =
+* Added: the change log names the option an update-option entry changed (object_name in get-change-log, and the admin screen).
+
 = 0.5.5 =
 * Security: update-menu reads each menu item's parent link and orphan mark from the database before it decides on them or writes, so a change made behind the object cache is seen.
 * Security: update-menu show of a post link applies the same rule as add: the post must also be readable by the agent and of an allowed type, not only published.
