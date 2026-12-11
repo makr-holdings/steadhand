@@ -601,9 +601,11 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Caches the menu's rows during the hide's own state read, then runs $change. The hook is on clean_object_term_cache, which fires during
-	 * the ability's snapshot, before the call reads the rows. Measured: the rows read afterwards is not stale, so the rows-only rule passes
-	 * the tests that use this helper. The helper is kept as a path that exercises the hide with a change made during it.
+	 * Caches the menu's rows during the call, then runs $change. The hook is on clean_object_term_cache, which first fires when the
+	 * pipeline makes the parent fresh before its object check (clean_post_cache() calls clean_object_term_cache()). The rows read
+	 * afterwards is not stale: every call makes the item fresh before it reads the rows, and clean_post_cache() ends by changing the
+	 * posts' last_changed key, so the menu query misses the query cache and builds each post from its table row. So the rows-only rule
+	 * passes the tests that use this helper. The helper is kept as a path that exercises the hide with a change made during it.
 	 *
 	 * @param \WP_Term $menu      The menu.
 	 * @param int      $parent_id The parent item the hide is for.
