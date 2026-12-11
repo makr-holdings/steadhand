@@ -373,6 +373,46 @@ final class OptionRules {
 	}
 
 	/**
+	 * The option a change-log entry names, read from the entry's stored input when the log is read (the option is not stored as the
+	 * object, which is option #0 for every option). Returns the name only when every one of these holds, and '' otherwise:
+	 * - the entry is an update-option call whose object type is option;
+	 * - the stored input decodes as a JSON object whose option key is a string (a stored input cut to the size cap does not decode);
+	 * - the name is well formed, not hard-blocked, not refused by the Rank Math preset, and on the allowlist as it is now;
+	 * - Redactor::text() leaves the name unchanged.
+	 * A name is never cut, cleaned or rewritten: it is the exact allowed name or nothing. Nothing is written, and no database read beyond
+	 * what allowed() and the preset option already make.
+	 *
+	 * The Rank Math preset is decided by allowed(), which drops a preset-blocked name while the preset is on. The preset_blocked() check
+	 * below is a second check of the same rule, kept on purpose; it cannot admit a name that allowed() refuses.
+	 *
+	 * The allowlist is the filtered result of allowed(). A caller that reads many rows passes it once in $allowed, so the filter runs once
+	 * for the page; null (the default) makes the helper call allowed() itself.
+	 *
+	 * @param string                                                      $ability     The entry's ability name.
+	 * @param string                                                      $object_type The entry's object type.
+	 * @param string                                                      $input_json  The entry's stored input, as the log holds it.
+	 * @param array<string, array{max_length: int, min_length: int}>|null $allowed   The result of allowed(), or null to call it.
+	 * @return string The option name, or ''.
+	 */
+	public static function logged_name( string $ability, string $object_type, string $input_json, ?array $allowed = null ): string {
+		if ( 'steadhand/update-option' !== $ability || 'option' !== $object_type ) {
+			return '';
+		}
+
+		$input = json_decode( $input_json, true );
+		if ( ! is_array( $input ) || ! isset( $input['option'] ) || ! is_string( $input['option'] ) ) {
+			return '';
+		}
+
+		$name = $input['option'];
+		if ( ! self::valid_name( $name ) || self::hard_blocked( $name ) || self::preset_blocked( $name ) || ! array_key_exists( $name, $allowed ?? self::allowed() ) ) {
+			return '';
+		}
+
+		return Redactor::text( $name ) === $name ? $name : '';
+	}
+
+	/**
 	 * The value rule. Reads no site data: the allowlist and WordPress's own sanitizer only. In order:
 	 * 1. a string of at least the option's min_length characters (an empty site title is refused by a min of 1);
 	 * 2. valid UTF-8 (refused with its own message);
