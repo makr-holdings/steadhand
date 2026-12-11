@@ -86,7 +86,7 @@ final class MenuWriter {
 	 * @param \WP_Term                                                                                                    $menu           Classic menu.
 	 * @param array{type: string, object: string, object_id: int, url: string, title: string, parent: int, position: int} $spec           The item to add.
 	 * @param array{count: int, max_order: int, parent_state: array<string, mixed>|null}                                  $expected       What the caller read.
-	 * @param callable                                                                                                    $still_allowed  Called with null (there is no item yet). Returns true when the caller may still add.
+	 * @param callable                                                                                                    $still_allowed  Called with null (there is no item yet). Returns true when the caller may still add. For an add it is called twice: before the insert, and again right before the new item is published (finish_add()), so the caller's full check holds at the moment the item becomes visible.
 	 * @return array{id: int}|\WP_Error The new item's ID, or the refusal or failure.
 	 * @throws \Throwable Rethrown when raised before the new item's ID is known. Also \LogicException when called outside a write.
 	 */
@@ -168,7 +168,7 @@ final class MenuWriter {
 		}
 
 		try {
-			return self::finish_add( $id, $menu_id, $spec );
+			return self::finish_add( $id, $menu_id, $spec, $still_allowed );
 		} catch ( \Throwable ) {
 			return self::added_partial( $id, $menu_id, self::added_failed( $id ) );
 		}
@@ -198,15 +198,16 @@ final class MenuWriter {
 	}
 
 	/**
-	 * The steps of an add after its row exists: the stored row is checked, the hidden keys are stored, the item is published, and the
-	 * tree rule is checked again. Any exception from here is caught by add(), which names the item.
+	 * The steps of an add after its row exists: the stored row is checked, the hidden keys are stored, the add's check is repeated, the
+	 * item is published, and the tree rule is checked again. Any exception from here is caught by add(), which names the item.
 	 *
-	 * @param int                                                                                                         $id      The new item's ID.
-	 * @param int                                                                                                         $menu_id The menu.
-	 * @param array{type: string, object: string, object_id: int, url: string, title: string, parent: int, position: int} $spec    The item the call asked for.
+	 * @param int                                                                                                         $id            The new item's ID.
+	 * @param int                                                                                                         $menu_id       The menu.
+	 * @param array{type: string, object: string, object_id: int, url: string, title: string, parent: int, position: int} $spec          The item the call asked for.
+	 * @param callable                                                                                                    $still_allowed Called with null, as in add(). Its check is repeated here before the publish.
 	 * @return array{id: int}|\WP_Error
 	 */
-	private static function finish_add( int $id, int $menu_id, array $spec ): array|\WP_Error {
+	private static function finish_add( int $id, int $menu_id, array $spec, callable $still_allowed ): array|\WP_Error {
 		if ( ! self::stored_as( $id, $menu_id, $spec ) ) {
 			return self::added_partial( $id, $menu_id, self::added_failed( $id ) );
 		}
@@ -219,14 +220,15 @@ final class MenuWriter {
 			return self::added_partial( $id, $menu_id, self::added_failed( $id ) );
 		}
 
-		// The linked post is read fresh right before the publish. A post that is no longer published leaves the item as the hidden draft
-		// it already is, and the caller hears that the item exists and is hidden.
-		if ( ! self::linked_post_is_published( $spec ) ) {
+		// The add's full check is repeated right before the publish: the linked post is read fresh and must still be published, readable
+		// and of an allowed type, and the agent must still be allowed to change this menu. When it is not, the item stays the hidden draft
+		// it already is. One text covers every cause, so the caller cannot tell them apart.
+		if ( ! $still_allowed( null ) ) {
 			return self::added_partial(
 				$id,
 				$menu_id,
 				/* translators: %d: the new menu item's ID. */
-				sprintf( __( 'Menu item %d was created, but it was left hidden because the post it links to is no longer published.', 'steadhand' ), $id )
+				sprintf( __( 'Menu item %d was created, but it was left hidden because the post it links to is no longer published or is no longer one this agent can read, or this agent may no longer change this menu.', 'steadhand' ), $id )
 			);
 		}
 
@@ -953,22 +955,6 @@ final class MenuWriter {
 		$original = FreshPost::read( (int) $spec['object_id'] );
 
 		return null !== $original && $original->post_title === $spec['title'] ? '' : $spec['title'];
-	}
-
-	/**
-	 * Whether the post a post link points to is published, read fresh. Only the status is checked here: the readable and allowed-type
-	 * rules are the ability's. A custom link has no post, so it passes. A post that cannot be read fresh does not pass.
-	 *
-	 * @param array{type: string, object: string, object_id: int, url: string, title: string, parent: int, position: int} $spec The item.
-	 */
-	private static function linked_post_is_published( array $spec ): bool {
-		if ( 'post_type' !== $spec['type'] ) {
-			return true;
-		}
-
-		$post = FreshPost::read( (int) $spec['object_id'] );
-
-		return null !== $post && 'publish' === $post->post_status;
 	}
 
 	/**

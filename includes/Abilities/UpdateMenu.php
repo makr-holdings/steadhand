@@ -657,7 +657,8 @@ final class UpdateMenu extends Ability {
 					'order'  => $parent['order'],
 				),
 			),
-			// The writer calls this with null before it inserts. The linked post is made fresh again and the full check is repeated on it.
+			// The writer calls this with null twice: before it inserts the item, and again right before it publishes the item. Each time the
+			// linked post is made fresh and the full check is repeated on it, and the menu's capabilities are checked again.
 			fn( ?\WP_Post $post ): bool => null === $post
 				&& FreshPost::refresh( array( (int) ( $input['post_id'] ?? 0 ) ) )
 				&& $this->authorize_object( $input )

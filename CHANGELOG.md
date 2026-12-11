@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 ## [Unreleased]
 
 ### Security
+- `steadhand/update-menu` `add` checked the linked post, and the agent's rights to the menu, before it inserted the new item. Right before it published the item it checked only that the post was still published, so a post that became unreadable to the agent, or a capability the agent lost, between the insert and the publish still left the item published. The add's full check is now repeated right before the publish. When it fails, the item stays hidden and the caller gets one partial-failure text for every cause.
 - `steadhand/update-menu` read each menu item's parent link and orphan mark through the object cache, so an add, a move, a hide or a show could be decided on a menu tree that had changed behind the cache (a parent chain already too deep, a parent that was an orphan, or a loop). The menu's rows are now read from the database for every decision and write, in the ability and in the writer; `steadhand/get-menu` keeps the cached read.
 - `steadhand/update-menu` `show` checked only that a post link's post was published. It now applies the same rule as `add`: the post must also be readable by the agent and of an allowed type. A hidden link to a post of a type that is not allowed, or that the agent may not read, is no longer shown; the refusal before the write is `steadhand_refused_link_target`, with one text for every cause.
 
