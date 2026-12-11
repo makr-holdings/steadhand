@@ -12,6 +12,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\Log\SnapshotStore;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MediaWriter;
 use Steadhand\PostTypes;
 
@@ -258,7 +259,9 @@ final class SetFeaturedImage extends Ability {
 	 * @return int[]
 	 */
 	public function fresh_post_ids( array $input ): array {
-		return array( (int) ( $input['id'] ?? 0 ), (int) ( $input['media_id'] ?? 0 ) );
+		$media_id = (int) ( $input['media_id'] ?? 0 );
+
+		return array_merge( array( (int) ( $input['id'] ?? 0 ), $media_id ), MediaReader::fresh_parent_ids( $media_id ) );
 	}
 
 	/**
@@ -339,8 +342,12 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// The cache is cleaned before the first check, so the check reads the post as it is now.
-		clean_post_cache( (int) $input['id'] );
+		// Every post and attachment the checks read is made fresh before the first check: the post, the new image and its parent
+		// (fresh_post_ids()). The writer's check below makes them fresh again before it reads them.
+		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
+			return PostReader::not_found();
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
@@ -362,7 +369,7 @@ final class SetFeaturedImage extends Ability {
 			$post_id,
 			$media_id,
 			$previous,
-			fn( \WP_Post $post ): bool => $post->ID === $post_id && $this->authorize_object( $input )
+			fn( \WP_Post $post ): bool => $post->ID === $post_id && FreshPost::refresh( $this->fresh_post_ids( $input ) ) && $this->authorize_object( $input )
 		);
 
 		if ( is_wp_error( $written ) ) {
@@ -393,7 +400,8 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, int $stored, int $previous, bool $changed, array $warnings ): array|\WP_Error {
-		clean_post_cache( $post_id );
+		// Output only, after any write: the result of this refresh is ignored.
+		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return $changed ? self::partial_error() : PostReader::not_found();

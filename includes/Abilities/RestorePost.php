@@ -216,7 +216,10 @@ final class RestorePost extends Ability {
 		}
 
 		$post_id = (int) $input['id'];
-		clean_post_cache( $post_id );
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return false;
+		}
+
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' !== (string) $post->post_status ) {
 			return false;
@@ -287,8 +290,11 @@ final class RestorePost extends Ability {
 	public function execute( array $input ): array|\WP_Error {
 		$post_id = (int) $input['id'];
 
-		// The cache is cleaned before the first check, so the check reads the post as it is now.
-		clean_post_cache( $post_id );
+		// The post is made fresh before the first check, so the check reads the post as it is now.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return PostReader::not_found();
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
@@ -389,7 +395,8 @@ final class RestorePost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, string $previous, string $status, array $warnings ): array|\WP_Error {
-		clean_post_cache( $post_id );
+		// Output only, after the restore: the result of this refresh is ignored.
+		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return new \WP_Error(

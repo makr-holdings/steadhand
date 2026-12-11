@@ -11,6 +11,7 @@ namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MediaWriter;
 
 defined( 'ABSPATH' ) || exit;
@@ -430,10 +431,10 @@ final class UploadMedia extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// The parent's cache is cleaned before the first check, so the check reads it as it is now.
+		// The parent is made fresh before the first check, so the check reads it as it is now.
 		$parent = (int) ( $input['parent'] ?? 0 );
-		if ( $parent > 0 ) {
-			clean_post_cache( $parent );
+		if ( $parent > 0 && ! FreshPost::refresh( array( $parent ) ) ) {
+			return PostReader::not_found();
 		}
 
 		if ( ! $this->authorize_object( $input ) ) {

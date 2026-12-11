@@ -450,8 +450,11 @@ final class UpdatePost extends Ability {
 	public function execute( array $input ): array|\WP_Error {
 		$post_id = (int) $input['id'];
 
-		// The cache is cleaned before the first check, so the check reads the post as it is now.
-		clean_post_cache( $post_id );
+		// The post is made fresh before the first check, so the check reads the post as it is now.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return PostReader::not_found();
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
@@ -462,7 +465,11 @@ final class UpdatePost extends Ability {
 			return $state['refusal'];
 		}
 
-		clean_post_cache( $post_id );
+		// Before the write: a post that cannot be made fresh is refused, and nothing is written.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return PostReader::not_found();
+		}
+
 		$before   = get_post( $post_id );
 		$stored   = $this->resaved_values( $before );
 		$changes  = $this->changes( $input );
@@ -572,7 +579,11 @@ final class UpdatePost extends Ability {
 	 * @return \WP_Error
 	 */
 	private function failed_update( int $post_id, ?\WP_Post $before ): \WP_Error {
-		clean_post_cache( $post_id );
+		// The write has failed. When the post cannot be read fresh, the change may have been applied, so it is reported as partial.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return $this->partial_error();
+		}
+
 		$now = get_post( $post_id );
 
 		if ( $this->fields_of( $now instanceof \WP_Post ? $now : null ) !== $this->fields_of( $before ) ) {
@@ -629,7 +640,11 @@ final class UpdatePost extends Ability {
 	 * @return bool
 	 */
 	private function unsent_changed( int $post_id, array $changes, array $stored ): bool {
-		clean_post_cache( $post_id );
+		// After the write. When the post cannot be read fresh, an unsent field cannot be shown to be unchanged, so it counts as changed.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return true;
+		}
+
 		$now = get_post( $post_id );
 
 		foreach ( self::RESAVED_FIELDS as $field ) {

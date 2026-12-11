@@ -178,7 +178,7 @@ final class PostWriter {
 
 		// The lock is decided once for this write. A slug change by a locked post is refused (live_children_refusal()), and a
 		// locked post keeps its slug in the save (save() pins it).
-		$locked = self::locked( $post );
+		$locked = self::locked( $post, true );
 		$status = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
 		$moves  = array_key_exists( 'post_name', $fields ) && self::slug_would_change( $post, (string) $fields['post_name'], $status );
 		$child  = self::live_children_refusal( $post, $moves, $locked );
@@ -717,20 +717,29 @@ final class PostWriter {
 
 		$previous_status = (string) $post->post_status;
 
-		$protected = self::protected_page_refusal( $post_id );
-		if ( null !== $protected ) {
-			return $protected;
+		// The trash rules read five options, and get_option() can serve them from a cache loaded before another request changed them.
+		// They are made fresh before the first check here. The live-children walk below takes many queries, so the options are
+		// made fresh again, and checked again, right before the write.
+		TrashRules::refresh_options();
+
+		$rule = self::trash_rule_refusal( $post_id );
+		if ( null !== $rule ) {
+			return $rule;
 		}
 
-		$sticky = self::sticky_refusal( $post_id );
-		if ( null !== $sticky ) {
-			return $sticky;
-		}
-
-		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()).
+		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()). The walk reads
+		// the options that the refresh above made fresh. Only protected-page and sticky reads (no writes) come between that refresh
+		// and this walk, so the walk does not reload them again.
 		$child = self::live_children_refusal( $post, true );
 		if ( null !== $child ) {
 			return $child;
+		}
+
+		TrashRules::refresh_options();
+
+		$rule = self::trash_rule_refusal( $post_id );
+		if ( null !== $rule ) {
+			return $rule;
 		}
 
 		// wp_trash_post() saves the post again through the save filters, as an update does, so the text is kept as it is stored.
@@ -883,7 +892,8 @@ final class PostWriter {
 		}
 
 		// A restore puts the slug back, which moves the address of a live child (live_children_refusal()).
-		$child = self::live_children_refusal( $post, true );
+
+		$child = self::live_children_refusal( $post, true, null, true );
 		if ( null !== $child ) {
 			return $child;
 		}
@@ -1181,6 +1191,17 @@ final class PostWriter {
 	}
 
 	/**
+	 * The refusal for a protected page, then for a sticky post, or null when neither applies. The options are read as get_option()
+	 * serves them, so the caller refreshes them first (TrashRules::refresh_options()).
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Error|null
+	 */
+	private static function trash_rule_refusal( int $post_id ): ?\WP_Error {
+		return self::protected_page_refusal( $post_id ) ?? self::sticky_refusal( $post_id );
+	}
+
+	/**
 	 * The refusal for a sticky post: trashing it removes it from the sticky posts, and a restore does not put it back. Null when
 	 * the post is not sticky.
 	 *
@@ -1284,14 +1305,23 @@ final class PostWriter {
 	/**
 	 * Whether a post is locked: it has a live descendant, and the caller may not write live posts. A locked post keeps its slug in every
 	 * save (save() pins it), and a write that would change the slug, trash the post or restore it is refused. Only a hierarchical type can
-	 * be locked, and the walk stops at the first live descendant. Each write asks this once.
+	 * be locked, and the walk stops at the first live descendant.
 	 *
-	 * @param \WP_Post $post The post as read for the write.
+	 * The walk reads wp_attachment_pages_enabled. With $fresh set, the options are reloaded first, so the walk sees the value in the
+	 * database. Only the writer passes $fresh, once per write that reaches the walk. The permission checks call this with the default,
+	 * and read the cached value; the writer's own check, made with $fresh, decides.
+	 *
+	 * @param \WP_Post $post  The post as read for the write.
+	 * @param bool     $fresh Whether to reload the trash-rule options before the walk.
 	 * @return bool
 	 */
-	public static function locked( \WP_Post $post ): bool {
+	public static function locked( \WP_Post $post, bool $fresh = false ): bool {
 		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
 			return false;
+		}
+
+		if ( $fresh ) {
+			TrashRules::refresh_options();
 		}
 
 		return TrashRules::has_live_children( $post );
@@ -1308,14 +1338,15 @@ final class PostWriter {
 	 * @param \WP_Post  $post      The post as read for the write.
 	 * @param bool      $moves_url Whether the write changes the post's stored slug, trashes it or restores it.
 	 * @param bool|null $locked    Whether the post is locked, when the caller has already decided it, or null to decide it here.
+	 * @param bool      $fresh     Whether to reload the trash-rule options before the walk, when it is decided here (see locked()).
 	 * @return \WP_Error|null
 	 */
-	public static function live_children_refusal( \WP_Post $post, bool $moves_url, ?bool $locked = null ): ?\WP_Error {
+	public static function live_children_refusal( \WP_Post $post, bool $moves_url, ?bool $locked = null, bool $fresh = false ): ?\WP_Error {
 		if ( ! $moves_url ) {
 			return null;
 		}
 
-		if ( ! ( $locked ?? self::locked( $post ) ) ) {
+		if ( ! ( $locked ?? self::locked( $post, $fresh ) ) ) {
 			return null;
 		}
 
@@ -1386,7 +1417,7 @@ final class PostWriter {
 	 * @return int|\WP_Error
 	 */
 	private static function save( \WP_Post $post, array $fields, array $keep, ?bool $locked = null ): int|\WP_Error {
-		$locked   ??= self::locked( $post );
+		$locked   ??= self::locked( $post, true );
 		$data       = self::dated( $fields );
 		$data['ID'] = $post->ID;
 

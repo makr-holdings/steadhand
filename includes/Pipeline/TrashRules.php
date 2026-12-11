@@ -63,6 +63,44 @@ final class TrashRules {
 	}
 
 	/**
+	 * The options the trash rules read with get_option(): the front page, the posts page, the privacy policy page, the sticky posts
+	 * and the attachment pages setting.
+	 *
+	 * @var string[]
+	 */
+	public const FRESH_OPTIONS = array(
+		'page_on_front',
+		'page_for_posts',
+		'wp_page_for_privacy_policy',
+		'sticky_posts',
+		'wp_attachment_pages_enabled',
+	);
+
+	/**
+	 * Makes the options the trash rules read fresh, so the next get_option() of each one reloads it. get_option() serves an option
+	 * from the 'alloptions' cache, which is loaded when the request starts, so a change another request made after that does not
+	 * reach this request. This deletes the 'alloptions' and 'notoptions' keys, and each option's own key, from the 'options' group.
+	 *
+	 * The reload is from the database, unless a persistent object cache is in use and another request has refilled 'alloptions' first.
+	 * In that case the value is a value another request read from the database, possibly just before this request's delete.
+	 * Cost: each call reloads the autoloaded options once, with a persistent object cache site-wide. Only the writer calls it: the
+	 * live-children walk, when PostWriter::locked() is asked with $fresh, and PostWriter::move_to_trash(), which calls it twice (before
+	 * its protected-page and sticky checks, and right before the write). The permission checks before a writer read the cached value,
+	 * and the writer's own check decides. A write that does not reach the walk or a trash check reloads nothing.
+	 *
+	 * Reads stay on get_option(), so filters on these options still apply. Nothing is written. wp_cache_delete() is not affected by
+	 * wp_suspend_cache_invalidation(), which only stops clean_post_cache() and the other clean_*_cache() functions.
+	 */
+	public static function refresh_options(): void {
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+
+		foreach ( self::FRESH_OPTIONS as $name ) {
+			wp_cache_delete( $name, 'options' );
+		}
+	}
+
+	/**
 	 * Whether this user trashed the post through steadhand/trash-post, and that trash is still the current one. It is true only when
 	 * each of the five keys (the four in MARKER_KEYS, with WordPress's own trash time) has exactly one row, and:
 	 * - the trashed-by marker is the user's ID, and the trash-time marker is the same string of digits as the single trash time

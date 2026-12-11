@@ -12,6 +12,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\Log\SnapshotStore;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\TermWriter;
 use Steadhand\PostTypes;
 use Steadhand\Taxonomies;
@@ -571,8 +572,11 @@ final class SetPostTerms extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// The cache is cleaned before the first check, so the check reads the post as it is now.
-		clean_post_cache( (int) $input['id'] );
+		// The post is made fresh before the first check, so the check reads the post as it is now.
+		if ( ! FreshPost::refresh( array( (int) $input['id'] ) ) ) {
+			return PostReader::not_found();
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
@@ -621,7 +625,11 @@ final class SetPostTerms extends Ability {
 		$warnings    = array();
 
 		if ( $changed ) {
-			clean_post_cache( $post_id );
+			// Before the write: a post that cannot be made fresh is refused, and nothing is written.
+			if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+				return PostReader::not_found();
+			}
+
 			$before      = get_post( $post_id );
 			$link_before = $before instanceof \WP_Post ? self::link_of( $before ) : '';
 
@@ -657,7 +665,8 @@ final class SetPostTerms extends Ability {
 			return $changed ? self::partial_error() : $this->generic_error();
 		}
 
-		clean_post_cache( $post_id );
+		// Output only, after any write: the result of this refresh is ignored.
+		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return $changed ? self::partial_error() : PostReader::not_found();

@@ -12,6 +12,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\MetaCaps;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\PostWriter;
 use Steadhand\Pipeline\TrashRules;
 
@@ -296,8 +297,11 @@ final class TrashPost extends Ability {
 	public function execute( array $input ): array|\WP_Error {
 		$post_id = (int) $input['id'];
 
-		// The cache is cleaned before the first check, so the check reads the post as it is now.
-		clean_post_cache( $post_id );
+		// The post is made fresh before the first check, so the check reads the post as it is now.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return PostReader::not_found();
+		}
+
 		if ( ! $this->authorize_object( $input ) ) {
 			return PostReader::not_found();
 		}
@@ -321,7 +325,8 @@ final class TrashPost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, array $trashed ): array|\WP_Error {
-		clean_post_cache( $post_id );
+		// Output only, after the trash: the result of this refresh is ignored.
+		FreshPost::refresh( array( $post_id ) );
 		$post = get_post( $post_id );
 		if ( ! $post instanceof \WP_Post || 'trash' !== (string) $post->post_status ) {
 			return new \WP_Error(
