@@ -708,12 +708,14 @@ final class UpdateMenu extends Ability {
 			return $this->refusal( 'steadhand_refused_title_not_plain', __( 'The current title of this item cannot be put back by Steadhand after a change: it is not plain text, or it is empty and its linked post cannot be shown as a title. Steadhand will not rename it, so an administrator must rename it in Appearance > Menus. Nothing was changed.', 'steadhand' ) );
 		}
 
+		// An empty title is the linked post's title, so the writer repeats the link check for it, on the fresh post.
 		$written = MenuWriter::rename(
 			$item_id,
 			$menu,
 			$title,
 			$this->state_of( $state ),
 			fn( \WP_Post $post ): bool => $post->ID === $item_id && $this->authorize_object( $input )
+				&& ( '' !== $title || self::linked_post_publishable( $item_id ) )
 		);
 		if ( is_wp_error( $written ) ) {
 			return $written;
@@ -1300,8 +1302,14 @@ final class UpdateMenu extends Ability {
 
 		if ( 'taxonomy' === $type ) {
 			// The term is dropped from the cache first, so get_term() reads the database and sees a term deleted in another request.
+			// The term must exist in the taxonomy the item stores (_menu_item_object), read uncached like the other meta here.
+			$taxonomy = (string) get_post_meta( $item_id, '_menu_item_object', true );
+			if ( '' === $taxonomy ) {
+				return false;
+			}
+
 			wp_cache_delete( $object, 'terms' );
-			$term = get_term( $object );
+			$term = get_term( $object, $taxonomy );
 
 			return $term instanceof \WP_Term;
 		}

@@ -10,8 +10,10 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\UpdateMenu;
 use Steadhand\Capabilities;
 use Steadhand\Pipeline\MenuRules;
+use Steadhand\Pipeline\MenuWriter;
 
 /**
  * Each negative test primes the object cache by reading the post, term or child, changes the row behind the cache with $wpdb (no cache
@@ -333,17 +335,20 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Hide, the child published behind the cache before the call: the cached copy of the child says draft, the row says publish, and the
-	 * hide is refused as the visible-child rule says. A regression guard, not a proof of a change: the child's status is taken from the
-	 * row (WP_Query builds each post from its table row, not from the cache), so the refusal holds on main too.
+	 * Hide, the child published behind the cache during the hide: the row says publish, and the hide must be refused as the visible-child
+	 * rule says. A guard, not a proof of the fresh query: the rows-only rule also passes here, because the menu-rows cache is not seen
+	 * stale on this path (the hide's own state read clears the terms version the rows cache is keyed on). The moved-in test is the proof.
 	 */
 	public function test_hide_refuses_a_parent_whose_child_was_published_behind_the_cache(): void {
 		$menu   = $this->classic_menu( 'Fresh child ' . wp_generate_password( 6, false ) );
 		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
 		$child  = $this->draft_custom_item( $menu, 'Child', 'https://example.com/child', $parent );
 		$this->menu_agent();
-		get_post( $child );
-		$this->status_behind_cache( $child, 'publish' );
+		$this->prime_menu_rows_during_hide(
+			$this->menu_term( $menu ),
+			$parent,
+			fn() => $this->status_behind_cache( $child, 'publish' )
+		);
 
 		$this->assert_refused( $this->call( $menu, 'hide', $parent ), 'steadhand_refused_has_children' );
 		$this->assertSame( 'publish', $this->raw_row( $parent )->post_status, 'The parent must stay visible.' );
@@ -351,8 +356,8 @@ final class MenuFreshTest extends MenuWriteTestCase {
 
 	/**
 	 * Hide, writer level: the child is published by a hook on the parent's status write, after the ability's check. The writer's tree
-	 * check finds it, puts the parent back to publish and reports a partial failure. A regression guard: the child's status is read from
-	 * the row, so this holds on main too. The fresh parent read in MenuRules::visible_child() is what the moved-child test below proves.
+	 * check finds it, puts the parent back to publish and reports a partial failure. A regression guard: the parent's own status write
+	 * changes the posts' cache version, so the writer's menu read is a fresh query and sees the child as published, on main too.
 	 */
 	public function test_hide_is_put_back_when_a_child_is_published_between_the_check_and_the_write(): void {
 		$menu   = $this->classic_menu( 'Fresh tree ' . wp_generate_password( 6, false ) );
@@ -381,16 +386,19 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Hide, the reverse of the case above: the cached copy of the child says publish, and the row says draft. The hide must succeed. A
-	 * regression guard: the status comes from the row, so this passes on main too.
+	 * Hide, the reverse of the case above: the child is published when the hide starts and the row then says draft. The hide must succeed.
+	 * A guard: the rows-only rule also passes it, for the same reason as the test above.
 	 */
 	public function test_hide_succeeds_when_a_child_is_a_draft_in_the_row_but_published_in_the_cache(): void {
 		$menu   = $this->classic_menu( 'Fresh reverse ' . wp_generate_password( 6, false ) );
 		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
 		$child  = $this->custom_item( $menu, 'Child', 'https://example.com/child', $parent );
 		$this->menu_agent();
-		get_post( $child );
-		$this->status_behind_cache( $child, 'draft' );
+		$this->prime_menu_rows_during_hide(
+			$this->menu_term( $menu ),
+			$parent,
+			fn() => $this->status_behind_cache( $child, 'draft' )
+		);
 
 		$result = $this->call( $menu, 'hide', $parent );
 
@@ -402,7 +410,7 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	 * Hide, the child moved out of the parent behind the cache: the cached parent link of the child still says the parent, but the row
 	 * says the child is at the top level. The hide must succeed. Depends on the fresh parent read in MenuRules::visible_child(): the rows
 	 * list the child under the parent, because the parent link is read through the cache, so without that read the hide is refused.
-	 * This is the one stale read in the child check that the fresh state fixes: the child's status and title were never stale in the rows.
+	 * The child's parent link is read fresh by visible_child(); the rows read it through the object cache.
 	 */
 	public function test_hide_succeeds_when_a_child_was_moved_out_of_the_parent_behind_the_cache(): void {
 		global $wpdb;
@@ -454,6 +462,216 @@ final class MenuFreshTest extends MenuWriteTestCase {
 
 		$this->assert_refused( $this->call( $menu, 'hide', $parent ), 'steadhand_refused_has_children' );
 		$this->assertSame( 'publish', $this->raw_row( $parent )->post_status, 'The parent must stay visible.' );
+	}
+
+	/**
+	 * Hide, the published child is also in another menu. It is under the parent and visible in this menu, so the hide is refused as the
+	 * visible-child rule says. The child has no single menu in its state (fresh_state()'s menu is 0 for an item in several menus), so
+	 * this depends on the membership read from its terms (MenuRules::in_menu()). With the old comparison of the state's menu the child
+	 * is not counted, the parent is hidden, and the child would show at the top level.
+	 */
+	public function test_hide_refuses_a_parent_whose_published_child_is_also_in_another_menu(): void {
+		$menu   = $this->classic_menu( 'Fresh multi ' . wp_generate_password( 6, false ) );
+		$other  = $this->classic_menu( 'Fresh other ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		$child  = $this->custom_item( $menu, 'Child', 'https://example.com/child', $parent );
+		wp_set_object_terms( $child, array( $menu, $other ), 'nav_menu' );
+		$this->menu_agent();
+
+		$this->assert_refused( $this->call( $menu, 'hide', $parent ), 'steadhand_refused_has_children' );
+		$this->assertSame( 'publish', $this->raw_row( $parent )->post_status, 'The parent must stay visible.' );
+	}
+
+	/** The most queries a hide of a parent with 20 draft children may run. Measured before and after the change; see the report. */
+	private const HIDE_QUERY_BOUND = 100;
+
+	/**
+	 * Hide of a parent with 20 draft children: the children are not visible, so none needs its own state read. The call's queries are
+	 * counted and must stay under HIDE_QUERY_BOUND, which the per-child reads of the earlier rule exceeded.
+	 */
+	public function test_hiding_a_parent_with_draft_children_runs_a_bounded_number_of_queries(): void {
+		global $wpdb;
+
+		$menu   = $this->classic_menu( 'Fresh count ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		for ( $i = 1; $i <= 20; ++$i ) {
+			$this->draft_custom_item( $menu, "Draft $i", "https://example.com/draft-$i", $parent );
+		}
+		$this->menu_agent();
+
+		$before = $wpdb->num_queries;
+		$result = $this->call( $menu, 'hide', $parent );
+		$count  = $wpdb->num_queries - $before;
+
+		$this->assertIsArray( $result, 'The hide must succeed: no child is visible.' );
+		$this->assertLessThan( self::HIDE_QUERY_BOUND, $count, "The hide ran $count queries." );
+	}
+
+	/**
+	 * Rename to an empty title, writer level: the linked post is published when the ability checks, and a hook makes it a draft during
+	 * the writer's own read of the item (MenuWriter::current()). The writer repeats the link check for an empty title, so the rename is
+	 * refused and the stored title stays. Without that repeat the empty title would be stored. Depends on the writer's closure in
+	 * UpdateMenu::update().
+	 */
+	public function test_rename_to_an_empty_title_is_refused_when_the_linked_post_is_unpublished_during_the_writers_read(): void {
+		$menu = $this->classic_menu( 'Fresh writer rename ' . wp_generate_password( 6, false ) );
+		$post = $this->admin_post( array( 'post_title' => 'Writer rename page' ) );
+		$item = $this->post_item( $menu, $post, 'Stored title' );
+		$this->menu_agent();
+		get_post( $post );
+		$this->unpublish_in_writer_read( $item, $post );
+
+		$this->assert_generic( $this->rename( $menu, $item, '' ) );
+		$this->assertSame( 'Stored title', $this->raw_row( $item )->post_title, 'The title must not change.' );
+	}
+
+	/**
+	 * Show, writer level: the linked post is published when the ability checks, and a hook makes it a draft during the writer's own read
+	 * of the item. The writer repeats the link check on the fresh target, so the show is refused and the item stays hidden. Depends on the
+	 * link check in the show closure of UpdateMenu::show().
+	 */
+	public function test_show_is_refused_when_the_linked_post_is_unpublished_during_the_writers_read(): void {
+		$menu = $this->classic_menu( 'Fresh writer show ' . wp_generate_password( 6, false ) );
+		$post = $this->admin_post( array( 'post_title' => 'Writer show page' ) );
+		$item = $this->post_item( $menu, $post );
+		$this->menu_agent();
+		$this->assertIsArray( $this->call( $menu, 'hide', $item ) );
+		get_post( $post );
+		$this->unpublish_in_writer_read( $item, $post );
+
+		$this->assert_generic( $this->call( $menu, 'show', $item ) );
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+	}
+
+	/**
+	 * Add, the linked post is unpublished after the ability has checked it and before the writer's check, by a hook on the menu's item
+	 * query (the rows read in execute(), which runs with the query filters off, but still fires pre_get_posts). With the writer's fresh
+	 * read the add is refused and no item is created. Without that read the writer checks the cached publish, inserts the item, and
+	 * leaves it hidden. Depends on the refresh in the add closure of UpdateMenu::add().
+	 */
+	public function test_add_creates_no_item_when_the_post_is_unpublished_during_the_menus_read(): void {
+		$menu = $this->classic_menu( 'Fresh rows add ' . wp_generate_password( 6, false ) );
+		$post = $this->admin_post( array( 'post_title' => 'Rows add page' ) );
+		$this->menu_agent();
+		get_post( $post );
+
+		$done = false;
+		$this->on(
+			'pre_get_posts',
+			function ( \WP_Query $query ) use ( $post, &$done ): void {
+				if ( ! $done && 'nav_menu_item' === $query->get( 'post_type' ) && $this->called_from_execute() ) {
+					$done = true;
+					$this->status_behind_cache( $post, 'draft' );
+				}
+			},
+			10,
+			1
+		);
+		$before = $this->item_count();
+
+		$this->assert_generic( $this->add_post( $menu, $post ) );
+		$this->assertTrue( $done, 'The hook must have run during the menu read.' );
+		$this->assertSame( $before, $this->item_count(), 'A refused add must create no item.' );
+	}
+
+	/**
+	 * Show, the stored taxonomy: the item stores category, and the object it links to is a tag term. The term exists, but not in the
+	 * taxonomy the item stores, so the link is not published and the show is refused. Depends on get_term() being given the stored
+	 * taxonomy in UpdateMenu::link_is_published(); without it the tag is found and the show succeeds.
+	 */
+	public function test_show_is_refused_when_the_linked_term_exists_only_in_another_taxonomy(): void {
+		$menu = $this->classic_menu( 'Fresh taxonomy ' . wp_generate_password( 6, false ) );
+		$tag  = wp_insert_term( 'Fresh tag ' . wp_generate_password( 6, false ), 'post_tag' );
+		$this->assertIsArray( $tag, 'The tag fixture must be created.' );
+		$item = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'taxonomy',
+				'menu-item-object'    => 'category',
+				'menu-item-object-id' => (int) $tag['term_id'],
+				'menu-item-status'    => 'publish',
+			)
+		);
+		$this->menu_agent();
+		$this->assertIsArray( $this->call( $menu, 'hide', $item ) );
+
+		$this->assert_refused( $this->call( $menu, 'show', $item ), 'steadhand_refused_link_target' );
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+	}
+
+	/**
+	 * Caches the menu's rows during the hide's own state read, then runs $change. The hook is on clean_object_term_cache, which fires during
+	 * the ability's snapshot, before the call reads the rows. Measured: the rows read afterwards is not stale, so the rows-only rule passes
+	 * the tests that use this helper. The helper is kept as a path that exercises the hide with a change made during it.
+	 *
+	 * @param \WP_Term $menu      The menu.
+	 * @param int      $parent_id The parent item the hide is for.
+	 * @param callable $change    Makes the change behind the cache.
+	 */
+	private function prime_menu_rows_during_hide( \WP_Term $menu, int $parent_id, callable $change ): void {
+		$done = false;
+		$this->on(
+			'clean_object_term_cache',
+			function ( mixed $object_ids ) use ( $menu, $parent_id, $change, &$done ): void {
+				if ( ! $done && in_array( $parent_id, array_map( 'intval', (array) $object_ids ), true ) ) {
+					$done = true;
+					MenuRules::items_raw( $menu );
+					$change();
+				}
+			},
+			10,
+			2
+		);
+	}
+
+	/**
+	 * Makes the linked post a draft behind the cache during the writer's own read of the item, once. The hook is on clean_post_cache and
+	 * acts only when the cleaning comes from MenuWriter::current(), which reads the item fresh before its checks.
+	 *
+	 * @param int $item The menu item.
+	 * @param int $post The item's linked post.
+	 */
+	private function unpublish_in_writer_read( int $item, int $post ): void {
+		$done = false;
+		$this->on(
+			'clean_post_cache',
+			function ( int $post_id ) use ( $item, $post, &$done ): void {
+				if ( ! $done && $item === $post_id && $this->called_from_writer_current() ) {
+					$done = true;
+					$this->status_behind_cache( $post, 'draft' );
+				}
+			},
+			10,
+			1
+		);
+	}
+
+	/**
+	 * Whether the code running is inside MenuWriter::current(), per the call stack.
+	 */
+	private function called_from_writer_current(): bool {
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- A test helper that reads the call stack.
+			if ( isset( $frame['class'], $frame['function'] ) && MenuWriter::class === $frame['class'] && 'current' === $frame['function'] ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether the code running is inside UpdateMenu::execute(), per the call stack. The pipeline's guardrail reads run before execute(),
+	 * so a hook limited to this stack acts on the menu read the ability's own execute makes, and on no earlier read.
+	 */
+	private function called_from_execute(): bool {
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- A test helper that reads the call stack.
+			if ( isset( $frame['class'], $frame['function'] ) && UpdateMenu::class === $frame['class'] && 'execute' === $frame['function'] ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
