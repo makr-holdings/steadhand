@@ -1260,6 +1260,10 @@ final class UpdateMenu extends Ability {
 		}
 
 		$rows = MenuRules::items_fresh( $menu );
+		if ( count( $rows ) > MenuRules::MAX_ITEMS ) {
+			return null;
+		}
+
 		$item = (int) $input['item'];
 		$plan = MenuRules::plan_move( $rows, $item, (int) $input['parent'], (int) $input['after'] );
 		if ( null !== $plan['refusal'] || count( $plan['orders'] ) > MenuRules::MAX_MOVE_ROWS ) {

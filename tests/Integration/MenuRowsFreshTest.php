@@ -155,6 +155,10 @@ final class MenuRowsFreshTest extends MenuWriteTestCase {
 	 * Add under a parent whose stored chain is too deep for a new level, changed behind the cache. The cache says the parent is at the
 	 * top level, so the rows would allow the add; the stored chain (four levels above the parent, so the new item would be the fifth)
 	 * refuses it. Depends on the depth check in UpdateMenu::add(), which reads the rows.
+	 *
+	 * What this distinguishes: the parent's own link is the row that changed. The writer's parent-state comparison reads that row fresh and
+	 * already refuses a changed parent (steadhand_refused_content_changed), with or without the fix. So this test tells the two apart
+	 * only by the refusal code, which is the ability's menu-depth code with the fix. The ancestor form below is the real proof.
 	 */
 	public function test_add_refuses_a_parent_whose_chain_is_too_deep_behind_the_cache(): void {
 		$menu   = $this->classic_menu( 'Rows depth add ' . wp_generate_password( 6, false ) );
@@ -241,6 +245,10 @@ final class MenuRowsFreshTest extends MenuWriteTestCase {
 	 * Move under a new parent whose stored chain is too deep, changed behind the cache. The item and its subtree would be deeper than
 	 * four levels there; the rows, which say the parent is at the top level, would allow it. Depends on the depth in MenuRules::plan_move(),
 	 * which reads the rows.
+	 *
+	 * What this distinguishes: the new parent's own link is the row that changed, and the move's state comparison reads the new parent
+	 * fresh, so without the fix this is refused as steadhand_refused_content_changed too. The test tells the two apart only by the
+	 * refusal code. The writer's plan read is proved by test_writer_move_refuses_a_plan_that_became_too_deep_after_the_ability_read.
 	 */
 	public function test_move_refuses_a_new_parent_whose_chain_is_too_deep_behind_the_cache(): void {
 		$menu   = $this->classic_menu( 'Rows depth move ' . wp_generate_password( 6, false ) );
@@ -269,6 +277,10 @@ final class MenuRowsFreshTest extends MenuWriteTestCase {
 	 * Move under one of the item's own descendants, which became its child behind the cache. The rows call the new parent a top-level
 	 * item, so they allow the move, which would make a loop of two items. The stored link refuses it (invalid input), and nothing changes.
 	 * Depends on the cycle check in MenuRules::plan_move(), which reads the rows.
+	 *
+	 * What this distinguishes: the new parent's own link changed, and the move's state comparison reads that row fresh, so without the
+	 * fix this is refused as steadhand_refused_content_changed too. The test tells the two apart only by the refusal code
+	 * (steadhand_invalid_input). The cycle is not rejected by the writer's plan read here; the state check comes first.
 	 */
 	public function test_move_refuses_a_new_parent_that_became_its_child_behind_the_cache(): void {
 		$menu    = $this->classic_menu( 'Rows cycle move ' . wp_generate_password( 6, false ) );
@@ -604,5 +616,185 @@ final class MenuRowsFreshTest extends MenuWriteTestCase {
 		);
 
 		$this->assert_refused( $result, 'steadhand_update_partial' );
+	}
+
+	/**
+	 * Add under a parent whose ANCESTOR was re-parented deeper behind the cache. The parent's own row does not change, so the writer's
+	 * parent-state comparison passes, and only the ability's depth check on fresh rows refuses the add. Without the fix the cached
+	 * parent link of the ancestor keeps the parent at depth 2, the add goes through, and the item is inserted four levels too deep.
+	 * This is the real proof for the depth check: it fails when the ability reads items_raw().
+	 */
+	public function test_add_refuses_a_parent_whose_ancestor_was_re_parented_behind_the_cache(): void {
+		$menu   = $this->classic_menu( 'Rows ancestor add ' . wp_generate_password( 6, false ) );
+		$deep   = $this->chain( $menu, 3 );
+		$top    = $this->custom_item( $menu, 'Top', 'https://example.com/top' );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent', $top );
+		MenuRules::items_raw( $this->menu_term( $menu ) );
+		$this->parent_behind_cache( $top, $deep );
+		$before = $this->item_count();
+		$this->menu_agent();
+
+		$result = $this->call(
+			array(
+				'menu'   => $menu,
+				'op'     => 'add',
+				'type'   => 'custom',
+				'url'    => 'https://example.com/new',
+				'title'  => 'New',
+				'parent' => $parent,
+			)
+		);
+
+		$this->assert_refused( $result, 'steadhand_refused_menu_depth' );
+		$this->assertSame( $before, $this->item_count(), 'A refused add must create no item.' );
+	}
+
+	/**
+	 * Writer, add: the ancestor of the parent is re-parented deeper after the ability's read and before the writer's. The writer's own
+	 * fresh rows say the new level is too deep, and it refuses with the changed code. Without the writer's depth check the parent state
+	 * still matches and the item is inserted. Fails when the depth check is removed from MenuWriter::add().
+	 */
+	public function test_writer_add_refuses_when_an_ancestor_was_re_parented_after_the_ability_read(): void {
+		$menu   = $this->classic_menu( 'Rows writer ancestor add ' . wp_generate_password( 6, false ) );
+		$deep   = $this->chain( $menu, 3 );
+		$top    = $this->custom_item( $menu, 'Top', 'https://example.com/top' );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent', $top );
+		MenuRules::items_raw( $this->menu_term( $menu ) );
+		$before = $this->item_count();
+		$this->menu_agent();
+		$this->change_at_writer_read( 'add', 1, fn() => $this->parent_behind_cache( $top, $deep ) );
+
+		$result = $this->call(
+			array(
+				'menu'   => $menu,
+				'op'     => 'add',
+				'type'   => 'custom',
+				'url'    => 'https://example.com/new',
+				'title'  => 'New',
+				'parent' => $parent,
+			)
+		);
+
+		$this->assert_refused( $result, 'steadhand_refused_content_changed' );
+		$this->assertSame( $before, $this->item_count(), 'A refused add must create no item.' );
+	}
+
+	/**
+	 * Writer, add: the parent becomes an orphan (not yet saved to a menu) after the ability's read and before the writer's. The writer's
+	 * fresh rows show the mark and refuse with the changed code. Without the writer's orphan check the parent state still matches and the
+	 * item is inserted. Fails when the orphan check is removed from MenuWriter::add().
+	 */
+	public function test_writer_add_refuses_when_the_parent_became_an_orphan_after_the_ability_read(): void {
+		$menu   = $this->classic_menu( 'Rows writer orphan add ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		MenuRules::items_raw( $this->menu_term( $menu ) );
+		$before = $this->item_count();
+		$this->menu_agent();
+		$this->change_at_writer_read( 'add', 1, fn() => $this->meta_behind_cache( $parent, MenuRules::ORPHANED_META, '1' ) );
+
+		$result = $this->call(
+			array(
+				'menu'   => $menu,
+				'op'     => 'add',
+				'type'   => 'custom',
+				'url'    => 'https://example.com/new',
+				'title'  => 'New',
+				'parent' => $parent,
+			)
+		);
+
+		$this->assert_refused( $result, 'steadhand_refused_content_changed' );
+		$this->assertSame( $before, $this->item_count(), 'A refused add must create no item.' );
+	}
+
+	/**
+	 * Writer, show: the item's parent link is changed into a loop after the ability's read and before the writer's show check. The
+	 * writer's fresh rows give the item no depth and it refuses with the changed code; the item stays a draft. Without the writer's show
+	 * check the write goes ahead, and the tree check after it sees a visible parent and keeps the loop. Fails when the depth check is
+	 * removed from MenuWriter::set_status() for a publish.
+	 */
+	public function test_writer_show_refuses_when_the_parent_chain_loops_after_the_ability_read(): void {
+		$menu   = $this->classic_menu( 'Rows writer loop show ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		$child  = $this->custom_item( $menu, 'Child', 'https://example.com/child', $parent );
+		$this->menu_agent();
+		$this->assertIsArray(
+			$this->call(
+				array(
+					'menu' => $menu,
+					'op'   => 'hide',
+					'item' => $child,
+				)
+			),
+			'The child fixture must be hidden by Steadhand.'
+		);
+		MenuRules::items_raw( $this->menu_term( $menu ) );
+		$this->change_at_writer_read( 'set_status', 1, fn() => $this->parent_behind_cache( $parent, $child ) );
+
+		$result = $this->call(
+			array(
+				'menu' => $menu,
+				'op'   => 'show',
+				'item' => $child,
+			)
+		);
+
+		$this->assert_refused( $result, 'steadhand_refused_content_changed' );
+		$this->assertSame( 'draft', $this->raw_row( $child )->post_status, 'The child must stay hidden.' );
+	}
+
+	/**
+	 * Cap: items_fresh() returns at most MAX_ITEMS + 1 rows, so a menu of MAX_ITEMS + 2 items is read as MAX_ITEMS + 1. Fails when the
+	 * query is not capped (the posts_per_page of MAX_ITEMS + 1 is what keeps the read bounded).
+	 */
+	public function test_items_fresh_returns_at_most_max_items_plus_one_rows(): void {
+		$menu = $this->classic_menu( 'Rows cap read ' . wp_generate_password( 6, false ) );
+		for ( $i = 1; $i <= MenuRules::MAX_ITEMS + 2; ++$i ) {
+			$this->custom_item( $menu, "Item $i", "https://example.com/cap-$i" );
+		}
+
+		$this->assertCount( MenuRules::MAX_ITEMS + 1, MenuRules::items_fresh( $this->menu_term( $menu ) ) );
+	}
+
+	/**
+	 * Cap, a guard: a menu of MAX_ITEMS + 1 items is refused as too large by add and by move, and nothing is created or moved. It passes
+	 * without the cap too, because the count check sees the full menu and refuses; test_items_fresh_returns_at_most_max_items_plus_one_rows
+	 * is the proof of the cap.
+	 */
+	public function test_add_and_move_are_refused_as_too_large_above_the_cap(): void {
+		$menu  = $this->classic_menu( 'Rows cap refuse ' . wp_generate_password( 6, false ) );
+		$first = 0;
+		for ( $i = 1; $i <= MenuRules::MAX_ITEMS + 1; ++$i ) {
+			$id = $this->custom_item( $menu, "Item $i", "https://example.com/refuse-$i" );
+			if ( 1 === $i ) {
+				$first = $id;
+			}
+		}
+		$before = $this->item_count();
+		$this->menu_agent();
+
+		$added = $this->call(
+			array(
+				'menu'  => $menu,
+				'op'    => 'add',
+				'type'  => 'custom',
+				'url'   => 'https://example.com/new',
+				'title' => 'New',
+			)
+		);
+		$this->assert_refused( $added, 'steadhand_refused_menu_too_large' );
+
+		$moved = $this->call(
+			array(
+				'menu'   => $menu,
+				'op'     => 'move',
+				'item'   => $first,
+				'parent' => 0,
+				'after'  => 0,
+			)
+		);
+		$this->assert_refused( $moved, 'steadhand_refused_menu_too_large' );
+
+		$this->assertSame( $before, $this->item_count(), 'A refused call must create no item.' );
 	}
 }
