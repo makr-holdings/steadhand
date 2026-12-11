@@ -33,6 +33,12 @@ defined( 'ABSPATH' ) || exit;
 final class UpdateOption extends Ability {
 
 	/**
+	 * What the change log keeps in place of the value and expected of a call that names an option the allowlist does not hold (see
+	 * log_input()). Untranslated: it is stored data, not display text.
+	 */
+	private const NOT_LOGGED = '[not logged: the option is not allowed]';
+
+	/**
 	 * Whether the snapshot of the option before this call could not be saved, so the change log says so (set by snapshot()).
 	 *
 	 * @var bool
@@ -249,6 +255,31 @@ final class UpdateOption extends Ability {
 			'type' => 'option',
 			'id'   => 0,
 		);
+	}
+
+	/**
+	 * The input kept in the change log. For an option on the allowlist as it is now, the input is kept unchanged: the sent value is display
+	 * text and the change log keeps it. For any other call (the name is missing, not a string, or not on the allowlist, which is also how a
+	 * refused call with a name the site does not allow arrives), value and expected are replaced by one fixed marker, whatever their type,
+	 * because the value of an option the site does not allow may be a credential. Every other key is kept as sent. The input is raw on a
+	 * refused call, so this reads only what it needs and never throws or emits a notice.
+	 *
+	 * @param array<string, mixed> $input Prepared input, or the input as sent.
+	 * @return array<string, mixed>
+	 */
+	public function log_input( array $input ): array {
+		$name = $input['option'] ?? null;
+		if ( is_string( $name ) && array_key_exists( $name, OptionRules::allowed() ) ) {
+			return $input;
+		}
+
+		foreach ( array( 'value', 'expected' ) as $key ) {
+			if ( array_key_exists( $key, $input ) ) {
+				$input[ $key ] = self::NOT_LOGGED;
+			}
+		}
+
+		return $input;
 	}
 
 	/**
