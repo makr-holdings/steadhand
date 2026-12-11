@@ -131,6 +131,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 = Unreleased =
 * Security: update-menu reads each menu item's parent link and orphan mark from the database before it decides on them or writes, so a change made behind the object cache is seen.
+* Security: update-menu show of a post link applies the same rule as add: the post must also be readable by the agent and of an allowed type, not only published.
 
 = 0.5.4 =
 * Security: trash-post reads the front page, posts page, privacy policy page, sticky posts and attachment-page settings from the database before its checks. The writer of update-post, edit-blocks, restore-post and the undo of a text change reloads the attachment-pages setting once, when its live-children check runs; a trash reloads it twice. The permission checks read the cached value and the writer's check decides. A write that reaches neither check reads nothing extra. The undo of a featured image, and set-featured-image, also read the image's parent from the database, so a trashed parent is refused.

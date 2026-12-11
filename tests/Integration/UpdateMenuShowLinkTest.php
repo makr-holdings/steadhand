@@ -1,0 +1,394 @@
+<?php
+/**
+ * Tests for the link check of steadhand/update-menu's show: a post link is shown only when its post passes the rule add applies (made
+ * fresh, published, readable by the agent, of an allowed type). Negative tests come first. Each refusal has one code, and the item
+ * stays hidden.
+ *
+ * @package Steadhand
+ */
+
+declare( strict_types=1 );
+
+namespace Steadhand\Tests\Integration;
+
+use Steadhand\Capabilities;
+use Steadhand\Pipeline\MenuWriter;
+
+/**
+ * Each test runs the ability through the pipeline, as a dedicated agent with steadhand_menus and steadhand_publish. The items are hidden
+ * by the ability's own hide, so the hide is recorded as a Steadhand hide and show gets as far as the link check.
+ */
+final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
+
+	/**
+	 * A post type registered with map_meta_cap on. It is not in the default allowed list (post and page), so PostTypes::is_allowed() rejects
+	 * it. Inside a call MetaCaps also denies read_post for it, so two layers refuse it; this test does not isolate the allowed-type rule.
+	 */
+	private const TYPE_NOT_ALLOWED = 'sh_show_link_nope';
+
+	/**
+	 * How many times wp_delete_post() ran.
+	 *
+	 * @var int
+	 */
+	private int $deletes = 0;
+
+	/**
+	 * How many times the menu was announced (wp_update_nav_menu fired).
+	 *
+	 * @var int
+	 */
+	private int $announced = 0;
+
+	/**
+	 * Counts permanent deletes and announcements, which the tests read.
+	 */
+	protected function setUp(): void {
+		parent::setUp();
+		$this->on(
+			'before_delete_post',
+			function (): void {
+				++$this->deletes;
+			},
+			10,
+			2
+		);
+		$this->on(
+			'wp_update_nav_menu',
+			function (): void {
+				++$this->announced;
+			},
+			10,
+			2
+		);
+	}
+
+	/**
+	 * Unregisters the test post type and checks that no permanent delete happened in the test.
+	 */
+	protected function tearDown(): void {
+		if ( post_type_exists( self::TYPE_NOT_ALLOWED ) ) {
+			unregister_post_type( self::TYPE_NOT_ALLOWED );
+		}
+		$this->assertSame( 0, $this->deletes, 'update-menu must never call wp_delete_post().' );
+		parent::tearDown();
+	}
+
+	/**
+	 * Makes the current user a menu agent.
+	 */
+	private function menu_agent(): int {
+		return $this->act_as_agent(
+			array(
+				Capabilities::MENUS   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+	}
+
+	/**
+	 * A call of the ability for a hide or a show.
+	 *
+	 * @param int    $menu The menu.
+	 * @param string $op   The operation.
+	 * @param int    $item The item.
+	 * @return mixed
+	 */
+	private function call( int $menu, string $op, int $item ): mixed {
+		return $this->execute_ability(
+			self::UPDATE,
+			array(
+				'kind' => 'classic',
+				'menu' => $menu,
+				'op'   => $op,
+				'item' => $item,
+			)
+		);
+	}
+
+	/**
+	 * A published post link to a post, in a classic menu. The link is created as the current user (the administrator), then the current
+	 * user becomes the menu agent and hides it, so the hide is a Steadhand hide. Returns the item's ID.
+	 *
+	 * @param int $menu The menu.
+	 * @param int $post The linked post.
+	 */
+	private function hidden_post_link( int $menu, int $post ): int {
+		$item = wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => get_post_type( $post ),
+				'menu-item-object-id' => $post,
+				'menu-item-status'    => 'publish',
+			)
+		);
+		$this->assertIsInt( $item, 'The post link fixture must be created.' );
+		$this->menu_agent();
+		$this->assertIsArray( $this->call( $menu, 'hide', $item ), 'The hide that precedes the show must succeed.' );
+
+		return $item;
+	}
+
+	/**
+	 * Denies read_post on one post, for every user, while $on is true. The filter is removed in tearDown().
+	 *
+	 * @param int  $post The post.
+	 * @param bool $on   Whether the denial is on at the moment.
+	 */
+	private function deny_read_of( int $post, bool &$on ): void {
+		$this->on(
+			'map_meta_cap',
+			static function ( array $caps, string $cap, int $user_id, array $args ) use ( $post, &$on ): array {
+				if ( $on && 'read_post' === $cap && (int) ( $args[0] ?? 0 ) === $post ) {
+					return array( 'do_not_allow' );
+				}
+
+				return $caps;
+			},
+			10,
+			4
+		);
+	}
+
+	/**
+	 * Runs $work with $GLOBALS['post'] set to a page, and restores the global afterwards, whatever $work does.
+	 *
+	 * @param int      $page The page to set as the global post.
+	 * @param callable $work The work.
+	 */
+	private function with_global_post( int $page, callable $work ): void {
+		$had             = array_key_exists( 'post', $GLOBALS );
+		$before          = $had ? $GLOBALS['post'] : null;
+		$GLOBALS['post'] = get_post( $page ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A test sets the global post, which get_post( 0 ) would return.
+		try {
+			$work();
+		} finally {
+			if ( $had ) {
+				$GLOBALS['post'] = $before; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the global the test changed.
+			} else {
+				unset( $GLOBALS['post'] );
+			}
+		}
+	}
+
+	/**
+	 * A hidden post link whose stored object ID is 0, with another published, readable page as the global $post. get_post( 0 ) would
+	 * return that page, so the show must refuse before any read. The item stays draft and nothing is written.
+	 */
+	public function test_show_refuses_a_post_link_with_object_id_zero_while_a_global_post_is_set(): void {
+		$menu  = $this->classic_menu( 'Show zero ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Global page' ) );
+		$other = $this->admin_post( array( 'post_title' => 'Linked page' ) );
+		$item  = $this->hidden_post_link( $menu, $other );
+		update_post_meta( $item, '_menu_item_object_id', '0' );
+		$this->menu_agent();
+		$announced = $this->announced;
+		$modified  = get_post( $item )->post_modified_gmt;
+
+		$this->with_global_post(
+			$post,
+			function () use ( $menu, $item, $announced, $modified ): void {
+				$this->assert_refused( $this->call( $menu, 'show', $item ), 'steadhand_refused_link_target' );
+				$this->assertSame( $announced, $this->announced, 'A refused show must not announce the menu.' );
+				$this->assertSame( $modified, get_post( $item )->post_modified_gmt, 'A refused show must not save the item.' );
+			}
+		);
+
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+	}
+
+	/**
+	 * An update to an empty title on a published post link whose stored object ID is 0, with another published, readable page as the
+	 * global $post. An empty title is allowed only where the link passes the post rule, so the update is refused and the stored title
+	 * stays as it was.
+	 */
+	public function test_update_to_an_empty_title_refuses_a_post_link_with_object_id_zero_while_a_global_post_is_set(): void {
+		$menu  = $this->classic_menu( 'Update zero ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Global page' ) );
+		$other = $this->admin_post( array( 'post_title' => 'Linked page' ) );
+		$item  = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => 'post',
+				'menu-item-object-id' => $other,
+				'menu-item-title'     => 'Stored title',
+				'menu-item-status'    => 'publish',
+			)
+		);
+		update_post_meta( $item, '_menu_item_object_id', '0' );
+		$this->menu_agent();
+		$stored = $this->raw_row( $item )->post_title;
+
+		$this->with_global_post(
+			$post,
+			function () use ( $menu, $item ): void {
+				$this->assert_refused(
+					$this->execute_ability(
+						self::UPDATE,
+						array(
+							'kind'  => 'classic',
+							'menu'  => $menu,
+							'op'    => 'update',
+							'item'  => $item,
+							'title' => '',
+						)
+					),
+					'steadhand_refused_link_target'
+				);
+			}
+		);
+
+		$this->assertSame( $stored, $this->raw_row( $item )->post_title, 'The stored title must not change.' );
+		$this->assertSame( 'publish', $this->raw_row( $item )->post_status );
+	}
+
+	/**
+	 * A post link to a published post of a type that is not allowed, hidden by the agent. PostTypes::is_allowed() rejects the type, and
+	 * MetaCaps also denies read_post for it inside the call, so two layers refuse it. The test checks the outcome, not which layer: the
+	 * show is refused with the one link refusal, and the item stays hidden with nothing changed.
+	 */
+	public function test_show_refuses_a_post_of_a_type_that_is_not_allowed_and_changes_nothing(): void {
+		register_post_type(
+			self::TYPE_NOT_ALLOWED,
+			array(
+				'public'       => true,
+				'map_meta_cap' => true,
+				'supports'     => array( 'title', 'editor' ),
+			)
+		);
+		$post      = (int) self::factory()->post->create(
+			array(
+				'post_type'   => self::TYPE_NOT_ALLOWED,
+				'post_status' => 'publish',
+				'post_author' => $this->admin_id(),
+				'post_title'  => 'Not an allowed type',
+			)
+		);
+		$menu      = $this->classic_menu( 'Show type ' . wp_generate_password( 6, false ) );
+		$item      = $this->hidden_post_link( $menu, $post );
+		$announced = $this->announced;
+		$modified  = get_post( $item )->post_modified_gmt;
+
+		$this->assert_refused( $this->call( $menu, 'show', $item ), 'steadhand_refused_link_target' );
+
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+		$this->assertSame( $announced, $this->announced, 'A refused show must not announce the menu.' );
+		$this->assertSame( $modified, get_post( $item )->post_modified_gmt, 'A refused show must not save the item.' );
+		$this->assertSame( 'publish', $this->raw_row( $post )->post_status, 'The linked post must be untouched.' );
+	}
+
+	/**
+	 * A post link to a published, allowed post that the agent may not read (read_post is denied by a filter from before the show). Add
+	 * would refuse the same post. The show is refused with the one link refusal, and the item stays hidden.
+	 */
+	public function test_show_refuses_a_published_post_the_agent_may_not_read_and_changes_nothing(): void {
+		$menu = $this->classic_menu( 'Show read ' . wp_generate_password( 6, false ) );
+		$post = $this->admin_post( array( 'post_title' => 'Not readable by the agent' ) );
+		$item = $this->hidden_post_link( $menu, $post );
+		$on   = true;
+		$this->deny_read_of( $post, $on );
+		$announced = $this->announced;
+		$modified  = get_post( $item )->post_modified_gmt;
+
+		$this->assert_refused( $this->call( $menu, 'show', $item ), 'steadhand_refused_link_target' );
+
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+		$this->assertSame( $announced, $this->announced, 'A refused show must not announce the menu.' );
+		$this->assertSame( $modified, get_post( $item )->post_modified_gmt, 'A refused show must not save the item.' );
+	}
+
+	/**
+	 * The writer's own link check, on its fresh read. The link passes the ability's check in show(), and read_post is denied for the
+	 * linked post during the writer's read of the item (MenuWriter::current()), so the closure that the writer runs before the write
+	 * refuses. The writer's refusal is the generic steadhand_forbidden, as for any object the writer's check rejects, and the item stays
+	 * hidden.
+	 *
+	 * Depends on the link check in the closure passed to MenuWriter::set_status() in UpdateMenu::show(): the line
+	 * "&& $this->link_is_published( $item_id )". Without that line the show is written and the test fails.
+	 */
+	public function test_show_is_refused_when_the_linked_post_becomes_unreadable_during_the_writers_read(): void {
+		$menu = $this->classic_menu( 'Show writer ' . wp_generate_password( 6, false ) );
+		$post = $this->admin_post( array( 'post_title' => 'Readable at the first check' ) );
+		$item = $this->hidden_post_link( $menu, $post );
+
+		$on   = false;
+		$done = false;
+		$this->deny_read_of( $post, $on );
+		$this->on(
+			'clean_post_cache',
+			function ( int $post_id ) use ( $item, &$on, &$done ): void {
+				if ( ! $done && $item === $post_id && $this->called_from_writer_current() ) {
+					$done = true;
+					$on   = true;
+				}
+			},
+			10,
+			1
+		);
+
+		$this->assert_generic( $this->call( $menu, 'show', $item ) );
+
+		$this->assertTrue( $done, 'The denial must have been switched on during the writer\'s read.' );
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+	}
+
+	/**
+	 * Positive control: a published post the agent can read, of an allowed type, is shown, and the change is written.
+	 */
+	public function test_show_publishes_a_published_readable_post_link(): void {
+		$menu = $this->classic_menu( 'Show ok ' . wp_generate_password( 6, false ) );
+		$post = $this->admin_post( array( 'post_title' => 'Readable page' ) );
+		$item = $this->hidden_post_link( $menu, $post );
+
+		$output = $this->call( $menu, 'show', $item );
+
+		$this->assertIsArray( $output );
+		$this->assertTrue( $output['changed'] );
+		$this->assertSame( 'publish', $this->raw_row( $item )->post_status );
+	}
+
+	/**
+	 * Taxonomy link, unchanged: a hidden category link whose term exists is shown. The link check for a taxonomy item is the term check,
+	 * which the new post rule does not touch.
+	 */
+	public function test_show_publishes_a_taxonomy_link_whose_term_exists(): void {
+		$menu = $this->classic_menu( 'Show term ' . wp_generate_password( 6, false ) );
+		$term = wp_insert_term( 'Show category ' . wp_generate_password( 6, false ), 'category' );
+		$this->assertIsArray( $term, 'The term fixture must be created.' );
+		$item = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'taxonomy',
+				'menu-item-object'    => 'category',
+				'menu-item-object-id' => (int) $term['term_id'],
+				'menu-item-status'    => 'publish',
+			)
+		);
+		$this->menu_agent();
+		$this->assertIsArray( $this->call( $menu, 'hide', $item ) );
+
+		$output = $this->call( $menu, 'show', $item );
+
+		$this->assertIsArray( $output );
+		$this->assertTrue( $output['changed'] );
+		$this->assertSame( 'publish', $this->raw_row( $item )->post_status );
+	}
+
+	/**
+	 * Whether the code running is inside MenuWriter::current(), per the call stack.
+	 */
+	private function called_from_writer_current(): bool {
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- A test helper that reads the call stack.
+			if ( isset( $frame['class'], $frame['function'] ) && MenuWriter::class === $frame['class'] && 'current' === $frame['function'] ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+}
