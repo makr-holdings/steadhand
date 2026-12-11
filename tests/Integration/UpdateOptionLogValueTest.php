@@ -16,6 +16,8 @@ use Steadhand\Log\Schema;
 
 /**
  * Most tests are negative. A planted value is unique, so a search for it finds nothing unless a stored row or output holds it.
+ * The data-provider cases call the ability's callbacks directly (the harness in PostWriteTestCase), not over MCP; the MCP
+ * end-to-end cases are in UpdateOptionMcpLogTest.
  */
 final class UpdateOptionLogValueTest extends OptionTestCase {
 
@@ -235,8 +237,9 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 
 	/**
 	 * Positive and negative: while the steadhand_allowed_options filter allows an option, log_input() keeps its value. After the filter
-	 * is removed, the same input stores the marker. (The ability's schema is built at registration, so a call through the tool cannot
-	 * use a name a filter added later in the same request; log_input() reads the allowlist as it is now.)
+	 * is removed, the same input stores the marker. Core checks a call against the input schema built at registration, so a name a
+	 * filter adds after registration is refused by core before Steadhand runs. Steadhand's own prepare_input() checks the schema as it is
+	 * now, and log_input() reads the allowlist as it is now. This test calls log_input() directly, so it does not depend on core.
 	 */
 	public function test_a_filter_allowed_option_keeps_its_value_until_the_filter_is_removed(): void {
 		$name    = 'fixture_site_motto';
