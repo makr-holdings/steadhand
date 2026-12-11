@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.4
+Stable tag: 0.5.5
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.5 =
 * Security: update-menu reads each menu item's parent link and orphan mark from the database before it decides on them or writes, so a change made behind the object cache is seen.
 * Security: update-menu show of a post link applies the same rule as add: the post must also be readable by the agent and of an allowed type, not only published.
 * Security: update-menu add repeats its full check right before it publishes the new item, so a post the agent can no longer read, or a capability it lost, leaves the item hidden.
@@ -216,6 +216,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.5 =
+Security release. The menu tool now checks current data, and applies the same rule to a linked post, whenever it adds, shows, hides or moves an item. Update now.
 
 = 0.5.4 =
 Security release. More limits on the lists the get-rendered tool prints, and the trash, featured-image and menu tools now check current data before they write. Update now.
