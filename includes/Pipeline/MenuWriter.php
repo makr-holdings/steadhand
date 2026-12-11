@@ -98,7 +98,7 @@ final class MenuWriter {
 		}
 
 		$menu_id = (int) $menu->term_id;
-		$rows    = MenuRules::items_raw( $menu );
+		$rows    = MenuRules::items_fresh( $menu );
 		$max     = 0;
 		foreach ( $rows as $row ) {
 			$max = max( $max, $row['order'] );
@@ -400,7 +400,7 @@ final class MenuWriter {
 			}
 		}
 
-		$rows = MenuRules::items_raw( $menu );
+		$rows = MenuRules::items_fresh( $menu );
 		$plan = MenuRules::plan_move( $rows, $item_id, $parent_id, $after_id );
 		if ( null !== $plan['refusal'] ) {
 			return self::move_refusal( (string) $plan['refusal'] );
@@ -532,7 +532,7 @@ final class MenuWriter {
 			);
 		}
 
-		$after_rows = MenuRules::items_raw( $menu );
+		$after_rows = MenuRules::items_fresh( $menu );
 		if ( ! self::moved_as_planned( $rows, $after_rows, $plan, $item_id, $parent_id ) ) {
 			return self::move_partial( $item_id );
 		}
@@ -840,7 +840,7 @@ final class MenuWriter {
 	 * @param \WP_Term $menu    The menu.
 	 */
 	private static function has_visible_child( int $item_id, \WP_Term $menu ): bool {
-		return MenuRules::has_visible_child( MenuRules::items_raw( $menu ), $item_id, (int) $menu->term_id );
+		return MenuRules::has_visible_child( MenuRules::items_fresh( $menu ), $item_id, (int) $menu->term_id );
 	}
 
 	/**

@@ -1,7 +1,7 @@
 <?php
 /**
  * Read-only rules about classic menu items: the menu an item belongs to, its parent, depth and subtree, and whether Steadhand hid it.
- * Reads only. The update-menu writer (MenuWriter) asks the same questions, through fresh_state() and items_raw(); it makes every change.
+ * Reads only. The update-menu writer (MenuWriter) asks the same questions, through fresh_state() and items_fresh(); it makes every change.
  *
  * @package Steadhand
  */
@@ -14,9 +14,13 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * The shared menu rules: which items a classic menu has, and how they nest. MenuReader and the update-menu ability and writer use
- * them. Reads go through core's caches, except fresh_state() and hide_recorded(), which read without the cache. items_raw() primes the post meta and the linked objects of a whole menu in one
- * go, and the rules that take a row read nothing from the database. hidden_by_steadhand() is the one exception: it reads the
- * marker through TrashRules::value(), which bypasses the cache, so a marker written earlier in the same request is seen.
+ * them. Two ways to read a menu's rows. items_raw() reads through core's caches (the query cache, the post cache and the meta
+ * cache), so its parent and orphan fields can be stale; get-menu uses it, since it decides nothing. items_fresh() reads without
+ * the query cache and reloads the items' meta from the database, so the parent and orphan fields are as stored now; every decision
+ * update-menu makes, in the ability and in the writer, uses items_fresh(). fresh_state(), fresh_published_child_ids() and
+ * hide_recorded() read without the cache too. The rules that take a row read nothing from the database. hidden_by_steadhand() is
+ * the one exception: it reads the marker through TrashRules::value(), which bypasses the cache, so a marker written earlier in the
+ * same request is seen.
  *
  * Rows. items_raw() returns one row per item of a classic menu, in menu order, as an array with these keys:
  * - id:       int, the nav_menu_item post ID.
@@ -155,15 +159,19 @@ final class MenuRules {
 	}
 
 	/**
-	 * The items of a classic menu in menu order, with their stored state. Every item of the menu in publish or draft is returned,
-	 * including the draft ones that core's wp_get_nav_menu_items() may skip. WordPress 6.9 returns nothing at all from that function
-	 * when the stored count of published items is 0, so it cannot see a menu whose items are all drafts. WordPress 7.2 no longer
-	 * makes that check and returns the drafts, but this query does not depend on either behaviour: it does not use that function.
+	 * The items of a classic menu in menu order, with their stored state, read through core's caches. Every item of the menu in
+	 * publish or draft is returned, including the draft ones that core's wp_get_nav_menu_items() may skip. WordPress 6.9 returns
+	 * nothing at all from that function when the stored count of published items is 0, so it cannot see a menu whose items are all
+	 * drafts. WordPress 7.2 no longer makes that check and returns the drafts, but this query does not depend on either behaviour:
+	 * it does not use that function.
 	 *
 	 * The query primes the linked posts and terms of the whole menu (update_menu_item_cache) and the items' meta
 	 * (update_post_meta_cache), so the rows that follow cost no query each. Filters on wp_get_nav_menu_items and pre_wp_setup_nav_menu_item do not run
 	 * here. Items that are not valid (a trashed or missing linked object) and orphaned drafts are returned too; a caller decides what
 	 * to skip. The list is not capped: the writer compares count() with MAX_ITEMS, and the reader stops early (see MenuReader::page()).
+	 *
+	 * The parent and orphan fields come from the post meta cache, which a write in another request does not clear, so they can be
+	 * stale here. A decision on them uses items_fresh(); get-menu, which decides nothing, uses this function.
 	 *
 	 * @param \WP_Term $menu A classic menu.
 	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
@@ -171,8 +179,72 @@ final class MenuRules {
 	public static function items_raw( \WP_Term $menu ): array {
 		// get_posts() runs the query with its query filters off unless asked otherwise, as core's own menu read does. The
 		// rules need every stored row of the menu, so a plugin's query filter must not hide one.
-		$items = get_posts( self::query_args( $menu ) );
+		return self::rows( get_posts( self::query_args( $menu ) ) );
+	}
 
+	/**
+	 * The items of a classic menu in menu order, as items_raw() returns them, with every row read from the database. Use it for
+	 * every decision and every write that depends on the rows: the item count, the largest order, a parent's row, a depth, the move
+	 * plan, the subtree and predecessor checks, and the comparison after a move.
+	 *
+	 * It makes the rows fresh without the query cache: the query runs with cache_results false, so the query cache is neither read nor
+	 * written and each post is built from its table row. Core reads the posts from the object cache instead when it splits the query
+	 * (on a persistent object cache), so the split is switched off for this query only. The items' meta is then dropped from the
+	 * meta cache and loaded again in one query, so the parent and orphan fields are read from the database. Linked objects are primed
+	 * as items_raw() primes them, after the meta is loaded, so that costs no query per item.
+	 *
+	 * Nothing here depends on the cache invalidation (FreshPost::suspended()): no post is cleaned, and the item posts are not read
+	 * from the cache at all. The meta of these items is removed and read again, which core's invalidation switch does not affect.
+	 * So the rows are as stored while invalidation is suspended as well.
+	 *
+	 * The same rows as items_raw(), in the same order, with the same fields and the same statuses.
+	 *
+	 * @param \WP_Term $menu A classic menu.
+	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
+	 */
+	public static function items_fresh( \WP_Term $menu ): array {
+		$args                           = self::query_args( $menu );
+		$args['cache_results']          = false;
+		$args['update_post_meta_cache'] = false;
+		$args['update_menu_item_cache'] = false;
+
+		$items = self::uncached_query( $args );
+		$ids   = array_map( static fn( \WP_Post $item ): int => (int) $item->ID, $items );
+
+		if ( array() !== $ids ) {
+			wp_cache_delete_multiple( $ids, 'post_meta' );
+			update_meta_cache( 'post', $ids );
+			update_menu_item_cache( $items );
+		}
+
+		return self::rows( $items );
+	}
+
+	/**
+	 * Runs a query with core's split turned off, so every post comes from its table row. Core splits a query when the object cache is
+	 * persistent: it reads the IDs, then the posts through the object cache. The filter is removed again whatever happens.
+	 *
+	 * @param array<string, mixed> $args The query arguments.
+	 * @return \WP_Post[]
+	 */
+	private static function uncached_query( array $args ): array {
+		$unsplit = static fn(): bool => false;
+
+		add_filter( 'split_the_query', $unsplit, PHP_INT_MAX );
+		try {
+			return get_posts( $args );
+		} finally {
+			remove_filter( 'split_the_query', $unsplit, PHP_INT_MAX );
+		}
+	}
+
+	/**
+	 * The rows of a list of menu items, in the list's order, as items_raw() documents them.
+	 *
+	 * @param \WP_Post[] $items The items.
+	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
+	 */
+	private static function rows( array $items ): array {
 		$rows = array();
 		foreach ( $items as $item ) {
 			$rows[] = array(

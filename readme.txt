@@ -129,6 +129,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
+= Unreleased =
+* Security: update-menu reads each menu item's parent link and orphan mark from the database before it decides on them or writes, so a change made behind the object cache is seen.
+
 = 0.5.4 =
 * Security: trash-post reads the front page, posts page, privacy policy page, sticky posts and attachment-page settings from the database before its checks. The writer of update-post, edit-blocks, restore-post and the undo of a text change reloads the attachment-pages setting once, when its live-children check runs; a trash reloads it twice. The permission checks read the cached value and the writer's check decides. A write that reaches neither check reads nothing extra. The undo of a featured image, and set-featured-image, also read the image's parent from the database, so a trashed parent is refused.
 * Security: get-rendered limits the comments, pages and archive rows that one block prints to 100 each (with threaded comments, 100 top-level comments; their replies still print), and a terms query renders only the terms its perPage asks for (1 to 100; any other value omits the block). Categories still list every term of an allowed taxonomy.

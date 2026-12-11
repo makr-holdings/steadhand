@@ -569,7 +569,7 @@ final class UpdateMenu extends Ability {
 			return PostReader::not_found();
 		}
 
-		$rows = MenuRules::items_raw( $menu );
+		$rows = MenuRules::items_fresh( $menu );
 		if ( count( $rows ) > MenuRules::MAX_ITEMS ) {
 			return new \WP_Error(
 				'steadhand_refused_menu_too_large',
@@ -1208,7 +1208,7 @@ final class UpdateMenu extends Ability {
 	 * What the writer must find unchanged for a move: the plan (the target order and the new orders) and the state of every row the plan
 	 * touches, which are the moved item, its new parent and predecessor, and each row whose order changes.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_fresh().
 	 * @param \WP_Term                                                                                            $menu The menu.
 	 * @param array{refusal: string|null, target: int[], orders: array<int, int>}                                 $plan      The plan, with no refusal.
 	 * @param int                                                                                                 $item_id   The moved item.
@@ -1259,7 +1259,7 @@ final class UpdateMenu extends Ability {
 			return null;
 		}
 
-		$rows = MenuRules::items_raw( $menu );
+		$rows = MenuRules::items_fresh( $menu );
 		$item = (int) $input['item'];
 		$plan = MenuRules::plan_move( $rows, $item, (int) $input['parent'], (int) $input['after'] );
 		if ( null !== $plan['refusal'] || count( $plan['orders'] ) > MenuRules::MAX_MOVE_ROWS ) {
@@ -1320,7 +1320,7 @@ final class UpdateMenu extends Ability {
 	/**
 	 * The row for an item ID, or null when the item is not one of the menu's rows.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from MenuRules::items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from MenuRules::items_fresh().
 	 * @param int                                                                                                 $id   Item ID.
 	 * @return array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}|null
 	 */
