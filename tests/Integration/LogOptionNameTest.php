@@ -22,7 +22,7 @@ use Steadhand\Redactor;
 /**
  * Most tests are negative: an entry whose stored input names a blocked, unknown or unreadable option shows no name, in the agent's
  * view and in the admin object cell. The rows for those entries are inserted straight into the table, because a refused call is
- * only sometimes stored with its name (see test_a_refused_call_naming_a_blocked_option_stores_the_sent_input_and_shows_no_name()).
+ * only sometimes stored with its name (see test_a_refused_call_naming_a_blocked_option_stores_the_name_and_marker_and_shows_no_name()).
  */
 final class LogOptionNameTest extends OptionTestCase {
 
@@ -292,18 +292,19 @@ final class LogOptionNameTest extends OptionTestCase {
 	}
 
 	/**
-	 * Negative: a refused call that names an option the allowlist does not hold. Records what the stored input holds for that refusal,
-	 * and that the entry names no option in the agent's view and in the admin cell.
+	 * Negative: a refused call that names an option the allowlist does not hold. The stored input keeps the name and holds the marker in
+	 * place of the sent value, so the value is not stored, and the entry names no option in the agent's view and in the admin cell.
 	 */
-	public function test_a_refused_call_naming_a_blocked_option_stores_the_sent_input_and_shows_no_name(): void {
+	public function test_a_refused_call_naming_a_blocked_option_stores_the_name_and_marker_and_shows_no_name(): void {
 		$this->option_agent();
 
 		$result = $this->execute_ability( self::UPDATE_OPTION, $this->args( 'siteurl', 'Planted refused value' ) );
 		$this->assertWPError( $result );
 
 		$input = $this->newest_input( self::UPDATE_OPTION );
-		$this->assertStringContainsString( 'siteurl', $input, 'A refused call stores the input it was sent with.' );
-		$this->assertStringContainsString( 'Planted refused value', $input, 'The sent value of a refused call is stored too.' );
+		$this->assertStringContainsString( 'siteurl', $input, 'A refused call keeps the name it was sent with.' );
+		$this->assertStringContainsString( '[not logged: the option is not allowed]', $input, 'The value of a name not allowed is the marker.' );
+		$this->assertStringNotContainsString( 'Planted refused value', $input, 'The sent value of a name not allowed is not stored.' );
 
 		$this->assertSame( array( '' ), $this->option_names_in_agent_log() );
 

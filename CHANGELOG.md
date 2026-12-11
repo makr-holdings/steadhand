@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 ### Added
 - The change log shows which option an `steadhand/update-option` entry changed: `option #0 (blogname)` on the admin screen, and an `object_name` field in `steadhand/get-change-log`, read from the stored input when the log is read. Only an option the site allows now is named, so two entries on the same object can be told apart.
 
+### Security
+- A refused `steadhand/update-option` call could keep the sent value in the change log when it named an option that is not on the allowlist. That can happen when the option was allowed when the tool was registered and is not allowed at the call. For any name not on the allowlist, the entry now keeps the name and a fixed marker in place of `value` and `expected`; the values of allowed options are still logged.
+
 ## [0.5.5] - 2026-12-11
 
 ### Security
