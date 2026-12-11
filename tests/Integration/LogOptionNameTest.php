@@ -16,11 +16,13 @@ use Steadhand\Log\Entry;
 use Steadhand\Log\Schema;
 use Steadhand\Pipeline\OptionRules;
 use Steadhand\Plugin;
+use Steadhand\Guardrails\Presets;
+use Steadhand\Redactor;
 
 /**
  * Most tests are negative: an entry whose stored input names a blocked, unknown or unreadable option shows no name, in the agent's
  * view and in the admin object cell. The rows for those entries are inserted straight into the table, because a refused call is
- * only sometimes stored with its name (see test_a_refused_call_naming_a_blocked_option_stores_the_sent_input()).
+ * only sometimes stored with its name (see test_a_refused_call_naming_a_blocked_option_stores_the_sent_input_and_shows_no_name()).
  */
 final class LogOptionNameTest extends OptionTestCase {
 
@@ -300,8 +302,8 @@ final class LogOptionNameTest extends OptionTestCase {
 		$this->assertWPError( $result );
 
 		$input = $this->newest_input( self::UPDATE_OPTION );
-		$this->assertStringContainsString( 'siteurl', $input, 'Finding: a refused call stores the input it was sent with.' );
-		$this->assertStringContainsString( 'Planted refused value', $input, 'Finding: the sent value is stored too.' );
+		$this->assertStringContainsString( 'siteurl', $input, 'A refused call stores the input it was sent with.' );
+		$this->assertStringContainsString( 'Planted refused value', $input, 'The sent value of a refused call is stored too.' );
 
 		$this->assertSame( array( '' ), $this->option_names_in_agent_log() );
 
@@ -342,5 +344,138 @@ final class LogOptionNameTest extends OptionTestCase {
 		$this->assertSame( '', OptionRules::logged_name( self::UPDATE_OPTION, 'option', '{"option":"siteurl","value":"x"}' ) );
 
 		$this->assertSame( $before, $this->stored_value( 'blogname' ) );
+	}
+
+	/**
+	 * Counts how many times the steadhand_allowed_options filter runs while the callback works, and returns the count.
+	 *
+	 * @param callable $work The work to measure.
+	 */
+	private function filter_calls_during( callable $work ): int {
+		$calls = 0;
+		$this->on(
+			'steadhand_allowed_options',
+			static function ( array $options ) use ( &$calls ): array {
+				++$calls;
+				return $options;
+			}
+		);
+
+		$work();
+
+		return $calls;
+	}
+
+	/**
+	 * A page of several update-option rows runs the allowlist filter once for the whole page, measured around query_all().
+	 */
+	public function test_a_listed_page_runs_the_allowlist_once_for_all_its_update_option_rows(): void {
+		$agent = $this->option_agent();
+		foreach ( array( 'blogname', 'blogdescription', 'blogname' ) as $option ) {
+			$this->option_row( $agent, (string) wp_json_encode( $this->args( $option, 'Value' ) ) );
+		}
+
+		$page  = null;
+		$calls = $this->filter_calls_during(
+			static function () use ( &$page ): void {
+				$page = ( new DbLogger() )->query_all( array(), 1, 50 );
+			}
+		);
+
+		$this->assertSame( 1, $calls );
+		$this->assertIsArray( $page );
+		// Newest first: the rows were written blogname, blogdescription, blogname.
+		$this->assertSame( array( 'blogname', 'blogdescription', 'blogname' ), array_column( $page['items'], 'object_name' ) );
+	}
+
+	/**
+	 * A page with no update-option row runs the allowlist filter not at all.
+	 */
+	public function test_a_listed_page_with_no_update_option_row_runs_the_allowlist_filter_never(): void {
+		$agent = $this->option_agent();
+		$this->insert_row(
+			array(
+				'user_id'     => $agent,
+				'ability'     => 'steadhand/get-post',
+				'object_type' => 'post',
+				'object_id'   => 7,
+				'input'       => '{"id":7}',
+			)
+		);
+
+		$calls = $this->filter_calls_during(
+			static function (): void {
+				( new DbLogger() )->query_all( array(), 1, 50 );
+			}
+		);
+
+		$this->assertSame( 0, $calls );
+	}
+
+	/**
+	 * Opening one update-option entry runs the allowlist filter once: the entry view reads one row and names its option once.
+	 */
+	public function test_an_entry_view_runs_the_allowlist_filter_once(): void {
+		$agent = $this->option_agent();
+		$id    = $this->option_row( $agent, (string) wp_json_encode( $this->args( 'blogname', 'Value' ) ) );
+
+		$calls = $this->filter_calls_during(
+			function () use ( $id ): void {
+				$this->render_as( $this->admin_id(), array( 'entry' => (string) $id ) );
+			}
+		);
+
+		$this->assertSame( 1, $calls );
+	}
+
+	/**
+	 * A name the filter allows that Redactor::text() changes is not named, even though it is on the allowlist.
+	 */
+	public function test_a_name_that_redaction_changes_is_not_named(): void {
+		$name = 'mysitetaglineforhomepage';
+		$this->on(
+			'steadhand_allowed_options',
+			static function ( array $options ) use ( $name ): array {
+				$options[ $name ] = array(
+					'max_length' => 200,
+					'min_length' => 0,
+				);
+				return $options;
+			}
+		);
+
+		$this->assertNotSame( $name, Redactor::text( $name ), 'Redaction must change this name for the test to mean anything.' );
+		$this->assertArrayHasKey( $name, OptionRules::allowed() );
+
+		$agent = $this->option_agent();
+		$this->option_row( $agent, (string) wp_json_encode( $this->args( $name, 'Value' ) ) );
+
+		$this->assertSame( array( '' ), $this->option_names_in_agent_log() );
+	}
+
+	/**
+	 * With the Rank Math options preset on, a name it blocks is not named, even when a filter adds it to the allowlist. The preset is
+	 * applied by allowed(), which drops the name, so the helper's own preset check is never the one that decides it.
+	 */
+	public function test_a_name_the_rank_math_preset_blocks_is_not_named(): void {
+		Presets::save( array( Presets::RANK_MATH => true ) );
+		$name = 'rank_math_title';
+		$this->on(
+			'steadhand_allowed_options',
+			static function ( array $options ) use ( $name ): array {
+				$options[ $name ] = array(
+					'max_length' => 200,
+					'min_length' => 0,
+				);
+				return $options;
+			}
+		);
+
+		$this->assertArrayNotHasKey( $name, OptionRules::allowed(), 'The preset must keep the name off the allowlist.' );
+
+		$agent = $this->option_agent();
+		$this->option_row( $agent, (string) wp_json_encode( $this->args( $name, 'Value' ) ) );
+
+		$this->assertSame( array( '' ), $this->option_names_in_agent_log() );
 	}
 }

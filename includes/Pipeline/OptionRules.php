@@ -382,12 +382,19 @@ final class OptionRules {
 	 * A name is never cut, cleaned or rewritten: it is the exact allowed name or nothing. Nothing is written, and no database read beyond
 	 * what allowed() and the preset option already make.
 	 *
-	 * @param string $ability    The entry's ability name.
-	 * @param string $object_type The entry's object type.
-	 * @param string $input_json The entry's stored input, as the log holds it.
+	 * The Rank Math preset is decided by allowed(), which drops a preset-blocked name while the preset is on. The preset_blocked() check
+	 * below is a second check of the same rule, kept on purpose; it cannot admit a name that allowed() refuses.
+	 *
+	 * The allowlist is the filtered result of allowed(). A caller that reads many rows passes it once in $allowed, so the filter runs once
+	 * for the page; null (the default) makes the helper call allowed() itself.
+	 *
+	 * @param string                                                      $ability     The entry's ability name.
+	 * @param string                                                      $object_type The entry's object type.
+	 * @param string                                                      $input_json  The entry's stored input, as the log holds it.
+	 * @param array<string, array{max_length: int, min_length: int}>|null $allowed   The result of allowed(), or null to call it.
 	 * @return string The option name, or ''.
 	 */
-	public static function logged_name( string $ability, string $object_type, string $input_json ): string {
+	public static function logged_name( string $ability, string $object_type, string $input_json, ?array $allowed = null ): string {
 		if ( 'steadhand/update-option' !== $ability || 'option' !== $object_type ) {
 			return '';
 		}
@@ -398,7 +405,7 @@ final class OptionRules {
 		}
 
 		$name = $input['option'];
-		if ( ! self::valid_name( $name ) || self::hard_blocked( $name ) || self::preset_blocked( $name ) || ! array_key_exists( $name, self::allowed() ) ) {
+		if ( ! self::valid_name( $name ) || self::hard_blocked( $name ) || self::preset_blocked( $name ) || ! array_key_exists( $name, $allowed ?? self::allowed() ) ) {
 			return '';
 		}
 
