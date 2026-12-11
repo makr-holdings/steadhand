@@ -21,7 +21,8 @@ use Steadhand\Pipeline\MenuWriter;
 final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 
 	/**
-	 * A post type that is registered with map_meta_cap on, and so is not allowed, because only post and page are allowed by default.
+	 * A post type registered with map_meta_cap on. It is not in the default allowed list (post and page), so PostTypes::is_allowed() rejects
+	 * it. Inside a call MetaCaps also denies read_post for it, so two layers refuse it; this test does not isolate the allowed-type rule.
 	 */
 	private const TYPE_NOT_ALLOWED = 'sh_show_link_nope';
 
@@ -152,8 +153,103 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * A post link to a post of a type that is not allowed (registered with map_meta_cap on, so only the allowed-type rule refuses it),
-	 * published and hidden by the agent. The show is refused with the one link refusal, and the item stays hidden with nothing changed.
+	 * Runs $work with $GLOBALS['post'] set to a page, and restores the global afterwards, whatever $work does.
+	 *
+	 * @param int      $page The page to set as the global post.
+	 * @param callable $work The work.
+	 */
+	private function with_global_post( int $page, callable $work ): void {
+		$had             = array_key_exists( 'post', $GLOBALS );
+		$before          = $had ? $GLOBALS['post'] : null;
+		$GLOBALS['post'] = get_post( $page ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A test sets the global post, which get_post( 0 ) would return.
+		try {
+			$work();
+		} finally {
+			if ( $had ) {
+				$GLOBALS['post'] = $before; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Restores the global the test changed.
+			} else {
+				unset( $GLOBALS['post'] );
+			}
+		}
+	}
+
+	/**
+	 * A hidden post link whose stored object ID is 0, with another published, readable page as the global $post. get_post( 0 ) would
+	 * return that page, so the show must refuse before any read. The item stays draft and nothing is written.
+	 */
+	public function test_show_refuses_a_post_link_with_object_id_zero_while_a_global_post_is_set(): void {
+		$menu  = $this->classic_menu( 'Show zero ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Global page' ) );
+		$other = $this->admin_post( array( 'post_title' => 'Linked page' ) );
+		$item  = $this->hidden_post_link( $menu, $other );
+		update_post_meta( $item, '_menu_item_object_id', '0' );
+		$this->menu_agent();
+		$announced = $this->announced;
+		$modified  = get_post( $item )->post_modified_gmt;
+
+		$this->with_global_post(
+			$post,
+			function () use ( $menu, $item, $announced, $modified ): void {
+				$this->assert_refused( $this->call( $menu, 'show', $item ), 'steadhand_refused_link_target' );
+				$this->assertSame( $announced, $this->announced, 'A refused show must not announce the menu.' );
+				$this->assertSame( $modified, get_post( $item )->post_modified_gmt, 'A refused show must not save the item.' );
+			}
+		);
+
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The item must stay hidden.' );
+	}
+
+	/**
+	 * An update to an empty title on a published post link whose stored object ID is 0, with another published, readable page as the
+	 * global $post. An empty title is allowed only where the link passes the post rule, so the update is refused and the stored title
+	 * stays as it was.
+	 */
+	public function test_update_to_an_empty_title_refuses_a_post_link_with_object_id_zero_while_a_global_post_is_set(): void {
+		$menu  = $this->classic_menu( 'Update zero ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Global page' ) );
+		$other = $this->admin_post( array( 'post_title' => 'Linked page' ) );
+		$item  = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => 'post',
+				'menu-item-object-id' => $other,
+				'menu-item-title'     => 'Stored title',
+				'menu-item-status'    => 'publish',
+			)
+		);
+		update_post_meta( $item, '_menu_item_object_id', '0' );
+		$this->menu_agent();
+		$stored = $this->raw_row( $item )->post_title;
+
+		$this->with_global_post(
+			$post,
+			function () use ( $menu, $item ): void {
+				$this->assert_refused(
+					$this->execute_ability(
+						self::UPDATE,
+						array(
+							'kind'  => 'classic',
+							'menu'  => $menu,
+							'op'    => 'update',
+							'item'  => $item,
+							'title' => '',
+						)
+					),
+					'steadhand_refused_link_target'
+				);
+			}
+		);
+
+		$this->assertSame( $stored, $this->raw_row( $item )->post_title, 'The stored title must not change.' );
+		$this->assertSame( 'publish', $this->raw_row( $item )->post_status );
+	}
+
+	/**
+	 * A post link to a published post of a type that is not allowed, hidden by the agent. PostTypes::is_allowed() rejects the type, and
+	 * MetaCaps also denies read_post for it inside the call, so two layers refuse it. The test checks the outcome, not which layer: the
+	 * show is refused with the one link refusal, and the item stays hidden with nothing changed.
 	 */
 	public function test_show_refuses_a_post_of_a_type_that_is_not_allowed_and_changes_nothing(): void {
 		register_post_type(

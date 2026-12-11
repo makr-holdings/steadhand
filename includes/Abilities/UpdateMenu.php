@@ -778,8 +778,9 @@ final class UpdateMenu extends Ability {
 	 * Shows an item that Steadhand hid. An item that is already published changes nothing. The refusals, in order: the item is not one
 	 * Steadhand hid and left unchanged (MenuRules::hide_recorded()); the item cannot be placed; its parent is hidden; a linked post is
 	 * not published, or not readable by the agent or of a type that is not allowed, or a linked term does not exist (link_is_published(),
-	 * the same post rule add applies). Every one of these causes gets the same refusal, steadhand_refused_link_target, with one text, so
-	 * the agent cannot tell them apart. The writer repeats the link check on fresh data before its write.
+	 * the same post rule add applies). Every one of these link causes gets the same refusal, steadhand_refused_link_target, with one text,
+	 * so the agent cannot tell them apart. The other refusals of show have their own codes. The writer repeats the link check on fresh
+	 * data before its write.
 	 *
 	 * @param array<string, mixed>                                                                                $input Validated input.
 	 * @param \WP_Term                                                                                            $menu  The menu.
@@ -1381,6 +1382,11 @@ final class UpdateMenu extends Ability {
 
 		wp_cache_delete( $item_id, 'post_meta' );
 		$object = (int) get_post_meta( $item_id, '_menu_item_object_id', true );
+
+		// An object ID below 1 is not a post. get_post( 0 ) would return the global $post, so it is refused before any read.
+		if ( $object < 1 ) {
+			return false;
+		}
 
 		// PostReader::readable_post() reads through the cache, so the linked post is made fresh first. A failed refresh is not publishable.
 		if ( ! FreshPost::refresh( array( $object ) ) ) {
