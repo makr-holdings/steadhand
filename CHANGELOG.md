@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- `steadhand/update-menu` read each menu item's parent link and orphan mark through the object cache, so an add, a move, a hide or a show could be decided on a menu tree that had changed behind the cache (a parent chain already too deep, a parent that was an orphan, or a loop). The menu's rows are now read from the database for every decision and write, in the ability and in the writer; `steadhand/get-menu` keeps the cached read.
+
 ## [0.5.4] - 2026-12-11
 
 ### Security

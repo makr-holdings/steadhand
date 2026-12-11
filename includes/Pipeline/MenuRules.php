@@ -1,7 +1,7 @@
 <?php
 /**
  * Read-only rules about classic menu items: the menu an item belongs to, its parent, depth and subtree, and whether Steadhand hid it.
- * Reads only. The update-menu writer (MenuWriter) asks the same questions, through fresh_state() and items_raw(); it makes every change.
+ * Reads only. The update-menu writer (MenuWriter) asks the same questions, through fresh_state() and items_fresh(); it makes every change.
  *
  * @package Steadhand
  */
@@ -14,9 +14,13 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * The shared menu rules: which items a classic menu has, and how they nest. MenuReader and the update-menu ability and writer use
- * them. Reads go through core's caches, except fresh_state() and hide_recorded(), which read without the cache. items_raw() primes the post meta and the linked objects of a whole menu in one
- * go, and the rules that take a row read nothing from the database. hidden_by_steadhand() is the one exception: it reads the
- * marker through TrashRules::value(), which bypasses the cache, so a marker written earlier in the same request is seen.
+ * them. Two ways to read a menu's rows. items_raw() reads through core's caches (the query cache, the post cache and the meta
+ * cache), so its parent and orphan fields can be stale; get-menu uses it, since it decides nothing. items_fresh() reads without
+ * the query cache and reloads the items' meta from the database, so the parent and orphan fields are as stored now; every decision
+ * update-menu makes, in the ability and in the writer, uses items_fresh(). fresh_state(), fresh_published_child_ids() and
+ * hide_recorded() read without the cache too. The rules that take a row read nothing from the database. hidden_by_steadhand() is
+ * the one exception: it reads the marker through TrashRules::value(), which bypasses the cache, so a marker written earlier in the
+ * same request is seen.
  *
  * Rows. items_raw() returns one row per item of a classic menu, in menu order, as an array with these keys:
  * - id:       int, the nav_menu_item post ID.
@@ -35,8 +39,8 @@ defined( 'ABSPATH' ) || exit;
 final class MenuRules {
 
 	/**
-	 * Most items one classic menu may hold for a write. A menu with more is refused as too large. Items_raw() returns every item,
-	 * so a caller compares count() with this constant.
+	 * Most items one classic menu may hold for a write. A menu with more is refused as too large. items_fresh() returns at most
+	 * MAX_ITEMS + 1 rows, so a caller compares count() with this constant; items_raw() returns every item.
 	 */
 	public const MAX_ITEMS = 500;
 
@@ -155,15 +159,19 @@ final class MenuRules {
 	}
 
 	/**
-	 * The items of a classic menu in menu order, with their stored state. Every item of the menu in publish or draft is returned,
-	 * including the draft ones that core's wp_get_nav_menu_items() may skip. WordPress 6.9 returns nothing at all from that function
-	 * when the stored count of published items is 0, so it cannot see a menu whose items are all drafts. WordPress 7.2 no longer
-	 * makes that check and returns the drafts, but this query does not depend on either behaviour: it does not use that function.
+	 * The items of a classic menu in menu order, with their stored state, read through core's caches. Every item of the menu in
+	 * publish or draft is returned, including the draft ones that core's wp_get_nav_menu_items() may skip. WordPress 6.9 returns
+	 * nothing at all from that function when the stored count of published items is 0, so it cannot see a menu whose items are all
+	 * drafts. WordPress 7.2 no longer makes that check and returns the drafts, but this query does not depend on either behaviour:
+	 * it does not use that function.
 	 *
 	 * The query primes the linked posts and terms of the whole menu (update_menu_item_cache) and the items' meta
 	 * (update_post_meta_cache), so the rows that follow cost no query each. Filters on wp_get_nav_menu_items and pre_wp_setup_nav_menu_item do not run
 	 * here. Items that are not valid (a trashed or missing linked object) and orphaned drafts are returned too; a caller decides what
 	 * to skip. The list is not capped: the writer compares count() with MAX_ITEMS, and the reader stops early (see MenuReader::page()).
+	 *
+	 * The parent and orphan fields come from the post meta cache, which a write in another request does not clear, so they can be
+	 * stale here. A decision on them uses items_fresh(); get-menu, which decides nothing, uses this function.
 	 *
 	 * @param \WP_Term $menu A classic menu.
 	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
@@ -171,8 +179,77 @@ final class MenuRules {
 	public static function items_raw( \WP_Term $menu ): array {
 		// get_posts() runs the query with its query filters off unless asked otherwise, as core's own menu read does. The
 		// rules need every stored row of the menu, so a plugin's query filter must not hide one.
-		$items = get_posts( self::query_args( $menu ) );
+		return self::rows( get_posts( self::query_args( $menu ) ) );
+	}
 
+	/**
+	 * The items of a classic menu in menu order, as items_raw() returns them, with every row read from the database unless a plugin's
+	 * query or meta filter supplies it (pre_get_posts, posts_pre_query and the meta filters still run, as they do for items_raw()). Use
+	 * it for every decision and every write that depends on the rows: the item count, the largest order, a parent's row, a depth, the
+	 * move plan, the subtree and predecessor checks, and the comparison after a move.
+	 *
+	 * It makes the rows fresh without the query cache: the query runs with cache_results false, so the query cache is neither read nor
+	 * written and each post is built from its table row. Core reads the posts from the object cache instead when it splits the query
+	 * (on a persistent object cache), so the split is switched off for this query only. The items' meta is then dropped from the
+	 * meta cache and loaded again in one query, so the parent and orphan fields are read from the database. Linked objects are primed
+	 * as items_raw() primes them, after the meta is loaded, so that costs no query per item.
+	 *
+	 * Nothing here depends on the cache invalidation (FreshPost::suspended()): no post is cleaned, and the item posts are not read
+	 * from the cache at all. The meta of these items is removed and read again, which core's invalidation switch does not affect.
+	 * So the rows are as stored while invalidation is suspended as well.
+	 *
+	 * The same rows as items_raw(), in the same order, with the same fields and the same statuses, except that the list is capped at
+	 * MAX_ITEMS + 1 rows (the query's posts_per_page). A caller that compares count() with MAX_ITEMS refuses a larger menu, and never
+	 * acts on the truncated list.
+	 *
+	 * @param \WP_Term $menu A classic menu.
+	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
+	 */
+	public static function items_fresh( \WP_Term $menu ): array {
+		$args                           = self::query_args( $menu );
+		$args['nopaging']               = false;
+		$args['posts_per_page']         = self::MAX_ITEMS + 1;
+		$args['cache_results']          = false;
+		$args['update_post_meta_cache'] = false;
+		$args['update_menu_item_cache'] = false;
+
+		$items = self::uncached_query( $args );
+		$ids   = array_map( static fn( \WP_Post $item ): int => (int) $item->ID, $items );
+
+		if ( array() !== $ids ) {
+			wp_cache_delete_multiple( $ids, 'post_meta' );
+			update_meta_cache( 'post', $ids );
+			update_menu_item_cache( $items );
+		}
+
+		return self::rows( $items );
+	}
+
+	/**
+	 * Runs a query with core's split turned off, so every post comes from its table row. Core splits a query when the object cache is
+	 * persistent: it reads the IDs, then the posts through the object cache. The filter is removed again whatever happens.
+	 *
+	 * @param array<string, mixed> $args The query arguments.
+	 * @return \WP_Post[]
+	 */
+	private static function uncached_query( array $args ): array {
+		$unsplit = static fn(): bool => false;
+
+		add_filter( 'split_the_query', $unsplit, PHP_INT_MAX );
+		try {
+			return get_posts( $args );
+		} finally {
+			remove_filter( 'split_the_query', $unsplit, PHP_INT_MAX );
+		}
+	}
+
+	/**
+	 * The rows of a list of menu items, in the list's order, as items_raw() documents them.
+	 *
+	 * @param \WP_Post[] $items The items.
+	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
+	 */
+	private static function rows( array $items ): array {
 		$rows = array();
 		foreach ( $items as $item ) {
 			$rows[] = array(
@@ -241,7 +318,7 @@ final class MenuRules {
 	/**
 	 * The direct children of an item, in the order of the rows.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $parent_id The parent's ID, or 0 for the top level.
 	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
 	 */
@@ -294,7 +371,7 @@ final class MenuRules {
 	 * and the children the rows call published; each candidate is decided by visible_child(). At the cap, the answer is true. This is
 	 * the one rule the hide check (UpdateMenu) and the writer's tree check (MenuWriter) both use.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id The item's ID.
 	 * @param int                                                                                                 $menu_id The menu's term ID.
 	 */
@@ -327,7 +404,8 @@ final class MenuRules {
 	/**
 	 * The IDs of the published nav_menu_item posts whose stored parent link is this item. The query does not read the query cache
 	 * (cache_results false), so a child moved under this item behind the object cache, or published behind it, is found too. The
-	 * rows (items_raw()) find children through cached parent links and cached post objects, so they can miss such a child.
+	 * rows from items_raw() find children through cached parent links and cached post objects, so they can miss such a child; the rows from
+	 * items_fresh() do not depend on those caches.
 	 * Each returned ID is only a candidate: has_visible_child() decides it with visible_child(). Returns at most MAX_ITEMS + 1 IDs. Read-only.
 	 *
 	 * @param int $item_id The parent item's ID.
@@ -368,7 +446,7 @@ final class MenuRules {
 	 * Null when the item is not in the rows, when its parent chain reaches an ID that is not in the rows (a missing item, one of
 	 * another menu, or a malformed parent), when it loops, or when the chain is longer than MAX_ITEMS.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $id   The item's ID.
 	 */
 	public static function depth( array $rows, int $id ): ?int {
@@ -400,7 +478,7 @@ final class MenuRules {
 	 * Null when the item is not in the rows, when the subtree reaches an item twice (a loop), or when it has more than MAX_ITEMS
 	 * items.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $id   The subtree's root.
 	 */
 	public static function subtree_height( array $rows, int $id ): ?int {
@@ -441,7 +519,7 @@ final class MenuRules {
 	 * walk up from the new parent does not finish within MAX_ITEMS steps (a loop elsewhere in the menu). A refusal is the safe
 	 * answer to every one of these.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows          Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows          Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id       The item that would move.
 	 * @param int                                                                                                 $new_parent_id The proposed parent, or 0.
 	 */
@@ -578,7 +656,7 @@ final class MenuRules {
 	 * The walk visits each ID once, so a loop in the data ends the walk; the result is then the set reached. An ID that is not in the
 	 * rows gives an empty list.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $id   The subtree's root.
 	 * @return int[]
 	 */
@@ -616,7 +694,7 @@ final class MenuRules {
 	 * other tools and imports can store an order that does not, and a menu that does not is refused by a move, because the target
 	 * order cannot be written safely over it.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 */
 	public static function consistent_with_tree( array $rows ): bool {
 		$position = array();
@@ -698,7 +776,7 @@ final class MenuRules {
 	 * The caller has checked the move (see plan_move()): $after_id, when not 0, is a child of $parent_id outside the item's subtree, and
 	 * $parent_id is not in the subtree. A parent or after that is not in the rows is not placed.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id   The item that moves.
 	 * @param int                                                                                                 $parent_id The new parent, or 0.
 	 * @param int                                                                                                 $after_id  The new predecessor among the new siblings, or 0 for first.
@@ -749,7 +827,7 @@ final class MenuRules {
 	 * span keep theirs. The values of the span must be positive and strictly increasing, and the values either side of it must be strictly
 	 * smaller and larger; otherwise the new order would be ambiguous and the result is null.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows   Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows   Rows from items_raw() or items_fresh().
 	 * @param int[]                                                                                               $target The target flat order.
 	 * @return array<int, int>|null The new order of each row that changes, keyed by ID (empty when nothing changes), or null.
 	 */
@@ -825,7 +903,7 @@ final class MenuRules {
 	 * move's own target can still refuse a move for other reasons. When this is false, a move may be refused with MOVE_ORDER until the
 	 * menu is saved in Appearance > Menus, and a false menu can also accept every move.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 */
 	public static function movable( array $rows ): bool {
 		return self::consistent_with_tree( $rows )
@@ -838,7 +916,7 @@ final class MenuRules {
 	 * to consistent_with_tree(), but its place can be the one an inverse move cannot restore (a row at the start that is not top
 	 * level), so movable() counts it as not movable. Read-only; the rows are not changed.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 */
 	private static function every_parent_listed( array $rows ): bool {
 		$listed = array_flip( array_column( $rows, 'id' ) );
@@ -859,7 +937,7 @@ final class MenuRules {
 	 * are empty and nothing is to be written. Otherwise target is the new flat order and orders the new menu_order of each row that changes
 	 * (see order_changes()). A move to where the item already is has no orders, and the caller compares the parent for the rest.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id   The item that moves.
 	 * @param int                                                                                                 $parent_id The new parent, or 0.
 	 * @param int                                                                                                 $after_id  The new predecessor, or 0.
@@ -937,7 +1015,7 @@ final class MenuRules {
 	 * The children of every ID, in row order, built once from the rows. The key 0 holds the top level; a parent that is not in the rows
 	 * has its own key too.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 * @return array<int, int[]>
 	 */
 	public static function child_map( array $rows ): array {
@@ -952,7 +1030,7 @@ final class MenuRules {
 	/**
 	 * The ID that comes before an item among its siblings in the rows, or 0 when it is first among them.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id The item.
 	 */
 	public static function predecessor( array $rows, int $item_id ): int {
@@ -1041,7 +1119,7 @@ final class MenuRules {
 	/**
 	 * The rows keyed by item ID. A later row with the same ID replaces an earlier one; items_raw() never repeats an ID.
 	 *
-	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw().
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows Rows from items_raw() or items_fresh().
 	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
 	 */
 	private static function index( array $rows ): array {

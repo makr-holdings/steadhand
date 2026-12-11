@@ -98,7 +98,7 @@ final class MenuWriter {
 		}
 
 		$menu_id = (int) $menu->term_id;
-		$rows    = MenuRules::items_raw( $menu );
+		$rows    = MenuRules::items_fresh( $menu );
 		$max     = 0;
 		foreach ( $rows as $row ) {
 			$max = max( $max, $row['order'] );
@@ -111,6 +111,12 @@ final class MenuWriter {
 		if ( $spec['parent'] > 0 ) {
 			$parent = MenuRules::fresh_state( $spec['parent'] );
 			if ( null === $parent || $parent['menu'] !== $menu_id || ! self::same( (array) ( $expected['parent_state'] ?? array() ), $parent ) ) {
+				return self::changed();
+			}
+
+			// The ability checked the parent's orphan mark and the new level on its own read. A different answer here, on the rows just
+			// read, means the menu changed in between, so nothing is inserted.
+			if ( ! self::parent_takes_a_child( $rows, $spec['parent'] ) ) {
 				return self::changed();
 			}
 		}
@@ -166,6 +172,29 @@ final class MenuWriter {
 		} catch ( \Throwable ) {
 			return self::added_partial( $id, $menu_id, self::added_failed( $id ) );
 		}
+	}
+
+	/**
+	 * Whether a new child may go under a parent, on the rows: the parent is a row of the menu that is not an orphan, and one more level
+	 * stays within MenuRules::MAX_DEPTH. The same two rules the ability applies to its own read (UpdateMenu::add()).
+	 *
+	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows      Rows from items_fresh().
+	 * @param int                                                                                                 $parent_id The parent item.
+	 */
+	private static function parent_takes_a_child( array $rows, int $parent_id ): bool {
+		foreach ( $rows as $row ) {
+			if ( $row['id'] === $parent_id ) {
+				if ( $row['orphaned'] ) {
+					return false;
+				}
+
+				$depth = MenuRules::depth( $rows, $parent_id );
+
+				return null !== $depth && $depth + 1 <= MenuRules::MAX_DEPTH;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -338,6 +367,18 @@ final class MenuWriter {
 			);
 		}
 
+		// Before the write, the menu is read fresh. A menu over MAX_ITEMS is refused, as the ability refuses it on its own read, so a
+		// hide is not written and then put back by tree_error(). A show needs the item's depth on these rows (the ability checks the same
+		// on its read); an item with no depth now means the menu changed since that read, so nothing is shown.
+		$rows = MenuRules::items_fresh( $menu );
+		if ( count( $rows ) > MenuRules::MAX_ITEMS ) {
+			return self::changed();
+		}
+
+		if ( 'publish' === $to && null === MenuRules::depth( $rows, $item_id ) ) {
+			return self::changed();
+		}
+
 		$error = self::write_status( $fresh, $to );
 		if ( null !== $error ) {
 			return $error;
@@ -400,7 +441,11 @@ final class MenuWriter {
 			}
 		}
 
-		$rows = MenuRules::items_raw( $menu );
+		$rows = MenuRules::items_fresh( $menu );
+		if ( count( $rows ) > MenuRules::MAX_ITEMS ) {
+			return self::changed();
+		}
+
 		$plan = MenuRules::plan_move( $rows, $item_id, $parent_id, $after_id );
 		if ( null !== $plan['refusal'] ) {
 			return self::move_refusal( (string) $plan['refusal'] );
@@ -532,7 +577,7 @@ final class MenuWriter {
 			);
 		}
 
-		$after_rows = MenuRules::items_raw( $menu );
+		$after_rows = MenuRules::items_fresh( $menu );
 		if ( ! self::moved_as_planned( $rows, $after_rows, $plan, $item_id, $parent_id ) ) {
 			return self::move_partial( $item_id );
 		}
@@ -840,7 +885,14 @@ final class MenuWriter {
 	 * @param \WP_Term $menu    The menu.
 	 */
 	private static function has_visible_child( int $item_id, \WP_Term $menu ): bool {
-		return MenuRules::has_visible_child( MenuRules::items_raw( $menu ), $item_id, (int) $menu->term_id );
+		$rows = MenuRules::items_fresh( $menu );
+
+		// At the cap the rows are not the whole menu, so the child check cannot be made in full: fail closed.
+		if ( count( $rows ) > MenuRules::MAX_ITEMS ) {
+			return true;
+		}
+
+		return MenuRules::has_visible_child( $rows, $item_id, (int) $menu->term_id );
 	}
 
 	/**
