@@ -186,7 +186,22 @@ final class MenuWriter {
 		self::remember_hidden( $id );
 
 		$fresh = MenuRules::fresh_state( $id );
-		if ( null === $fresh || null !== self::write_status( $fresh, 'publish' ) ) {
+		if ( null === $fresh ) {
+			return self::added_partial( $id, $menu_id, self::added_failed( $id ) );
+		}
+
+		// The linked post is read fresh right before the publish. A post that is no longer published leaves the item as the hidden draft
+		// it already is, and the caller hears that the item exists and is hidden.
+		if ( ! self::linked_post_is_published( $spec ) ) {
+			return self::added_partial(
+				$id,
+				$menu_id,
+				/* translators: %d: the new menu item's ID. */
+				sprintf( __( 'Menu item %d was created, but it was left hidden because the post it links to is no longer published.', 'steadhand' ), $id )
+			);
+		}
+
+		if ( null !== self::write_status( $fresh, 'publish' ) ) {
 			return self::added_partial( $id, $menu_id, self::added_failed( $id ) );
 		}
 
@@ -825,13 +840,7 @@ final class MenuWriter {
 	 * @param \WP_Term $menu    The menu.
 	 */
 	private static function has_visible_child( int $item_id, \WP_Term $menu ): bool {
-		foreach ( MenuRules::children( MenuRules::items_raw( $menu ), $item_id ) as $child ) {
-			if ( 'publish' === $child['status'] ) {
-				return true;
-			}
-		}
-
-		return false;
+		return MenuRules::has_visible_child( MenuRules::items_raw( $menu ), $item_id, (int) $menu->term_id );
 	}
 
 	/**
@@ -889,9 +898,25 @@ final class MenuWriter {
 			return $spec['title'];
 		}
 
-		$original = get_post( $spec['object_id'] );
+		$original = FreshPost::read( (int) $spec['object_id'] );
 
-		return $original instanceof \WP_Post && $original->post_title === $spec['title'] ? '' : $spec['title'];
+		return null !== $original && $original->post_title === $spec['title'] ? '' : $spec['title'];
+	}
+
+	/**
+	 * Whether the post a post link points to is published, read fresh. Only the status is checked here: the readable and allowed-type
+	 * rules are the ability's. A custom link has no post, so it passes. A post that cannot be read fresh does not pass.
+	 *
+	 * @param array{type: string, object: string, object_id: int, url: string, title: string, parent: int, position: int} $spec The item.
+	 */
+	private static function linked_post_is_published( array $spec ): bool {
+		if ( 'post_type' !== $spec['type'] ) {
+			return true;
+		}
+
+		$post = FreshPost::read( (int) $spec['object_id'] );
+
+		return null !== $post && 'publish' === $post->post_status;
 	}
 
 	/**

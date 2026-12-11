@@ -13,6 +13,7 @@ namespace Steadhand\Abilities;
 use Steadhand\Capabilities;
 use Steadhand\Guardrails\Engine;
 use Steadhand\Log\SnapshotStore;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MenuRules;
 use Steadhand\Pipeline\MenuWriter;
 use Steadhand\Pipeline\Pipeline;
@@ -548,12 +549,10 @@ final class UpdateMenu extends Ability {
 		$this->previous_unlisted = false;
 		$this->item_unlisted     = false;
 
-		// The posts the check reads are cleaned from the cache first, so the check sees them as they are now.
-		if ( array_key_exists( 'item', $input ) ) {
-			clean_post_cache( (int) $input['item'] );
-		}
-		if ( isset( $input['post_id'] ) ) {
-			clean_post_cache( (int) $input['post_id'] );
+		// The posts the check reads are made fresh first, so the check sees them as they are now. While the cache invalidation is
+		// suspended they cannot be, and the call is refused before any check (the same refusal as the other post abilities).
+		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
+			return PostReader::not_found();
 		}
 
 		if ( ! $this->authorize_object( $input ) ) {
@@ -658,7 +657,10 @@ final class UpdateMenu extends Ability {
 					'order'  => $parent['order'],
 				),
 			),
-			fn( ?\WP_Post $post ): bool => null === $post && $this->authorize_object( $input )
+			// The writer calls this with null before it inserts. The linked post is made fresh again and the full check is repeated on it.
+			fn( ?\WP_Post $post ): bool => null === $post
+				&& FreshPost::refresh( array( (int) ( $input['post_id'] ?? 0 ) ) )
+				&& $this->authorize_object( $input )
 		);
 		if ( is_wp_error( $written ) ) {
 			return $written;
@@ -746,10 +748,9 @@ final class UpdateMenu extends Ability {
 			return $this->result( $input, $menu, $this->item_after( $item_id ), $previous, false );
 		}
 
-		foreach ( MenuRules::children( $rows, $item_id ) as $child ) {
-			if ( 'publish' === $child['status'] ) {
-				return $this->refusal( 'steadhand_refused_has_children', __( 'This item has a visible child item, and WordPress would show that child at the top level if this item were hidden. Hide or move the child first. Nothing was changed.', 'steadhand' ) );
-			}
+		// The children are the rows' children and a fresh query's, each decided on its fresh state (the same rule as the writer's check).
+		if ( MenuRules::has_visible_child( $rows, $item_id, (int) $menu->term_id ) ) {
+			return $this->refusal( 'steadhand_refused_has_children', __( 'This item has a visible child item, and WordPress would show that child at the top level if this item were hidden. Hide or move the child first. Nothing was changed.', 'steadhand' ) );
 		}
 
 		$written = MenuWriter::set_status(
@@ -811,12 +812,13 @@ final class UpdateMenu extends Ability {
 			return $this->refusal( 'steadhand_refused_link_target', __( 'The page, post or term this item links to is not published, so the item cannot be shown. Nothing was changed.', 'steadhand' ) );
 		}
 
+		// The writer's check repeats the link check on the fresh target, so the decision right before the write sees it as it is now.
 		$written = MenuWriter::set_status(
 			$item_id,
 			$menu,
 			'publish',
 			$this->state_of( $state ),
-			fn( \WP_Post $post ): bool => $post->ID === $item_id && $this->authorize_object( $input )
+			fn( \WP_Post $post ): bool => $post->ID === $item_id && $this->authorize_object( $input ) && $this->link_is_published( $item_id )
 		);
 		if ( is_wp_error( $written ) ) {
 			return $written;
@@ -899,7 +901,10 @@ final class UpdateMenu extends Ability {
 			return self::partial();
 		}
 
-		clean_post_cache( $item_id );
+		if ( ! FreshPost::refresh( array( $item_id ) ) ) {
+			return self::partial();
+		}
+
 		$post = get_post( $item_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return self::partial();
@@ -1288,12 +1293,14 @@ final class UpdateMenu extends Ability {
 		$object = (int) get_post_meta( $item_id, '_menu_item_object_id', true );
 
 		if ( 'post_type' === $type ) {
-			$post = get_post( $object );
+			$post = FreshPost::read( $object );
 
-			return $post instanceof \WP_Post && 'publish' === $post->post_status;
+			return null !== $post && 'publish' === $post->post_status;
 		}
 
 		if ( 'taxonomy' === $type ) {
+			// The term is dropped from the cache first, so get_term() reads the database and sees a term deleted in another request.
+			wp_cache_delete( $object, 'terms' );
 			$term = get_term( $object );
 
 			return $term instanceof \WP_Term;
@@ -1357,7 +1364,14 @@ final class UpdateMenu extends Ability {
 		}
 
 		wp_cache_delete( $item_id, 'post_meta' );
-		$post = PostReader::readable_post( (int) get_post_meta( $item_id, '_menu_item_object_id', true ) );
+		$object = (int) get_post_meta( $item_id, '_menu_item_object_id', true );
+
+		// PostReader::readable_post() reads through the cache, so the linked post is made fresh first. A failed refresh is not publishable.
+		if ( ! FreshPost::refresh( array( $object ) ) ) {
+			return false;
+		}
+
+		$post = PostReader::readable_post( $object );
 
 		return null !== $post && 'publish' === $post->post_status;
 	}
