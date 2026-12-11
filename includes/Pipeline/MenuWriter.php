@@ -367,9 +367,15 @@ final class MenuWriter {
 			);
 		}
 
-		// A show needs the item's depth on the fresh rows (the ability checks the same, on its own read). An item that has no depth now
-		// means the menu changed since that read, so nothing is shown.
-		if ( 'publish' === $to && null === MenuRules::depth( MenuRules::items_fresh( $menu ), $item_id ) ) {
+		// Before the write, the menu is read fresh. A menu over MAX_ITEMS is refused, as the ability refuses it on its own read, so a
+		// hide is not written and then put back by tree_error(). A show needs the item's depth on these rows (the ability checks the same
+		// on its read); an item with no depth now means the menu changed since that read, so nothing is shown.
+		$rows = MenuRules::items_fresh( $menu );
+		if ( count( $rows ) > MenuRules::MAX_ITEMS ) {
+			return self::changed();
+		}
+
+		if ( 'publish' === $to && null === MenuRules::depth( $rows, $item_id ) ) {
 			return self::changed();
 		}
 

@@ -797,4 +797,100 @@ final class MenuRowsFreshTest extends MenuWriteTestCase {
 
 		$this->assertSame( $before, $this->item_count(), 'A refused call must create no item.' );
 	}
+
+	/**
+	 * Adds published items to a menu behind the ability's read, the way another request would: wp_insert_post() and the menu term, with
+	 * no cache clear in between. Used to take a menu past MAX_ITEMS during a writer's read.
+	 *
+	 * @param int $menu  The menu.
+	 * @param int $count How many items to add.
+	 */
+	private function grow_menu_behind_cache( int $menu, int $count ): void {
+		for ( $i = 1; $i <= $count; ++$i ) {
+			$id = wp_insert_post(
+				array(
+					'post_type'   => 'nav_menu_item',
+					'post_status' => 'publish',
+					'post_title'  => "Grown $i",
+					'menu_order'  => 1000 + $i,
+				)
+			);
+			wp_set_object_terms( (int) $id, $menu, 'nav_menu' );
+		}
+	}
+
+	/**
+	 * Writer, show: after the ability's read the menu grows past MAX_ITEMS, and the writer's fresh read (taken before the write) refuses
+	 * with the changed code. The item stays a draft and no status write happens. Without the writer's count check the show is written and
+	 * the item is published on a menu over the cap. Fails when the count check is removed from MenuWriter::set_status().
+	 */
+	public function test_writer_show_refuses_when_the_menu_grew_past_the_cap_after_the_ability_read(): void {
+		$menu = $this->classic_menu( 'Rows writer cap show ' . wp_generate_password( 6, false ) );
+		$a    = $this->custom_item( $menu, 'A', 'https://example.com/a' );
+		$b    = $this->custom_item( $menu, 'B', 'https://example.com/b', $a );
+		$this->menu_agent();
+		$this->assertIsArray(
+			$this->call(
+				array(
+					'menu' => $menu,
+					'op'   => 'hide',
+					'item' => $b,
+				)
+			),
+			'The item fixture must be hidden by Steadhand.'
+		);
+		$term = $this->menu_term( $menu );
+		MenuRules::items_raw( $term );
+		$this->change_at_writer_read( 'set_status', 1, fn() => $this->grow_menu_behind_cache( (int) $term->term_id, MenuRules::MAX_ITEMS ) );
+
+		$result = $this->call(
+			array(
+				'menu' => $menu,
+				'op'   => 'show',
+				'item' => $b,
+			)
+		);
+
+		$this->assert_refused( $result, 'steadhand_refused_content_changed' );
+		$this->assertSame( 'draft', $this->raw_row( $b )->post_status, 'The item must stay hidden.' );
+	}
+
+	/**
+	 * Writer, hide: after the ability's read the menu grows past MAX_ITEMS. The writer's fresh read, taken before the status write, refuses
+	 * with the changed code: the item stays published and no status write happens (no status transition for the item). Without the writer's
+	 * count check the hide is written, and tree_error() puts it back with the visible-child text, which is wrong at the cap. Fails when the
+	 * count check is removed from MenuWriter::set_status().
+	 */
+	public function test_writer_hide_refuses_when_the_menu_grew_past_the_cap_after_the_ability_read(): void {
+		$menu = $this->classic_menu( 'Rows writer cap hide ' . wp_generate_password( 6, false ) );
+		$item = $this->custom_item( $menu, 'Item', 'https://example.com/item' );
+		$term = $this->menu_term( $menu );
+		MenuRules::items_raw( $term );
+		$this->menu_agent();
+		$transitions = 0;
+		$this->on(
+			'transition_post_status',
+			function ( string $to_status, string $from_status, \WP_Post $post ) use ( $item, &$transitions ): void {
+				unset( $to_status, $from_status );
+				if ( $post->ID === $item ) {
+					++$transitions;
+				}
+			},
+			10,
+			3
+		);
+		$this->change_at_writer_read( 'set_status', 1, fn() => $this->grow_menu_behind_cache( (int) $term->term_id, MenuRules::MAX_ITEMS ) );
+
+		$result = $this->call(
+			array(
+				'menu' => $menu,
+				'op'   => 'hide',
+				'item' => $item,
+			)
+		);
+
+		$this->assert_refused( $result, 'steadhand_refused_content_changed' );
+		$this->assertSame( 'publish', $this->raw_row( $item )->post_status, 'The item must stay published.' );
+		$this->assertSame( 0, $transitions, 'No status write may happen on the item.' );
+	}
 }
