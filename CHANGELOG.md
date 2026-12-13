@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - While core's cache invalidation was suspended, `steadhand/update-menu` refused every operation except an add of a custom link, which was stored as a hidden draft and then failed as a partial write. Every operation, including that add, is now refused with the generic text before any menu item is written. The refusal is logged as blocked and does not count toward the write limits.
 
 ### Security
-- The change log entry of a refused `steadhand/update-option` call kept any key the tool does not have, and an `option` that was not a well-formed name, when WordPress's own input check did not run first (over MCP that check runs, so this needs a direct callback call). Such an entry now keeps only `option`, `value` and `expected`, as sent; `value` and `expected` are the fixed marker, and an `option` that is not a well-formed name is the marker too.
+- A refused `steadhand/update-option` call could keep keys the tool does not have in its change-log entry, and the value or expected of a name not on the allowlist. This arises only when the input was not checked against the tool's schema before Steadhand saw it: for example a direct callback call, an MCP Adapter older than 0.7.2, or a `wp_ability_validate_input` filter that accepts the input. The entry now keeps only `option`, `value` and `expected`, and drops every other key, on every call. For a name not on the allowlist, `value` and `expected` are the fixed marker, and an `option` that is not a well-formed name is the marker too. For an allowed name, a `value` or `expected` that is not a string is the marker.
 
 ## [0.5.6] - 2026-12-13
 

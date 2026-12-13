@@ -258,12 +258,17 @@ final class UpdateOption extends Ability {
 	}
 
 	/**
-	 * The input kept in the change log. It holds only the tool's own keys, option, value and expected, in the order sent; any other key
-	 * is dropped, whatever the call. A key that was not sent is not added.
+	 * The input kept in the change log, for a call of any kind.
 	 *
-	 * For an option on the allowlist as it is now, option, value and expected are kept as sent: the sent value is display text and the
-	 * change log keeps it. For any other call (the name is missing, not a string, or not on the allowlist, which is also how a refused
-	 * call with a name the site does not allow arrives):
+	 * The logged input holds only the tool's own keys: option, value and expected, in the order sent. Every other key is dropped, on every
+	 * call. A key that was not sent is not added.
+	 *
+	 * For an option on the allowlist as it is now, option is kept as sent, and value and expected are kept when they are strings. A value
+	 * or expected that is not a string (an array, a number, null) becomes the marker: a refused direct call can send one, and the schema
+	 * would have refused it. The sent value is display text and the change log keeps it.
+	 *
+	 * For any other call (the name is missing, not a string, or not on the allowlist, which is also how a refused call with a name the site
+	 * does not allow arrives):
 	 * - value and expected, when sent, become the fixed marker, whatever their type, because the value of an option the site does not
 	 *   allow may be a credential;
 	 * - option, when sent, is kept only when it is a string that OptionRules::valid_name() accepts; anything else (an array, an integer,
@@ -284,7 +289,7 @@ final class UpdateOption extends Ability {
 			if ( 'option' === $key ) {
 				$logged[ $key ] = is_string( $value ) && ( $allowed || OptionRules::valid_name( $value ) ) ? $value : self::NOT_LOGGED;
 			} elseif ( 'value' === $key || 'expected' === $key ) {
-				$logged[ $key ] = $allowed ? $value : self::NOT_LOGGED;
+				$logged[ $key ] = $allowed && is_string( $value ) ? $value : self::NOT_LOGGED;
 			}
 		}
 
