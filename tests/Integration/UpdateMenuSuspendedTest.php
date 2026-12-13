@@ -309,7 +309,7 @@ final class UpdateMenuSuspendedTest extends MenuWriteTestCase {
 
 	/**
 	 * With an invalid parent (not an item of this menu), a suspended add is refused with the generic text, not the parent's validation
-	 * message: the suspension check comes before the object check and the validation.
+	 * message: the object check (UpdateMenu::authorize_object()) refuses first, before the ability's own input rules run.
 	 */
 	public function test_suspended_add_with_an_invalid_parent_gets_the_generic_refusal_first(): void {
 		$menu = $this->classic_menu( 'Suspended order ' . wp_generate_password( 6, false ) );
@@ -408,7 +408,7 @@ final class UpdateMenuSuspendedTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * The change log of a suspended add: a refused entry, with the generic text, and no created item ID.
+	 * The change log of a suspended add: a blocked entry, with the generic text, and no created item ID.
 	 */
 	public function test_the_change_log_of_a_suspended_add_is_refused_and_names_no_item(): void {
 		$menu = $this->classic_menu( 'Suspended log ' . wp_generate_password( 6, false ) );
@@ -417,9 +417,26 @@ final class UpdateMenuSuspendedTest extends MenuWriteTestCase {
 		$this->assert_generic( $this->suspended( fn(): mixed => $this->add_custom( $menu, 'Logged link' ) ) );
 
 		$row = $this->latest_menu_row( $user );
-		$this->assertNotSame( Entry::RESULT_OK, $row['result'], 'The suspended add must not be logged as a success.' );
-		$this->assertNotSame( Entry::RESULT_FIXED, $row['result'], 'The suspended add must not be logged as a success.' );
+		$this->assertSame( Entry::RESULT_BLOCKED, $row['result'], 'The suspended add must be logged as blocked, as a suspended hide is.' );
 		$this->assertSame( 'Not found, or this agent may not access it.', $row['message'] );
 		$this->assertSame( 0, (int) $row['object_id'], 'The log must name no created item.' );
+	}
+
+	/**
+	 * Suspended custom-link adds are blocked before the guardrails, so they do not count toward the per-minute write limit. With the limit
+	 * set to 1, two refused adds leave the next normal add allowed.
+	 */
+	public function test_suspended_custom_adds_do_not_use_up_the_rate_limit(): void {
+		$menu = $this->classic_menu( 'Suspended rate ' . wp_generate_password( 6, false ) );
+		$this->menu_agent();
+		$this->on( 'steadhand_rate_limit_per_minute', static fn(): int => 1, 10, 2 );
+
+		$this->assert_generic( $this->suspended( fn(): mixed => $this->add_custom( $menu, 'Refused one' ) ) );
+		$this->assert_generic( $this->suspended( fn(): mixed => $this->add_custom( $menu, 'Refused two' ) ) );
+
+		$result = $this->add_custom( $menu, 'Allowed link' );
+
+		$this->assertIsArray( $result, 'A normal add after two refused suspended adds must not hit the rate limit.' );
+		$this->assertSame( 'publish', $this->raw_row( (int) $result['item']['id'] )->post_status );
 	}
 }

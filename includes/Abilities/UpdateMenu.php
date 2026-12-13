@@ -365,6 +365,12 @@ final class UpdateMenu extends Ability {
 	 * @return bool
 	 */
 	public function authorize_object( array $input ): bool {
+		// While the cache invalidation is suspended every operation is refused here, so the call is logged as blocked and no guardrail
+		// or write limit counts it. A custom-link add names no post, so the fresh-post refresh above does not catch it.
+		if ( FreshPost::suspended() ) {
+			return false;
+		}
+
 		$user = wp_get_current_user();
 		if ( ! Capabilities::user_has( $user, Capabilities::MENUS )
 			|| ! Capabilities::user_has( $user, Capabilities::READ )
@@ -551,8 +557,9 @@ final class UpdateMenu extends Ability {
 		$this->item_unlisted     = false;
 
 		// While the cache invalidation is suspended nothing can be made fresh, so every operation is refused before any check or write.
-		// This covers an add of a custom link too, which names no post: without it the item would be stored as a draft and the call
-		// would then fail, leaving a hidden row behind (the same refusal as the other post abilities).
+		// The object check (authorize_object()) refuses this first when the suspension is on at the start of the call. This guard is
+		// the backstop for a suspension that starts during the call, before any write, and it covers an add of a custom link, which
+		// names no post.
 		if ( FreshPost::suspended() ) {
 			return PostReader::not_found();
 		}

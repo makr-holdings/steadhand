@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Fixed: update-menu refuses every operation, including a custom link add, before any write while the object cache invalidation is suspended.
+* Fixed: update-menu refuses every operation, including a custom link add, before any menu item is written while the object cache invalidation is suspended.
 
 = 0.5.6 =
 * Added: the change log names the option an update-option entry changed (object_name in get-change-log, and the admin screen).
