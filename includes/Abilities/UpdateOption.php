@@ -258,28 +258,37 @@ final class UpdateOption extends Ability {
 	}
 
 	/**
-	 * The input kept in the change log. For an option on the allowlist as it is now, the input is kept unchanged: the sent value is display
-	 * text and the change log keeps it. For any other call (the name is missing, not a string, or not on the allowlist, which is also how a
-	 * refused call with a name the site does not allow arrives), value and expected are replaced by one fixed marker, whatever their type,
-	 * because the value of an option the site does not allow may be a credential. Every other key is kept as sent. The input is raw on a
-	 * refused call, so this reads only what it needs and never throws or emits a notice.
+	 * The input kept in the change log. It holds only the tool's own keys, option, value and expected, in the order sent; any other key
+	 * is dropped, whatever the call. A key that was not sent is not added.
+	 *
+	 * For an option on the allowlist as it is now, option, value and expected are kept as sent: the sent value is display text and the
+	 * change log keeps it. For any other call (the name is missing, not a string, or not on the allowlist, which is also how a refused
+	 * call with a name the site does not allow arrives):
+	 * - value and expected, when sent, become the fixed marker, whatever their type, because the value of an option the site does not
+	 *   allow may be a credential;
+	 * - option, when sent, is kept only when it is a string that OptionRules::valid_name() accepts; anything else (an array, an integer,
+	 *   null, an over-long string, a name with spaces or control characters) becomes the marker, so no content the tool does not
+	 *   name is stored under option either. The marker is not a valid name, so OptionRules::logged_name() names no option for it.
+	 *
+	 * The input is raw on a refused call, so this reads only what it needs and never throws or emits a notice.
 	 *
 	 * @param array<string, mixed> $input Prepared input, or the input as sent.
 	 * @return array<string, mixed>
 	 */
 	public function log_input( array $input ): array {
-		$name = $input['option'] ?? null;
-		if ( is_string( $name ) && array_key_exists( $name, OptionRules::allowed() ) ) {
-			return $input;
-		}
+		$name    = $input['option'] ?? null;
+		$allowed = is_string( $name ) && array_key_exists( $name, OptionRules::allowed() );
 
-		foreach ( array( 'value', 'expected' ) as $key ) {
-			if ( array_key_exists( $key, $input ) ) {
-				$input[ $key ] = self::NOT_LOGGED;
+		$logged = array();
+		foreach ( $input as $key => $value ) {
+			if ( 'option' === $key ) {
+				$logged[ $key ] = is_string( $value ) && ( $allowed || OptionRules::valid_name( $value ) ) ? $value : self::NOT_LOGGED;
+			} elseif ( 'value' === $key || 'expected' === $key ) {
+				$logged[ $key ] = $allowed ? $value : self::NOT_LOGGED;
 			}
 		}
 
-		return $input;
+		return $logged;
 	}
 
 	/**
