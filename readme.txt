@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.5
+Stable tag: 0.5.6
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.6 =
 * Added: the change log names the option an update-option entry changed (object_name in get-change-log, and the admin screen).
 * Security: a refused update-option call that names an option not on the allowlist keeps a fixed marker in place of value and expected in the change log, not the sent value.
 
@@ -220,6 +220,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.6 =
+Security release. A refused update-option call no longer keeps the sent value in the change log when the option is not on the allowlist, and the change log now names the option an entry changed. Update now.
 
 = 0.5.5 =
 Security release. The menu tool now checks current data, and applies the same rule to a linked post, whenever it adds, shows, hides or moves an item. Update now.
