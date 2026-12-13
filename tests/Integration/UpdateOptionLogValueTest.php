@@ -30,6 +30,9 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 	/** What the stored input holds in place of a value that was sent for a name that is not allowed. */
 	private const MARKER = '[not logged: the option is not allowed]';
 
+	/** What the stored input holds in place of a value or expected that is not a string, for a name that IS allowed. */
+	private const NOT_A_STRING_MARKER = '[not logged: not a string]';
+
 	/** The get-change-log ability, which the agent reads its own entries through. */
 	private const GET_CHANGE_LOG = 'steadhand/get-change-log';
 
@@ -314,7 +317,7 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 		$this->assertSame(
 			array(
 				'option'   => 'blogname',
-				'value'    => self::MARKER,
+				'value'    => self::NOT_A_STRING_MARKER,
 				'expected' => 'Title',
 			),
 			$ability->log_input(
@@ -324,7 +327,7 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 					'expected' => 'Title',
 				)
 			),
-			'A value that is not a string is the marker.'
+			'A value that is not a string is the not-a-string marker, not the not-allowed marker.'
 		);
 	}
 
@@ -584,6 +587,24 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 		$input = json_decode( (string) $row['input'], true );
 		$this->assertIsArray( $input );
 		$this->assertSame( 'blogname', $input['option'] ?? null, 'The name of an allowed option is kept.' );
-		$this->assertSame( self::MARKER, $input[ $key ] ?? null, "A non-string $key of an allowed name is the marker." );
+		$this->assertSame( self::NOT_A_STRING_MARKER, $input[ $key ] ?? null, "A non-string $key of an allowed name is the not-a-string marker." );
+	}
+
+	/**
+	 * Negative: a value that is not a string under a name NOT allowed still gets the not-allowed marker, not the not-a-string one.
+	 */
+	public function test_a_non_string_value_under_a_name_not_allowed_is_the_not_allowed_marker(): void {
+		$agent = $this->option_agent();
+
+		$this->execute_ability(
+			self::ABILITY,
+			array(
+				'option' => 'siteurl',
+				'value'  => array( self::PLANTED ),
+			)
+		);
+
+		$input = json_decode( (string) $this->latest_row( $agent )['input'], true );
+		$this->assertSame( self::MARKER, $input['value'] ?? null, 'A non-string value under a name not allowed is the not-allowed marker.' );
 	}
 }
