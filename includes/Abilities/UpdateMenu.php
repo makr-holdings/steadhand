@@ -365,6 +365,12 @@ final class UpdateMenu extends Ability {
 	 * @return bool
 	 */
 	public function authorize_object( array $input ): bool {
+		// While the cache invalidation is suspended every operation is refused here, so the call is logged as blocked and no guardrail
+		// or write limit counts it. A custom-link add names no post, so the fresh-post refresh above does not catch it.
+		if ( FreshPost::suspended() ) {
+			return false;
+		}
+
 		$user = wp_get_current_user();
 		if ( ! Capabilities::user_has( $user, Capabilities::MENUS )
 			|| ! Capabilities::user_has( $user, Capabilities::READ )
@@ -539,8 +545,9 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * Performs the operation. It checks the object again first, then the menu's size, then the operation's own rules against fresh
-	 * data. The writer does the change; the result is read back for the output.
+	 * Performs the operation. While the cache invalidation is suspended, every operation is refused first, with the generic refusal and
+	 * no write. Otherwise it checks the object again, then the menu's size, then the operation's own rules against fresh data. The
+	 * writer does the change; the result is read back for the output.
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return array<string, mixed>|\WP_Error
@@ -549,8 +556,15 @@ final class UpdateMenu extends Ability {
 		$this->previous_unlisted = false;
 		$this->item_unlisted     = false;
 
-		// The posts the check reads are made fresh first, so the check sees them as they are now. While the cache invalidation is
-		// suspended they cannot be, and the call is refused before any check (the same refusal as the other post abilities).
+		// While the cache invalidation is suspended nothing can be made fresh, so every operation is refused before any check or write.
+		// The object check (authorize_object()) refuses this first when the suspension is on at the start of the call. This guard is
+		// the backstop for a suspension that starts during the call, before any write, and it covers an add of a custom link, which
+		// names no post.
+		if ( FreshPost::suspended() ) {
+			return PostReader::not_found();
+		}
+
+		// The posts the check reads are made fresh first, so the check sees them as they are now.
 		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();
 		}
