@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Fixed
+- While core's cache invalidation was suspended, `steadhand/update-menu` refused every operation except an add of a custom link, which was stored as a hidden draft and then failed as a partial write. Every operation, including that add, is now refused with the generic text before anything is written.
+
 ## [0.5.6] - 2026-12-13
 
 ### Added

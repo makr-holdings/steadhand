@@ -539,8 +539,9 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * Performs the operation. It checks the object again first, then the menu's size, then the operation's own rules against fresh
-	 * data. The writer does the change; the result is read back for the output.
+	 * Performs the operation. While the cache invalidation is suspended, every operation is refused first, with the generic refusal and
+	 * no write. Otherwise it checks the object again, then the menu's size, then the operation's own rules against fresh data. The
+	 * writer does the change; the result is read back for the output.
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return array<string, mixed>|\WP_Error
@@ -549,8 +550,14 @@ final class UpdateMenu extends Ability {
 		$this->previous_unlisted = false;
 		$this->item_unlisted     = false;
 
-		// The posts the check reads are made fresh first, so the check sees them as they are now. While the cache invalidation is
-		// suspended they cannot be, and the call is refused before any check (the same refusal as the other post abilities).
+		// While the cache invalidation is suspended nothing can be made fresh, so every operation is refused before any check or write.
+		// This covers an add of a custom link too, which names no post: without it the item would be stored as a draft and the call
+		// would then fail, leaving a hidden row behind (the same refusal as the other post abilities).
+		if ( FreshPost::suspended() ) {
+			return PostReader::not_found();
+		}
+
+		// The posts the check reads are made fresh first, so the check sees them as they are now.
 		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();
 		}

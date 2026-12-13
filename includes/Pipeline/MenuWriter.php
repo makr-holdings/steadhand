@@ -87,11 +87,17 @@ final class MenuWriter {
 	 * @param array{type: string, object: string, object_id: int, url: string, title: string, parent: int, position: int} $spec           The item to add.
 	 * @param array{count: int, max_order: int, parent_state: array<string, mixed>|null}                                  $expected       What the caller read.
 	 * @param callable                                                                                                    $still_allowed  Called with null (there is no item yet). Returns true when the caller may still add. For an add it is called twice: before the insert, and again right before the new item is published (finish_add()), so the caller's full check holds at the moment the item becomes visible.
-	 * @return array{id: int}|\WP_Error The new item's ID, or the refusal or failure.
+	 * @return array{id: int}|\WP_Error The new item's ID, or the refusal or failure. The generic refusal, before any write, while the cache invalidation is suspended.
 	 * @throws \Throwable Rethrown when raised before the new item's ID is known. Also \LogicException when called outside a write.
 	 */
 	public static function add( \WP_Term $menu, array $spec, array $expected, callable $still_allowed ): array|\WP_Error {
 		self::assert_writing();
+
+		// An add cannot be checked against a fresh menu while the cache invalidation is suspended, and it would store a draft that
+		// cannot be published. Refused before anything is written, whatever the caller checked.
+		if ( FreshPost::suspended() ) {
+			return self::forbidden();
+		}
 
 		if ( ! $still_allowed( null ) ) {
 			return self::forbidden();
