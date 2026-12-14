@@ -20,8 +20,8 @@ use Steadhand\Pipeline\MenuWriter;
  * clear, as another request would), then runs the ability as a menu agent. The positive controls use fresh, published targets, so a
  * refusal of everything cannot pass them.
  *
- * Which fix each test depends on is said in its docblock. A test that is refused by an earlier check (the pipeline's own fresh read of
- * the item and post_id, which is on main already) passes without the changes of this file; its docblock says so.
+ * Which code each test depends on is said in its docblock. A test that is refused by an earlier check (the pipeline's own fresh read of
+ * the item and post_id) does not depend on the ability's own fresh reads; its docblock says so.
  */
 final class MenuFreshTest extends MenuWriteTestCase {
 
@@ -180,7 +180,7 @@ final class MenuFreshTest extends MenuWriteTestCase {
 
 	/**
 	 * Show: a post link hidden by Steadhand, whose post is made a draft behind the cache, is refused, and the item stays hidden.
-	 * Depends on the fresh read in link_is_published(): the cached copy says publish.
+	 * Depends on the fresh read in linked_post_publishable(), which link_is_published() calls: the cached copy says publish.
 	 */
 	public function test_show_refuses_a_linked_post_set_to_draft_behind_the_cache(): void {
 		$menu = $this->classic_menu( 'Fresh draft ' . wp_generate_password( 6, false ) );
@@ -272,8 +272,8 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Add: a post set to draft behind the cache is refused with the generic text, and no item is created. The pipeline already makes the
-	 * post_id fresh before the check on main, so this passes without this change too; it guards that path.
+	 * Add: a post set to draft behind the cache is refused with the generic text, and no item is created. The pipeline makes the
+	 * post_id fresh before the check, so this does not depend on the ability's own fresh reads; it guards that path.
 	 */
 	public function test_add_refuses_a_post_set_to_draft_behind_the_cache(): void {
 		$menu = $this->classic_menu( 'Fresh add ' . wp_generate_password( 6, false ) );
@@ -357,7 +357,7 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	/**
 	 * Hide, writer level: the child is published by a hook on the parent's status write, after the ability's check. The writer's tree
 	 * check finds it, puts the parent back to publish and reports a partial failure. A regression guard: the parent's own status write
-	 * changes the posts' cache version, so the writer's menu read is a fresh query and sees the child as published, on main too.
+	 * changes the posts' cache version, so the writer's menu read is a fresh query and sees the child as published.
 	 */
 	public function test_hide_is_put_back_when_a_child_is_published_between_the_check_and_the_write(): void {
 		$menu   = $this->classic_menu( 'Fresh tree ' . wp_generate_password( 6, false ) );
@@ -678,7 +678,7 @@ final class MenuFreshTest extends MenuWriteTestCase {
 
 	/**
 	 * Suspended cache invalidation: show and add are refused with the generic text and change nothing. The pipeline's own fresh read of
-	 * the item and post_id refuses both on main, so this passes without this change too; it guards the path.
+	 * the item and post_id refuses both, so this does not depend on the ability's own fresh reads; it guards the path.
 	 */
 	public function test_with_the_object_cache_suspended_show_and_add_refuse_and_change_nothing(): void {
 		$menu = $this->classic_menu( 'Fresh suspended ' . wp_generate_password( 6, false ) );
