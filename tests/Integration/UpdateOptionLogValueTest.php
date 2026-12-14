@@ -13,6 +13,7 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Abilities\UpdateOption;
 use Steadhand\Log\Schema;
+use Steadhand\Pipeline\OptionRules;
 
 /**
  * Most tests are negative. A planted value is unique, so a search for it finds nothing unless a stored row or output holds it.
@@ -28,6 +29,9 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 
 	/** What the stored input holds in place of a value that was sent for a name that is not allowed. */
 	private const MARKER = '[not logged: the option is not allowed]';
+
+	/** What the stored input holds in place of a value or expected that is not a string, for a name that IS allowed. */
+	private const NOT_A_STRING_MARKER = '[not logged: not a string]';
 
 	/** The get-change-log ability, which the agent reads its own entries through. */
 	private const GET_CHANGE_LOG = 'steadhand/get-change-log';
@@ -298,16 +302,309 @@ final class UpdateOptionLogValueTest extends OptionTestCase {
 	}
 
 	/**
-	 * The value of an allowed name is returned unchanged by log_input(), whatever its type.
+	 * For an allowed name, log_input() keeps option, and value and expected when they are strings. A value that is not a string becomes the
+	 * marker, so the stored input holds no content the tool's schema would refuse.
 	 */
 	public function test_log_input_keeps_the_input_of_an_allowed_name(): void {
 		$ability = new UpdateOption();
 		$input   = array(
 			'option'   => 'blogname',
-			'value'    => array( 'x' ),
+			'value'    => 'Title',
 			'expected' => 'Title',
 		);
 
 		$this->assertSame( $input, $ability->log_input( $input ) );
+		$this->assertSame(
+			array(
+				'option'   => 'blogname',
+				'value'    => self::NOT_A_STRING_MARKER,
+				'expected' => 'Title',
+			),
+			$ability->log_input(
+				array(
+					'option'   => 'blogname',
+					'value'    => array( 'x' ),
+					'expected' => 'Title',
+				)
+			),
+			'A value that is not a string is the not-a-string marker, not the not-allowed marker.'
+		);
+	}
+
+	/** Planted text in a key the tool does not have, in a nested value or as a whole key name. */
+	private const EXTRA_PLANTED = 'EXTRA-PLANTED-8128';
+
+	/** Planted text inside an option value that is not a valid option name. */
+	private const OPTION_PLANTED = 'OPTION-PLANTED-3315';
+
+	/**
+	 * Refused calls with keys the tool does not have. Each has a name not on the allowlist, or none.
+	 *
+	 * @return array<string, array{0: array<string, mixed>}>
+	 */
+	public static function refused_calls_with_extra_keys(): array {
+		$planted = self::EXTRA_PLANTED;
+
+		return array(
+			'extra string key'        => array(
+				array(
+					'option' => 'siteurl',
+					'value'  => 'Other text',
+					'extra'  => $planted,
+				),
+			),
+			'extra array key'         => array(
+				array(
+					'option' => 'some_plugin_option',
+					'value'  => 'Other text',
+					'extra'  => array( $planted ),
+				),
+			),
+			'extra nested key'        => array(
+				array(
+					'option' => 'smtp_password',
+					'value'  => 'Other text',
+					'extra'  => array( 'a' => array( 'b' => array( $planted ) ) ),
+				),
+			),
+			'extra key with expected' => array(
+				array(
+					'option'   => 'my_plugin_api_key',
+					'expected' => 'Other text',
+					'note'     => $planted,
+				),
+			),
+			'extra key only'          => array( array( 'extra' => $planted ) ),
+		);
+	}
+
+	/**
+	 * Negative: a refused call with keys the tool does not have. The stored input holds exactly the keys sent among option, value and
+	 * expected, and the planted text appears nowhere in the stored input column.
+	 *
+	 * @dataProvider refused_calls_with_extra_keys
+	 *
+	 * @param array<string, mixed> $args The call's arguments.
+	 */
+	public function test_a_refused_call_with_extra_keys_stores_only_the_tools_own_keys( array $args ): void {
+		$agent = $this->option_agent();
+
+		$this->assertWPError( $this->execute_ability( self::ABILITY, $args ), 'The call must be refused.' );
+
+		$row = $this->latest_row( $agent );
+		$this->assertStringNotContainsString( self::EXTRA_PLANTED, (string) $row['input'], 'The planted text must not be in the stored input.' );
+
+		$input = json_decode( (string) $row['input'], true );
+		$this->assertIsArray( $input );
+		$this->assertEqualsCanonicalizing(
+			array_values( array_intersect( array_keys( $args ), array( 'option', 'value', 'expected' ) ) ),
+			array_keys( $input ),
+			'The stored input holds exactly the tool keys that were sent.'
+		);
+	}
+
+	/**
+	 * Option values that are not valid option names: an array, an integer, null, an over-long string, a name with spaces and one with
+	 * control characters. Each holds the planted text, except the integer and null.
+	 *
+	 * @return array<string, array{0: mixed}>
+	 */
+	public static function option_values_that_are_not_names(): array {
+		$planted = self::OPTION_PLANTED;
+
+		return array(
+			'option an array'           => array( array( $planted ) ),
+			'option an integer'         => array( 3315 ),
+			'option null'               => array( null ),
+			'option a 5000-char string' => array( str_repeat( 'a', 4990 ) . $planted ),
+			'option with spaces'        => array( 'blog name ' . $planted ),
+			'option with control chars' => array( "blogname\x07\x1b" . $planted ),
+		);
+	}
+
+	/**
+	 * Negative: an option that is not a valid name is stored as the marker, and the planted text appears nowhere in the stored row.
+	 *
+	 * @dataProvider option_values_that_are_not_names
+	 *
+	 * @param mixed $option The option as sent.
+	 */
+	public function test_an_option_that_is_not_a_valid_name_is_stored_as_the_marker( mixed $option ): void {
+		$agent = $this->option_agent();
+
+		$this->execute_ability(
+			self::ABILITY,
+			array(
+				'option' => $option,
+				'value'  => 'Other text',
+			)
+		);
+
+		$row = $this->latest_row( $agent );
+		$this->assertStringNotContainsString( self::OPTION_PLANTED, (string) wp_json_encode( $row ), 'No part of the stored row may hold the planted text.' );
+
+		$input = json_decode( (string) $row['input'], true );
+		$this->assertIsArray( $input );
+		$this->assertSame( self::MARKER, $input['option'] ?? null, 'A name that is not a valid name is stored as the marker.' );
+		$this->assertSame( self::MARKER, $input['value'] ?? null, 'The value of a name not allowed is the marker.' );
+	}
+
+	/**
+	 * Positive: a valid name that is not on the allowlist is kept as sent, and its value is the marker.
+	 */
+	public function test_a_valid_name_that_is_not_allowed_is_kept_as_sent(): void {
+		$agent = $this->option_agent();
+
+		$this->execute_ability(
+			self::ABILITY,
+			array(
+				'option' => 'siteurl',
+				'value'  => self::PLANTED,
+			)
+		);
+
+		$input = json_decode( (string) $this->latest_row( $agent )['input'], true );
+		$this->assertSame( 'siteurl', $input['option'] ?? null, 'A valid name not allowed is kept as sent.' );
+		$this->assertSame( self::MARKER, $input['value'] ?? null, 'The value of a name not allowed is the marker.' );
+	}
+
+	/**
+	 * Positive: an allowed name with a key the tool does not have is refused by the schema. The stored input keeps option and value as
+	 * sent, and the extra key is absent.
+	 */
+	public function test_an_allowed_name_with_an_extra_key_keeps_option_and_value_and_drops_the_extra_key(): void {
+		$agent = $this->option_agent();
+
+		$result = $this->execute_ability( self::ABILITY, $this->args( 'blogname', 'Plain Title' ) + array( 'extra' => self::EXTRA_PLANTED ) );
+		$this->assertWPError( $result, 'The call with an extra key must be refused.' );
+
+		$row = $this->latest_row( $agent );
+		$this->assertStringNotContainsString( self::EXTRA_PLANTED, (string) $row['input'] );
+
+		$input = json_decode( (string) $row['input'], true );
+		$this->assertSame(
+			array(
+				'option' => 'blogname',
+				'value'  => 'Plain Title',
+			),
+			$input
+		);
+	}
+
+	/**
+	 * Positive: a successful call for an allowed name stores the same input as before this change: option and value as sent.
+	 */
+	public function test_a_successful_allowed_call_stores_the_same_input(): void {
+		$agent = $this->option_agent();
+		$args  = $this->args( 'blogname', 'Plain Title' );
+
+		$this->assertIsArray( $this->execute_ability( self::ABILITY, $args ) );
+
+		$input = json_decode( (string) $this->latest_row( $agent )['input'], true );
+		$this->assertSame( $args, $input );
+	}
+
+	/**
+	 * Negative: a key that was not sent is not added to the stored input, and a call with no keys stores an empty input.
+	 */
+	public function test_keys_that_were_not_sent_are_not_added(): void {
+		$agent = $this->option_agent();
+
+		$this->execute_ability( self::ABILITY, array( 'option' => 'siteurl' ) );
+		$input = json_decode( (string) $this->latest_row( $agent )['input'], true );
+		$this->assertSame( array( 'option' => 'siteurl' ), $input, 'Only option was sent, so only option is stored.' );
+
+		$this->execute_ability( self::ABILITY, array() );
+		$input = json_decode( (string) $this->latest_row( $agent )['input'], true );
+		$this->assertSame( array(), $input, 'Nothing was sent, so nothing is stored.' );
+	}
+
+	/**
+	 * Negative: the name helper names no option for an entry whose stored option is the marker.
+	 */
+	public function test_logged_name_names_no_option_for_a_marker_entry(): void {
+		$agent = $this->option_agent();
+
+		$this->execute_ability(
+			self::ABILITY,
+			array(
+				'option' => array( 'blogname' ),
+				'value'  => 'Other text',
+			)
+		);
+		$row = $this->latest_row( $agent );
+
+		$this->assertSame( self::MARKER, json_decode( (string) $row['input'], true )['option'] ?? null );
+		$this->assertSame( '', OptionRules::logged_name( self::ABILITY, 'option', (string) $row['input'] ), 'The marker names no option.' );
+		$this->assertSame( '', OptionRules::logged_name( self::ABILITY, 'option', (string) wp_json_encode( array( 'option' => self::MARKER ) ) ) );
+	}
+
+	/** Planted text in a value or expected of an allowed name that is not a string. */
+	private const ALLOWED_PLANTED = 'ALLOWED-PLANTED-5512';
+
+	/**
+	 * Calls for an allowed name whose value or expected is not a string. Each entry is the key that holds the odd value and the value.
+	 *
+	 * @return array<string, array{0: string, 1: mixed}>
+	 */
+	public static function non_string_values_of_an_allowed_name(): array {
+		$planted = self::ALLOWED_PLANTED;
+
+		return array(
+			'value an array'        => array( 'value', array( $planted ) ),
+			'value nested array'    => array( 'value', array( 'a' => array( 'b' => $planted ) ) ),
+			'value an integer'      => array( 'value', 3315 ),
+			'expected an array'     => array( 'expected', array( $planted ) ),
+			'expected nested array' => array( 'expected', array( 'a' => array( 'b' => $planted ) ) ),
+			'expected an integer'   => array( 'expected', 3315 ),
+		);
+	}
+
+	/**
+	 * Negative: for an allowed name, a value or expected that is not a string is stored as the marker, and the planted text appears nowhere
+	 * in the row read from the database. A string value is kept, as the other tests show.
+	 *
+	 * @dataProvider non_string_values_of_an_allowed_name
+	 *
+	 * @param string $key   The key that holds the odd value.
+	 * @param mixed  $odd   The odd value.
+	 */
+	public function test_a_non_string_value_or_expected_of_an_allowed_name_is_stored_as_the_marker( string $key, mixed $odd ): void {
+		$agent = $this->option_agent();
+
+		$args = $this->args( 'blogname', 'Plain Title' );
+		if ( 'expected' === $key ) {
+			$args['expected'] = $odd;
+		} else {
+			$args['value'] = $odd;
+		}
+
+		$this->assertWPError( $this->execute_ability( self::ABILITY, $args ), 'The call must be refused.' );
+
+		$row = $this->latest_row( $agent );
+		$this->assertStringNotContainsString( self::ALLOWED_PLANTED, (string) wp_json_encode( $row ), 'No part of the stored row may hold the planted text.' );
+
+		$input = json_decode( (string) $row['input'], true );
+		$this->assertIsArray( $input );
+		$this->assertSame( 'blogname', $input['option'] ?? null, 'The name of an allowed option is kept.' );
+		$this->assertSame( self::NOT_A_STRING_MARKER, $input[ $key ] ?? null, "A non-string $key of an allowed name is the not-a-string marker." );
+	}
+
+	/**
+	 * Negative: a value that is not a string under a name NOT allowed still gets the not-allowed marker, not the not-a-string one.
+	 */
+	public function test_a_non_string_value_under_a_name_not_allowed_is_the_not_allowed_marker(): void {
+		$agent = $this->option_agent();
+
+		$this->execute_ability(
+			self::ABILITY,
+			array(
+				'option' => 'siteurl',
+				'value'  => array( self::PLANTED ),
+			)
+		);
+
+		$input = json_decode( (string) $this->latest_row( $agent )['input'], true );
+		$this->assertSame( self::MARKER, $input['value'] ?? null, 'A non-string value under a name not allowed is the not-allowed marker.' );
 	}
 }

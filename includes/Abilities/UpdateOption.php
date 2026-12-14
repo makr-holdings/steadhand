@@ -33,10 +33,16 @@ defined( 'ABSPATH' ) || exit;
 final class UpdateOption extends Ability {
 
 	/**
-	 * What the change log keeps in place of the value and expected of a call that names an option the allowlist does not hold (see
-	 * log_input()). Untranslated: it is stored data, not display text.
+	 * What the change log keeps in place of the value and expected of a call that names an option the allowlist does not hold, and in
+	 * place of an option that is not a well-formed name (see log_input()). Untranslated: it is stored data, not display text.
 	 */
 	private const NOT_LOGGED = '[not logged: the option is not allowed]';
+
+	/**
+	 * What the change log keeps in place of a value or expected that is not a string, for a call that names an option the allowlist holds.
+	 * It is not NOT_LOGGED, because that marker tells the reader the option is not allowed, which is false here. Untranslated, as above.
+	 */
+	private const NOT_A_STRING = '[not logged: not a string]';
 
 	/**
 	 * Whether the snapshot of the option before this call could not be saved, so the change log says so (set by snapshot()).
@@ -258,28 +264,47 @@ final class UpdateOption extends Ability {
 	}
 
 	/**
-	 * The input kept in the change log. For an option on the allowlist as it is now, the input is kept unchanged: the sent value is display
-	 * text and the change log keeps it. For any other call (the name is missing, not a string, or not on the allowlist, which is also how a
-	 * refused call with a name the site does not allow arrives), value and expected are replaced by one fixed marker, whatever their type,
-	 * because the value of an option the site does not allow may be a credential. Every other key is kept as sent. The input is raw on a
-	 * refused call, so this reads only what it needs and never throws or emits a notice.
+	 * The input kept in the change log, for a call of any kind.
+	 *
+	 * The logged input holds only the tool's own keys: option, value and expected, in the order sent. Every other key is dropped, on every
+	 * call. A key that was not sent is not added.
+	 *
+	 * For an option on the allowlist as it is now, option is kept as sent, and value and expected are kept when they are strings. A value
+	 * or expected that is not a string (an array, a number, null) becomes NOT_A_STRING, `[not logged: not a string]`, which does not say
+	 * the option is not allowed: a refused direct call can send one, and the schema would have refused it. The sent value is display text
+	 * and the change log keeps it.
+	 *
+	 * For any other call (the name is missing, not a string, or not on the allowlist, which is also how a refused call with a name the site
+	 * does not allow arrives):
+	 * - value and expected, when sent, become NOT_LOGGED, `[not logged: the option is not allowed]`, whatever their type, because the
+	 *   value of an option the site does not allow may be a credential;
+	 * - option, when sent, is kept only when it is a string that OptionRules::valid_name() accepts; anything else (an array, an integer,
+	 *   null, an over-long string, a name with spaces or control characters) becomes the marker, so no content the tool does not
+	 *   name is stored under option either. NOT_LOGGED is not a valid name, so OptionRules::logged_name() names no option for it.
+	 *
+	 * The input is raw on a refused call, so this reads only what it needs and never throws or emits a notice.
 	 *
 	 * @param array<string, mixed> $input Prepared input, or the input as sent.
 	 * @return array<string, mixed>
 	 */
 	public function log_input( array $input ): array {
-		$name = $input['option'] ?? null;
-		if ( is_string( $name ) && array_key_exists( $name, OptionRules::allowed() ) ) {
-			return $input;
-		}
+		$name    = $input['option'] ?? null;
+		$allowed = is_string( $name ) && array_key_exists( $name, OptionRules::allowed() );
 
-		foreach ( array( 'value', 'expected' ) as $key ) {
-			if ( array_key_exists( $key, $input ) ) {
-				$input[ $key ] = self::NOT_LOGGED;
+		$logged = array();
+		foreach ( $input as $key => $value ) {
+			if ( 'option' === $key ) {
+				$logged[ $key ] = is_string( $value ) && ( $allowed || OptionRules::valid_name( $value ) ) ? $value : self::NOT_LOGGED;
+			} elseif ( 'value' === $key || 'expected' === $key ) {
+				if ( ! $allowed ) {
+					$logged[ $key ] = self::NOT_LOGGED;
+				} else {
+					$logged[ $key ] = is_string( $value ) ? $value : self::NOT_A_STRING;
+				}
 			}
 		}
 
-		return $input;
+		return $logged;
 	}
 
 	/**
