@@ -346,8 +346,8 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Through the registered callbacks, an ordinary call of each operation succeeds, and the snapshot row it saves holds the state before the
-	 * call. Update, hide and show save the item's state; move saves the parent and the old order of each row it changes.
+	 * Through the registered callbacks, an ordinary update succeeds, and the snapshot row it saves holds the item's state before the call.
+	 * The other operations have their own tests below (hide, show and move).
 	 */
 	public function test_an_update_through_the_pipeline_saves_the_state_before_the_call(): void {
 		$fixture = $this->three();
@@ -440,7 +440,12 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 		$saved = $this->saved_state_of_latest_call( $agent );
 		$this->assertSame( $fixture['menu'], $saved['menu'] );
 		$this->assertSame( 0, $saved['parent'], 'The item was at the top level before the move.' );
-		$this->assertEquals( $changed, $saved['orders'] );
+		// Both maps are sorted by ID first. The JSON round trip keeps the IDs and orders as integers, so === holds; if it did not, the
+		// assertion would fail rather than pass on a loose match.
+		ksort( $changed );
+		$orders = $saved['orders'];
+		ksort( $orders );
+		$this->assertSame( $changed, $orders );
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------------------
@@ -725,5 +730,165 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 		$this->assertIsArray( $output, 'An ordinary call on the same object is not refused.' );
 		$this->assertTrue( $output['changed'] );
 		$this->assertSame( 'Alpha again', get_post( $fixture['a'] )->post_title );
+	}
+
+	/**
+	 * Makes the snapshot table look missing, so SnapshotStore::save() returns 0 and saves no row. The same filter the snapshot tests use.
+	 */
+	private function make_snapshots_missing(): void {
+		$this->on(
+			'query',
+			static function ( string $query ): string {
+				return str_starts_with( $query, 'SHOW TABLES LIKE' ) && str_contains( $query, 'snapshots' )
+					? "SHOW TABLES LIKE 'steadhand_no_such_table'"
+					: $query;
+			}
+		);
+	}
+
+	/**
+	 * A nested update-menu call on the same ability object, made from a listener that get-menu runs during an outer update, cannot disarm
+	 * the outer call's comparison. The outer update is refused, the nested hide is its own write, and the outer rename is not stored.
+	 */
+	public function test_a_nested_call_on_the_same_object_does_not_disarm_the_outer_comparison(): void {
+		$fixture = $this->three();
+		$this->menu_agent();
+		$ability = $this->update_menu_ability();
+		$outer   = $this->args(
+			$fixture['menu'],
+			'update',
+			array(
+				'item'  => $fixture['a'],
+				'title' => 'Alpha new',
+			)
+		);
+		$inner   = $this->args( $fixture['menu'], 'hide', array( 'item' => $fixture['b'] ) );
+
+		$this->snapshot_call( $ability, $outer );
+		wp_update_post(
+			array(
+				'ID'         => $fixture['a'],
+				'post_title' => 'Changed directly',
+			)
+		);
+
+		// The outer update reads get-menu's list (listed_order()) before it compares, and that read runs this filter. The nested call is
+		// made once, inside the outer call, on the same object.
+		$ran = false;
+		$this->on(
+			'wp_get_nav_menu_items',
+			function ( array $items ) use ( $ability, $inner, &$ran ): array {
+				if ( ! $ran ) {
+					$ran = true;
+					$this->snapshot_call( $ability, $inner );
+					$this->execute_call( $ability, $inner );
+				}
+
+				return $items;
+			},
+			10,
+			3
+		);
+
+		$result = $this->execute_call( $ability, $outer );
+
+		$this->assertTrue( $ran, 'The nested call must run during the outer call.' );
+		$this->assert_refused( $result, 'steadhand_refused_content_changed', self::CHANGED );
+		$this->assertSame( 'Changed directly', get_post( $fixture['a'] )->post_title, 'The outer rename must not be stored.' );
+		$this->assertSame( 'draft', get_post( $fixture['b'] )->post_status, 'The nested hide is its own write and stays.' );
+	}
+
+	/**
+	 * A snapshot whose save returned 0 (the table is missing, so no row is saved) still keeps its record: a change made before the write is
+	 * refused, as it is when the save returns a row ID.
+	 */
+	public function test_a_snapshot_whose_save_returned_zero_is_still_compared(): void {
+		$fixture = $this->three();
+		$this->menu_agent();
+		$ability = $this->update_menu_ability();
+		$input   = $this->args(
+			$fixture['menu'],
+			'update',
+			array(
+				'item'  => $fixture['a'],
+				'title' => 'Alpha new',
+			)
+		);
+
+		$this->make_snapshots_missing();
+		$snapshot = $this->snapshot_call( $ability, $input );
+		$this->assertSame( 0, $snapshot['id'], 'The save must have returned 0.' );
+
+		wp_update_post(
+			array(
+				'ID'         => $fixture['a'],
+				'post_title' => 'Changed directly',
+			)
+		);
+
+		$result = $this->execute_call( $ability, $input );
+
+		$this->assert_refused( $result, 'steadhand_refused_content_changed', self::CHANGED );
+		$this->assertSame( 'Changed directly', get_post( $fixture['a'] )->post_title );
+	}
+
+	/**
+	 * A show that an existing refusal stops (its parent is hidden) keeps that refusal when the item also changed after the snapshot.
+	 */
+	public function test_a_show_refusal_keeps_its_code_under_a_stale_record(): void {
+		$menu   = $this->classic_menu( 'Show ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		$child  = $this->custom_item( $menu, 'Child', 'https://example.com/child', $parent );
+		$this->menu_agent();
+		$hidden = $this->execute_ability( self::UPDATE, $this->args( $menu, 'hide', array( 'item' => $child ) ) );
+		$this->assertIsArray( $hidden, 'The fixture hide must succeed.' );
+		$ability = $this->update_menu_ability();
+		$input   = $this->args( $menu, 'show', array( 'item' => $child ) );
+
+		$this->snapshot_call( $ability, $input );
+		wp_update_post(
+			array(
+				'ID'          => $parent,
+				'post_status' => 'draft',
+			)
+		);
+
+		$result = $this->execute_call( $ability, $input );
+
+		$this->assert_refused( $result, 'steadhand_refused_hidden_parent' );
+		$this->assertSame( 'draft', get_post( $child )->post_status, 'The refused show writes nothing.' );
+	}
+
+	/**
+	 * A move that an existing refusal stops (its new parent became hidden with a published item under it) keeps that refusal when the menu
+	 * also changed after the snapshot.
+	 */
+	public function test_a_move_refusal_keeps_its_code_under_a_stale_record(): void {
+		$fixture = $this->three();
+		$this->menu_agent();
+		$ability = $this->update_menu_ability();
+		$input   = $this->args(
+			$fixture['menu'],
+			'move',
+			array(
+				'item'   => $fixture['c'],
+				'parent' => $fixture['b'],
+				'after'  => 0,
+			)
+		);
+
+		$this->snapshot_call( $ability, $input );
+		wp_update_post(
+			array(
+				'ID'          => $fixture['b'],
+				'post_status' => 'draft',
+			)
+		);
+		$before = $this->menu_rows( $fixture['menu'] );
+
+		$result = $this->execute_call( $ability, $input );
+
+		$this->assert_refused( $result, 'steadhand_refused_hidden_parent' );
+		$this->assertSame( $before, $this->menu_rows( $fixture['menu'] ), 'The refused move writes nothing.' );
 	}
 }
