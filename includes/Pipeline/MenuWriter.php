@@ -1112,6 +1112,14 @@ final class MenuWriter {
 	}
 
 	/**
+	 * The refusal for a call whose item, or for a move whose touched rows, differ from the state its snapshot kept. The ability checks that
+	 * before its write, so the refusal is the same one the writer gives when its own re-read differs. Nothing was changed.
+	 */
+	public static function content_changed(): \WP_Error {
+		return self::changed();
+	}
+
+	/**
 	 * The refusal for a move whose rules say no, with the code MenuRules::plan_move() gave. Nothing was changed.
 	 *
 	 * @param string $code One of the MenuRules::MOVE_ codes.

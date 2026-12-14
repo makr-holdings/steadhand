@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 ### Fixed
 - `steadhand/update-menu` now warns when a `hide` leaves an item the agent cannot show again, because its link is not published, not readable by the agent, of a type that is not allowed, or to a deleted term. The warning gives the same reason as the refusal of `show`.
 - `steadhand/update-menu` now warns that no record was kept when a call changes the menu but the state before it could not be worked out when the snapshot was taken: a move that was refused at that moment, or an item that could not be read then. Before, that call gave no such warning.
+- `steadhand/update-menu` refuses a call whose item (or, for a move, the item's parent or the order of a row whose order the move changes) changed between the snapshot and the write, with `steadhand_refused_content_changed` and nothing written. Before, the call went through on the state it read itself, and the saved record could describe a state the change was not made on.
 
 ## [0.5.7] - 2026-12-14
 
