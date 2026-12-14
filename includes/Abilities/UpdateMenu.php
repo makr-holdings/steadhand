@@ -812,7 +812,9 @@ final class UpdateMenu extends Ability {
 
 	/**
 	 * Whether an item's link passes show's link rule, read as a read call, for the warning after a hide. A throw from other code during
-	 * the check returns false (cannot show). The exception is discarded: its message is never stored or returned.
+	 * the check returns false (cannot show). The exception is discarded: its message is never stored or returned. A throw that escapes a
+	 * WordPress action leaves core's current-filter stack stale for the rest of the request, as it also does when the pipeline's own catch
+	 * handles a throw; nothing Steadhand decides reads that stack.
 	 *
 	 * @param int $item_id The item.
 	 * @return bool

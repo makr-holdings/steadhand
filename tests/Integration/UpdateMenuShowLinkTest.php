@@ -728,10 +728,15 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 	 * hide of a bad link warns; a hide of a custom link after it does not; a show after that does not warn either.
 	 */
 	public function test_one_ability_object_across_calls_does_not_carry_a_warning_flag(): void {
-		$menu   = $this->classic_menu( 'Reuse ' . wp_generate_password( 6, false ) );
-		$bad    = $this->bad_link_item( 'draft' );
-		$custom = $this->custom_item( $menu, 'Reuse custom', 'https://example.com/reuse' );
+		$menu  = $this->classic_menu( 'Reuse ' . wp_generate_password( 6, false ) );
+		$bad   = $this->bad_link_item( 'draft' );
+		$shown = $this->custom_item( $menu, 'Reuse shown', 'https://example.com/reuse-shown' );
+		$kept  = $this->custom_item( $menu, 'Reuse kept', 'https://example.com/reuse-kept' );
 		$this->menu_agent();
+		// Both items are hidden by the agent before the object is held, so a show of one and a no-change hide of the other are
+		// possible later on the same object. Neither path assigns the warning flag, so only the reset in execute() can clear it.
+		$this->assertIsArray( $this->call( $menu, 'hide', $shown ) );
+		$this->assertIsArray( $this->call( $menu, 'hide', $kept ) );
 
 		$registry = ( new Plugin() )->registry();
 		$ability  = null;
@@ -759,16 +764,18 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 		$this->assertIsArray( $first );
 		$this->assertSame( 1, $this->cannot_show_count( $first ), 'The first call warns.' );
 
-		$second = $run( $args( $menu, 'hide', $custom ) );
+		// A show does not assign the flag, so a leaked flag would reach its warnings.
+		$second = $run( $args( $menu, 'show', $shown ) );
 		$this->assertIsArray( $second );
 		$this->assertTrue( $second['changed'] );
-		$this->assertSame( 0, $this->cannot_show_count( $second ), 'The warning of the first call must not reach the second.' );
+		$this->assertSame( 0, $this->cannot_show_count( $second ), 'The warning of the first call must not reach a show.' );
+		$this->assertNotContains( 'Steadhand could not keep a record of the state before this change, so there is no record of it.', $second['warnings'] );
 
-		$third = $run( $args( $menu, 'show', $custom ) );
+		// A hide of an item that is already hidden changes nothing and does not assign the flag either.
+		$third = $run( $args( $menu, 'hide', $kept ) );
 		$this->assertIsArray( $third );
-		$this->assertTrue( $third['changed'] );
-		$this->assertSame( 0, $this->cannot_show_count( $third ) );
-		$this->assertNotContains( 'Steadhand could not keep a record of the state before this change, so there is no record of it.', $third['warnings'] );
+		$this->assertFalse( $third['changed'] );
+		$this->assertSame( array(), $third['warnings'], 'The warning of the first call must not reach a no-change hide.' );
 	}
 
 	/**
