@@ -13,6 +13,8 @@ namespace Steadhand\Tests\Integration;
 use Steadhand\Capabilities;
 use Steadhand\Log\Entry;
 use Steadhand\Pipeline\MenuRules;
+use Steadhand\Pipeline\Pipeline;
+use Steadhand\Plugin;
 
 /**
  * The fixtures are in MenuWriteTestCase. The writer's own rules are in MenuWriterTest; the pure rules are in MenuRulesTest.
@@ -979,5 +981,137 @@ final class UpdateMenuMoveTest extends MenuWriteTestCase {
 		$this->assertStringContainsString( 'get-menu', $result->get_error_message() );
 		$this->assertStringContainsString( 'Appearance > Menus', $result->get_error_message() );
 		$this->assertCount( 3, MenuRules::items_raw( $this->menu_term( $fixture['menu'] ) ), 'No item is lost.' );
+	}
+
+	/**
+	 * The text of the warning for a call that changed the menu with no record of the state before it.
+	 */
+	private const NO_RECORD = 'Steadhand could not keep a record of the state before this change, so there is no record of it.';
+
+	/**
+	 * The update-menu ability object the plugin's registry holds, which is the object the pipeline calls.
+	 *
+	 * @throws \RuntimeException When the ability is not registered.
+	 */
+	private function update_menu_ability(): object {
+		foreach ( ( new Plugin() )->registry()->abilities() as $ability ) {
+			if ( self::ABILITY === $ability->name() ) {
+				return $ability;
+			}
+		}
+
+		throw new \RuntimeException( 'The update-menu ability must be registered.' );
+	}
+
+	/**
+	 * Runs $work as a write call of update-menu, the way the pipeline runs one: update-menu is the innermost call, and a write is under way,
+	 * so the menu's grants apply and the writer runs. The pipeline runs snapshot() and execute() one after the other, so a test that needs
+	 * a change between the two calls on one ability object cannot use the pipeline. Pipeline's enter, leave, enter_write and leave_write
+	 * are private, so they are called by reflection, and each leave is in a finally block with its enter. Use it for nothing else.
+	 *
+	 * @param callable $work The work.
+	 * @return mixed
+	 */
+	private function as_update_menu_write( callable $work ): mixed {
+		$enter       = new \ReflectionMethod( Pipeline::class, 'enter' );
+		$leave       = new \ReflectionMethod( Pipeline::class, 'leave' );
+		$enter_write = new \ReflectionMethod( Pipeline::class, 'enter_write' );
+		$leave_write = new \ReflectionMethod( Pipeline::class, 'leave_write' );
+
+		$enter->invoke( null, true, self::ABILITY );
+		try {
+			$enter_write->invoke( null );
+			try {
+				return $work();
+			} finally {
+				$leave_write->invoke( null );
+			}
+		} finally {
+			$leave->invoke( null );
+		}
+	}
+
+	/**
+	 * A classic menu with A, visible, and B, hidden (a draft), both top level. A cannot go under B while B is hidden.
+	 *
+	 * @return array{menu: int, a: int, b: int}
+	 */
+	private function visible_and_hidden(): array {
+		$menu = $this->classic_menu( 'Record ' . wp_generate_password( 6, false ) );
+
+		return array(
+			'menu' => $menu,
+			'a'    => $this->custom_item( $menu, 'Alpha', 'https://example.com/alpha', 0, 1 ),
+			'b'    => $this->draft_custom_item( $menu, 'Beta', 'https://example.com/beta', 0, 2 ),
+		);
+	}
+
+	/**
+	 * A move that is refused when its snapshot is taken (no record of the state before it can be saved), and valid when it executes,
+	 * changes the menu and says that no record was kept. The record warning is the only one this gives.
+	 */
+	public function test_a_move_with_no_record_that_changes_the_menu_warns_that_no_record_was_kept(): void {
+		$fixture = $this->visible_and_hidden();
+		$this->assign_location( $fixture['menu'] );
+		$this->menu_agent();
+		$ability = $this->update_menu_ability();
+		$input   = $this->move_args( $fixture['menu'], $fixture['a'], $fixture['b'], 0 );
+
+		$snapshot = $this->as_update_menu_write( fn(): array => $ability->snapshot( $input ) );
+		$this->assertSame( 0, $snapshot['id'], 'The move is refused at snapshot time, so no record is saved.' );
+
+		// The plan that was refused is valid now: B is shown again, which the administrator's status change does here.
+		wp_update_post(
+			array(
+				'ID'          => $fixture['b'],
+				'post_status' => 'publish',
+			)
+		);
+
+		$output = $this->as_update_menu_write( fn(): mixed => $ability->execute( $input ) );
+
+		$this->assertIsArray( $output );
+		$this->assertTrue( $output['changed'] );
+		$this->assertSame( array( self::NO_RECORD ), $output['warnings'] );
+		$this->assertSame( $fixture['b'], MenuRules::fresh_state( $fixture['a'] )['parent'], 'The move must be written.' );
+	}
+
+	/**
+	 * An ordinary move through the pipeline, which saves its record, gives no record warning.
+	 */
+	public function test_an_ordinary_move_through_the_pipeline_gives_no_record_warning(): void {
+		$fixture = $this->three();
+		$this->menu_agent();
+
+		$output = $this->execute_ability( self::ABILITY, $this->move_args( $fixture['menu'], $fixture['c'], 0, $fixture['a'] ) );
+
+		$this->assertIsArray( $output );
+		$this->assertTrue( $output['changed'] );
+		$this->assertNotContains( self::NO_RECORD, $output['warnings'] );
+	}
+
+	/**
+	 * A move refused at snapshot time and again at execute time returns the same refusal the pipeline returns, changes nothing, and
+	 * gives no record warning, because it changed nothing.
+	 */
+	public function test_a_refused_move_with_no_record_returns_the_refusal_unchanged(): void {
+		$fixture = $this->visible_and_hidden();
+		$this->menu_agent();
+		$ability = $this->update_menu_ability();
+		$input   = $this->move_args( $fixture['menu'], $fixture['a'], $fixture['b'], 0 );
+		$before  = $this->shape( $fixture['menu'] );
+
+		$snapshot = $this->as_update_menu_write( fn(): array => $ability->snapshot( $input ) );
+		$this->assertSame( 0, $snapshot['id'] );
+		$refused = $this->as_update_menu_write( fn(): mixed => $ability->execute( $input ) );
+
+		$this->assert_refused( $refused, 'steadhand_refused_hidden_parent' );
+		$this->assertSame(
+			$this->execute_ability( self::ABILITY, $input )->get_error_message(),
+			$refused->get_error_message(),
+			'The refusal must be the one the pipeline gives.'
+		);
+		$this->assertSame( $before, $this->shape( $fixture['menu'] ), 'A refused move changes nothing.' );
+		$this->assertSame( 0, $this->announced );
 	}
 }

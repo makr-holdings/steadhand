@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Fixed
+- `steadhand/update-menu` now warns when a `hide` leaves an item the agent cannot show again, because its link is not published, not readable by the agent, of a type that is not allowed, or to a deleted term. The warning gives the same reason as the refusal of `show`.
+- `steadhand/update-menu` now warns that no record was kept when a move changes the menu but its state before could not be worked out when the snapshot was taken. Before, that call gave no such warning.
+
 ## [0.5.7] - 2026-12-14
 
 ### Changed

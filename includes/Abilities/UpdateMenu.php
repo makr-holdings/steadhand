@@ -68,6 +68,14 @@ final class UpdateMenu extends Ability {
 	private bool $before_unsaved = false;
 
 	/**
+	 * Whether a hide that changed the item left it with a link that show would refuse (link_is_published() false after the write), so
+	 * the call warns that the agent cannot show the item again. Set by hide(), reset by execute().
+	 *
+	 * @var bool
+	 */
+	private bool $hidden_unshowable = false;
+
+	/**
 	 * The operations, and the input fields each one takes beyond kind, menu and op.
 	 */
 	private const OPS = array(
@@ -480,8 +488,10 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * Saves the state of the item before an update, hide or show, in the snapshot table. The call is not undoable yet, so the snapshot
-	 * is kept as a record only, and the change log says so. An add has no item to save, so it saves nothing.
+	 * Saves the state of the item before an update, hide, show or move, in the snapshot table. The call is not undoable yet, so the
+	 * snapshot is kept as a record only, and the change log says so. An add has no item to save, so it saves nothing and no warning
+	 * is due. When the item's state, or for a move the state before it, cannot be worked out here, no record is saved and
+	 * $before_unsaved is set, so a call that then changes the menu says so in its warnings.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
 	 * @return array{id: int, undoable: bool}
@@ -498,6 +508,8 @@ final class UpdateMenu extends Ability {
 
 		$item = MenuRules::fresh_state( (int) $input['item'] );
 		if ( null === $item ) {
+			$this->before_unsaved = true;
+
 			return array(
 				'id'       => 0,
 				'undoable' => false,
@@ -508,6 +520,8 @@ final class UpdateMenu extends Ability {
 		if ( 'move' === $input['op'] ) {
 			$state = $this->move_state( $input );
 			if ( null === $state ) {
+				$this->before_unsaved = true;
+
 				return array(
 					'id'       => 0,
 					'undoable' => false,
@@ -555,6 +569,7 @@ final class UpdateMenu extends Ability {
 	public function execute( array $input ): array|\WP_Error {
 		$this->previous_unlisted = false;
 		$this->item_unlisted     = false;
+		$this->hidden_unshowable = false;
 
 		// While the cache invalidation is suspended nothing can be made fresh, so every operation is refused before any check or write.
 		// The object check (authorize_object()) refuses this first when the suspension is on at the start of the call. This guard is
@@ -786,6 +801,12 @@ final class UpdateMenu extends Ability {
 			return $after;
 		}
 
+		// Checked after the write, on the item as it is now. A link that show would refuse now gets the warning, so the agent learns
+		// it cannot show the item again. A hide that changed nothing gets no warning, and neither does a link that passes. The check
+		// reads the item's meta and its linked object after the write, so it runs as a read: the write grants do not reach it.
+		$this->hidden_unshowable = (bool) $written['changed']
+			&& ! (bool) Pipeline::as_read( fn(): bool => $this->link_is_published( $item_id ) );
+
 		return $this->result( $input, $menu, $after, $previous, (bool) $written['changed'] );
 	}
 
@@ -996,8 +1017,8 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * The warnings for a call that changed the menu: the one about Save Menu after a hide, the one about an added item, and the one about
-	 * a menu with no theme location.
+	 * The warnings for a call that changed the menu: the one about Save Menu after a hide, the one about a hide that leaves an item
+	 * show cannot restore, the one about an added item, and the one about a menu with no theme location.
 	 *
 	 * @param string $op      The operation.
 	 * @param int    $menu_id The menu.
@@ -1012,6 +1033,10 @@ final class UpdateMenu extends Ability {
 		$warnings = array();
 		if ( 'hide' === $op ) {
 			$warnings[] = __( 'Saving this menu in Appearance > Menus publishes a hidden item again, because WordPress publishes every item on Save Menu. Hide it again with op hide if that happens.', 'steadhand' );
+		}
+
+		if ( $this->hidden_unshowable ) {
+			$warnings[] = __( 'This agent cannot show this item again with op show: the page, post or term it links to is not published, or is not one this agent can read. An administrator can publish the item in Appearance > Menus.', 'steadhand' );
 		}
 
 		if ( 'add' === $op ) {
