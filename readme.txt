@@ -72,14 +72,14 @@ Write:
 
 = Requirements =
 
-WordPress 6.9 or later, PHP 8.1 or later, the MCP Adapter plugin, and HTTPS, which Application Passwords need.
+WordPress 6.9 or later, PHP 8.1 or later, the MCP Adapter plugin version 0.7.2 or later, and HTTPS, which Application Passwords need.
 
 Steadhand makes no calls to AI providers and sends no telemetry.
 
 == Installation ==
 
 1. Install and activate the MCP Adapter plugin.
-2. Install and activate Steadhand. WordPress will not activate it until the MCP Adapter is active. If the adapter is missing later, Steadhand shows a notice and offers no tools.
+2. Install and activate Steadhand. WordPress will not activate it until the MCP Adapter is active. If the adapter is missing, or older than 0.7.2, Steadhand shows a notice and offers no tools.
 3. In wp-admin, go to Steadhand, then Agents, and choose Add agent. Enter a username, tick the capabilities the agent may use, and enter a connection name for its first Application Password. The connection name appears in the change log. Use a new user for the agent, not an administrator account.
 4. Copy the Application Password when it is shown, with the connection command printed below it. It is shown once and cannot be shown again. If it is lost, revoke it and add another on the Agents screen.
 5. In your MCP client, add a server at https://your-site.example/wp-json/steadhand/mcp, using your site's address. Use HTTP Basic authentication, with the agent's username and the Application Password.
@@ -130,6 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
+* Changed: Steadhand now requires MCP Adapter 0.7.2 or later. With an older one it shows a notice and offers no tools.
 * Fixed: update-menu refuses every operation, including a custom link add, before any menu item is written while the object cache invalidation is suspended.
 * Security: the change log of a refused update-option call keeps only the option, value and expected keys; a value or expected that is not a string, or belongs to a name not allowed, is a fixed marker.
 

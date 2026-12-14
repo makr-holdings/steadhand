@@ -9,7 +9,7 @@ This is a **security product**. When convenience and safety conflict, choose saf
 - Slug and text domain: `steadhand` · Namespace: `Steadhand\` · Function/option/hook prefix: `steadhand_` · Constants: `STEADHAND_`
 - Abilities: `steadhand/<verb>-<noun>`, category `steadhand`
 - MCP endpoint: `/wp-json/steadhand/mcp` (custom server registered on `mcp_adapter_init`)
-- Requires WordPress 6.9+, PHP 8.1+, and the MCP Adapter plugin
+- Requires WordPress 6.9+, PHP 8.1+, and the MCP Adapter plugin (0.7.2+)
 - License: GPL-2.0-or-later (every PHP file gets the standard header)
 
 ## Layout (target)

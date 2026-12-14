@@ -135,7 +135,7 @@ final class LockdownAdminTest extends TestCase {
 			$dependent_before[ $hook ] = $this->callbacks_of( $hook, Registry::class ) + $this->callbacks_of( $hook, Server::class );
 		}
 
-		$booted = ( new Plugin() )->boot( new Requirements( false, false ) );
+		$booted = ( new Plugin() )->boot( new Requirements( false, false, '' ) );
 
 		$this->assertFalse( $booted );
 		foreach ( self::HOOKS as $hook ) {

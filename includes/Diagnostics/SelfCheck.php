@@ -15,6 +15,7 @@ use Steadhand\Lockdown;
 use Steadhand\Log\NullLogger;
 use Steadhand\Log\Schema;
 use Steadhand\Pipeline\Pipeline;
+use Steadhand\Requirements;
 use Steadhand\Server;
 
 defined( 'ABSPATH' ) || exit;
@@ -56,14 +57,12 @@ final class SelfCheck {
 	}
 
 	/**
-	 * The version of the MCP Adapter, from its own version constant, or '' when it is not loaded.
+	 * The version of the MCP Adapter, from its own version constant. '' when the adapter is not loaded or its version cannot be read.
 	 *
 	 * @return string
 	 */
 	private static function adapter_version(): string {
-		$constant = '\WP\MCP\Core\McpAdapter::VERSION';
-
-		return defined( $constant ) ? PostReader::cut_utf8( (string) constant( $constant ), 40 ) : '';
+		return PostReader::cut_utf8( Requirements::adapter_version(), 40 );
 	}
 
 	/**

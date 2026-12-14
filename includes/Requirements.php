@@ -17,12 +17,20 @@ defined( 'ABSPATH' ) || exit;
 final class Requirements {
 
 	/**
+	 * The oldest MCP Adapter that Steadhand supports. The Requires Plugins header cannot state a version, so this is checked
+	 * at runtime. 0.7.2 is the oldest version Steadhand is tested against, and the adapter's check of a call's input against the
+	 * tool's schema (AbilityPermissionChecker::check()) is marked as added in 0.7.2.
+	 */
+	public const MIN_MCP_ADAPTER = '0.7.2';
+
+	/**
 	 * Record which dependencies are present.
 	 *
-	 * @param bool $has_abilities_api Whether the Abilities API is available.
-	 * @param bool $has_mcp_adapter   Whether the MCP Adapter is available.
+	 * @param bool   $has_abilities_api   Whether the Abilities API is available.
+	 * @param bool   $has_mcp_adapter     Whether the MCP Adapter is available.
+	 * @param string $mcp_adapter_version The MCP Adapter's version, or '' when it cannot be read. A value that is not valid UTF-8 counts as unreadable.
 	 */
-	public function __construct( private bool $has_abilities_api, private bool $has_mcp_adapter ) {}
+	public function __construct( private bool $has_abilities_api, private bool $has_mcp_adapter, private string $mcp_adapter_version ) {}
 
 	/**
 	 * Detect the dependencies in the running environment.
@@ -32,8 +40,48 @@ final class Requirements {
 	public static function detect(): self {
 		return new self(
 			function_exists( 'wp_register_ability' ),
-			class_exists( '\WP\MCP\Core\McpAdapter' )
+			class_exists( '\WP\MCP\Core\McpAdapter' ),
+			self::adapter_version()
 		);
+	}
+
+	/**
+	 * The MCP Adapter's version, from its own version constant.
+	 *
+	 * @return string The version, or '' when the adapter is not loaded, or when the constant is absent, or its value is not a
+	 *                non-empty string of valid UTF-8 (so the version cannot be read).
+	 */
+	public static function adapter_version(): string {
+		$constant = '\WP\MCP\Core\McpAdapter::VERSION';
+
+		if ( ! defined( $constant ) ) {
+			return '';
+		}
+
+		$version = constant( $constant );
+
+		return is_string( $version ) && self::is_readable_version( $version ) ? $version : '';
+	}
+
+	/**
+	 * Whether a version string can be read: non-empty and valid UTF-8. Invalid UTF-8 would make esc_html() return '' and
+	 * leave an empty notice, so such a version is treated as unreadable.
+	 *
+	 * @param string $version The version string.
+	 * @return bool
+	 */
+	private static function is_readable_version( string $version ): bool {
+		return '' !== $version && 1 === preg_match( '//u', $version );
+	}
+
+	/**
+	 * The adapter version this object checks against: the version it was given, or '' when that version cannot be read.
+	 * Both the requirement and the label read it through here, so a directly built object gets the same rule as detect().
+	 *
+	 * @return string
+	 */
+	private function known_version(): string {
+		return self::is_readable_version( $this->mcp_adapter_version ) ? $this->mcp_adapter_version : '';
 	}
 
 	/**
@@ -42,7 +90,21 @@ final class Requirements {
 	 * @return bool
 	 */
 	public function are_met(): bool {
-		return $this->has_abilities_api && $this->has_mcp_adapter;
+		return $this->has_abilities_api && $this->adapter_met();
+	}
+
+	/**
+	 * Whether the MCP Adapter is present at MIN_MCP_ADAPTER or later. An unreadable version is not met (fail closed), and
+	 * so is a pre-release of the minimum, such as 0.7.2-beta1.
+	 *
+	 * @return bool
+	 */
+	private function adapter_met(): bool {
+		$version = $this->known_version();
+
+		return $this->has_mcp_adapter
+			&& '' !== $version
+			&& version_compare( $version, self::MIN_MCP_ADAPTER, '>=' );
 	}
 
 	/**
@@ -59,6 +121,20 @@ final class Requirements {
 
 		if ( ! $this->has_mcp_adapter ) {
 			$missing[] = __( 'MCP Adapter', 'steadhand' );
+		} elseif ( ! $this->adapter_met() ) {
+			$version   = $this->known_version();
+			$missing[] = '' === $version
+				? sprintf(
+					/* translators: %s: the minimum MCP Adapter version. */
+					__( 'MCP Adapter %s or later (the active version could not be read)', 'steadhand' ),
+					self::MIN_MCP_ADAPTER
+				)
+				: sprintf(
+					/* translators: 1: the minimum MCP Adapter version; 2: the MCP Adapter version that is active. */
+					__( 'MCP Adapter %1$s or later (version %2$s is active)', 'steadhand' ),
+					self::MIN_MCP_ADAPTER,
+					\Steadhand\Abilities\PostReader::cut_utf8( $version, 40 )
+				);
 		}
 
 		return $missing;

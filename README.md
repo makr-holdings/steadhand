@@ -34,9 +34,9 @@ The plan is in [docs/SPEC.md](docs/SPEC.md). Release notes are in [CHANGELOG.md]
 
 - WordPress 6.9 or later
 - PHP 8.1 or later
-- The [MCP Adapter](https://wordpress.org/plugins/mcp-adapter/) plugin (WordPress.org slug `mcp-adapter`). Tested with 0.7.2.
+- The [MCP Adapter](https://wordpress.org/plugins/mcp-adapter/) plugin (WordPress.org slug `mcp-adapter`), version 0.7.2 or later. Tested with 0.7.2.
 
-Steadhand declares the MCP Adapter with `Requires Plugins`. If the Abilities API or the MCP Adapter is missing, Steadhand shows an admin notice and does nothing else.
+Steadhand declares the MCP Adapter with `Requires Plugins`, and checks its version at runtime, because the header cannot state one. If the Abilities API is missing, or the MCP Adapter is missing or older than 0.7.2, Steadhand shows an admin notice and does nothing else.
 
 ## How access works today
 
