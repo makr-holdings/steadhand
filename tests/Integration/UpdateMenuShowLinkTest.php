@@ -13,6 +13,7 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Capabilities;
 use Steadhand\Pipeline\MenuWriter;
+use Steadhand\Plugin;
 
 /**
  * Each test runs the ability through the pipeline, as a dedicated agent with steadhand_menus and steadhand_publish. The items are hidden
@@ -377,6 +378,405 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 		$this->assertIsArray( $output );
 		$this->assertTrue( $output['changed'] );
 		$this->assertSame( 'publish', $this->raw_row( $item )->post_status );
+	}
+
+	/**
+	 * The text of the warning a hide gives when the agent could not show the item again (the same text as the show refusal's reason).
+	 */
+	private const CANNOT_SHOW_AGAIN = 'This agent cannot show this item again with op show: the page, post or term it links to is not published, or is not one this agent can read. An administrator can publish the item in Appearance > Menus.';
+
+	/**
+	 * Whether the test denies read_post on the unreadable case's post. The filter reads this property, so it is on for the whole test.
+	 *
+	 * @var bool
+	 */
+	private bool $deny_unreadable = false;
+
+	/**
+	 * A published item in a new classic menu whose link fails show's link rule, for one of four causes: a draft post ('draft'), a post of
+	 * a type that is not allowed ('type'), a published post the agent cannot read ('unreadable'), or a term that no longer exists
+	 * ('term', see below). The item is made while no agent is the current user. Returns the menu and the item.
+	 *
+	 * @param string $kind The cause.
+	 * @return array{menu: int, item: int}
+	 */
+	private function bad_link_item( string $kind ): array {
+		$menu = $this->classic_menu( 'Bad ' . $kind . ' ' . wp_generate_password( 6, false ) );
+
+		if ( 'term' === $kind ) {
+			$term = self::factory()->term->create(
+				array(
+					'taxonomy' => 'category',
+					'name'     => 'Doomed ' . wp_generate_password( 6, false ),
+				)
+			);
+			$item = (int) wp_update_nav_menu_item(
+				$menu,
+				0,
+				array(
+					'menu-item-type'      => 'taxonomy',
+					'menu-item-object'    => 'category',
+					'menu-item-object-id' => $term,
+					'menu-item-status'    => 'publish',
+				)
+			);
+			// Core's delete_term handler (_wp_delete_tax_menu_item) deletes the menu items of a deleted term, so a term deleted with
+			// wp_delete_term() leaves no item to hide. The handler is taken off for this one delete, as a term removed by other code
+			// would be, so the item stays and links to a term that no longer exists. It is put back at once.
+			remove_action( 'delete_term', '_wp_delete_tax_menu_item', 10 );
+			try {
+				wp_delete_term( $term, 'category' );
+			} finally {
+				add_action( 'delete_term', '_wp_delete_tax_menu_item', 10, 3 );
+			}
+
+			return array(
+				'menu' => $menu,
+				'item' => $item,
+			);
+		}
+
+		if ( 'type' === $kind ) {
+			register_post_type(
+				self::TYPE_NOT_ALLOWED,
+				array(
+					'public'       => true,
+					'map_meta_cap' => true,
+					'supports'     => array( 'title', 'editor' ),
+				)
+			);
+		}
+
+		$post = 'type' === $kind
+			? (int) self::factory()->post->create(
+				array(
+					'post_type'   => self::TYPE_NOT_ALLOWED,
+					'post_status' => 'publish',
+					'post_author' => $this->admin_id(),
+					'post_title'  => 'Not an allowed type',
+				)
+			)
+			: $this->admin_post( array( 'post_title' => 'Linked ' . $kind ) );
+
+		if ( 'draft' === $kind ) {
+			$item = (int) wp_update_nav_menu_item(
+				$menu,
+				0,
+				array(
+					'menu-item-type'      => 'post_type',
+					'menu-item-object'    => 'post',
+					'menu-item-object-id' => $post,
+					'menu-item-status'    => 'publish',
+				)
+			);
+			wp_update_post(
+				array(
+					'ID'          => $post,
+					'post_status' => 'draft',
+				)
+			);
+
+			return array(
+				'menu' => $menu,
+				'item' => $item,
+			);
+		}
+
+		if ( 'unreadable' === $kind ) {
+			$this->deny_unreadable = true;
+			$this->deny_read_of( $post, $this->deny_unreadable );
+		}
+
+		$item = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => get_post_type( $post ),
+				'menu-item-object-id' => $post,
+				'menu-item-status'    => 'publish',
+			)
+		);
+
+		return array(
+			'menu' => $menu,
+			'item' => $item,
+		);
+	}
+
+	/**
+	 * The warnings of an output that are the cannot-show-again text, counted.
+	 *
+	 * @param array<string, mixed> $output The output.
+	 */
+	private function cannot_show_count( array $output ): int {
+		return count( array_filter( (array) $output['warnings'], static fn( string $warning ): bool => self::CANNOT_SHOW_AGAIN === $warning ) );
+	}
+
+	/**
+	 * Hides a published item whose link cannot be shown again, and checks the call: it changed the item, the warning is there exactly
+	 * once, and a show is refused with the one link refusal, leaving the item hidden.
+	 *
+	 * @param int $menu The menu.
+	 * @param int $item The item.
+	 * @return array<string, mixed> The hide's output.
+	 */
+	private function assert_hide_warns_and_show_is_refused( int $menu, int $item ): array {
+		$output = $this->call( $menu, 'hide', $item );
+
+		$this->assertIsArray( $output, 'The hide must succeed.' );
+		$this->assertTrue( $output['changed'] );
+		$this->assertSame( 1, $this->cannot_show_count( $output ), 'The cannot-show-again warning must be present exactly once.' );
+		$this->assert_refused( $this->call( $menu, 'show', $item ), 'steadhand_refused_link_target' );
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The refused show must leave the item hidden.' );
+
+		return $output;
+	}
+
+	/**
+	 * A hide of a published item that links to a draft post succeeds and warns, and the later show is refused.
+	 */
+	public function test_a_hide_of_a_link_to_a_draft_post_warns_and_the_show_is_refused(): void {
+		$fixture = $this->bad_link_item( 'draft' );
+		$this->menu_agent();
+
+		$this->assert_hide_warns_and_show_is_refused( $fixture['menu'], $fixture['item'] );
+	}
+
+	/**
+	 * A hide of a published item that links to a post of a type that is not allowed succeeds and warns, and the later show is refused.
+	 */
+	public function test_a_hide_of_a_link_to_a_post_of_a_type_not_allowed_warns_and_the_show_is_refused(): void {
+		$fixture = $this->bad_link_item( 'type' );
+		$this->menu_agent();
+
+		$this->assert_hide_warns_and_show_is_refused( $fixture['menu'], $fixture['item'] );
+	}
+
+	/**
+	 * A hide of a published item that links to a published post the agent cannot read succeeds and warns, and the later show is refused.
+	 */
+	public function test_a_hide_of_a_link_to_a_post_the_agent_cannot_read_warns_and_the_show_is_refused(): void {
+		$fixture = $this->bad_link_item( 'unreadable' );
+		$this->menu_agent();
+
+		$this->assert_hide_warns_and_show_is_refused( $fixture['menu'], $fixture['item'] );
+	}
+
+	/**
+	 * A hide of a published item that links to a term that has been deleted succeeds and warns, and the later show is refused.
+	 */
+	public function test_a_hide_of_a_link_to_a_deleted_term_warns_and_the_show_is_refused(): void {
+		$fixture = $this->bad_link_item( 'term' );
+		$this->menu_agent();
+
+		$this->assert_hide_warns_and_show_is_refused( $fixture['menu'], $fixture['item'] );
+	}
+
+	/**
+	 * The four causes give the same warning text and the same show refusal text, so the agent cannot tell them apart.
+	 */
+	public function test_the_cannot_show_warning_and_the_show_refusal_read_the_same_for_every_cause(): void {
+		$kinds = array();
+		foreach ( array( 'draft', 'type', 'unreadable', 'term' ) as $kind ) {
+			$kinds[ $kind ] = $this->bad_link_item( $kind );
+		}
+		$this->menu_agent();
+
+		// Only the cannot-show warning and the show refusal are compared. For a deleted term get-menu does not list the item, so the
+		// hide also carries get-menu's own two warnings about an unlisted item. Those are not this change and are not compared here.
+		$warnings = array();
+		$refusals = array();
+		foreach ( $kinds as $fixture ) {
+			$output = $this->call( $fixture['menu'], 'hide', $fixture['item'] );
+			$this->assertIsArray( $output );
+			$warnings[] = array_values( array_filter( $output['warnings'], static fn( string $warning ): bool => self::CANNOT_SHOW_AGAIN === $warning ) );
+
+			$refused = $this->call( $fixture['menu'], 'show', $fixture['item'] );
+			$this->assert_refused( $refused, 'steadhand_refused_link_target' );
+			$refusals[] = $refused->get_error_message();
+		}
+
+		$this->assertSame( array( self::CANNOT_SHOW_AGAIN ), $warnings[0] );
+		foreach ( $warnings as $list ) {
+			$this->assertSame( $warnings[0], $list, 'The cannot-show warning of the four causes must be identical.' );
+		}
+		foreach ( $refusals as $message ) {
+			$this->assertSame( $refusals[0], $message, 'The show refusals of the four causes must be identical.' );
+		}
+	}
+
+	/**
+	 * A hide of a published item with a link that passes show's rule (a readable published post, a custom link, an existing term) gives
+	 * no cannot-show warning, and a later show succeeds.
+	 */
+	public function test_a_hide_of_a_link_that_passes_gives_no_such_warning_and_the_show_succeeds(): void {
+		$menu  = $this->classic_menu( 'Passing ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Readable page' ) );
+		$term  = self::factory()->term->create(
+			array(
+				'taxonomy' => 'category',
+				'name'     => 'Kept ' . wp_generate_password( 6, false ),
+			)
+		);
+		$items = array(
+			(int) wp_update_nav_menu_item(
+				$menu,
+				0,
+				array(
+					'menu-item-type'      => 'post_type',
+					'menu-item-object'    => 'post',
+					'menu-item-object-id' => $post,
+					'menu-item-status'    => 'publish',
+				)
+			),
+			$this->custom_item( $menu, 'Custom', 'https://example.com/custom' ),
+			(int) wp_update_nav_menu_item(
+				$menu,
+				0,
+				array(
+					'menu-item-type'      => 'taxonomy',
+					'menu-item-object'    => 'category',
+					'menu-item-object-id' => $term,
+					'menu-item-status'    => 'publish',
+				)
+			),
+		);
+		$this->menu_agent();
+
+		foreach ( $items as $item ) {
+			$output = $this->call( $menu, 'hide', $item );
+			$this->assertIsArray( $output );
+			$this->assertTrue( $output['changed'] );
+			$this->assertSame( 0, $this->cannot_show_count( $output ), 'A link that passes must give no cannot-show warning.' );
+
+			$shown = $this->call( $menu, 'show', $item );
+			$this->assertIsArray( $shown, 'A link that passes must show again.' );
+			$this->assertTrue( $shown['changed'] );
+		}
+	}
+
+	/**
+	 * A hide of an item that is already hidden changes nothing, so it gives no cannot-show warning even when its link cannot be shown.
+	 */
+	public function test_a_hide_of_an_already_hidden_item_with_a_bad_link_gives_no_such_warning(): void {
+		$fixture = $this->bad_link_item( 'draft' );
+		$this->menu_agent();
+		$this->assertIsArray( $this->call( $fixture['menu'], 'hide', $fixture['item'] ) );
+
+		$output = $this->call( $fixture['menu'], 'hide', $fixture['item'] );
+
+		$this->assertIsArray( $output );
+		$this->assertFalse( $output['changed'] );
+		$this->assertSame( 0, $this->cannot_show_count( $output ) );
+		$this->assertSame( array(), $output['warnings'] );
+	}
+
+	/**
+	 * A throw from other code during the check after a hide's write, on the linked post only, counts as "cannot show": the hide still
+	 * succeeds with changed true, the cannot-show warning is given, the item is stored as a draft, and the exception's message appears
+	 * nowhere in the output. The listener is armed only when the item becomes a draft, so the fixtures and the write do not see it.
+	 */
+	public function test_a_throw_during_the_post_write_check_warns_and_the_hide_still_succeeds(): void {
+		$menu  = $this->classic_menu( 'Throw ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Throwing page' ) );
+		$item  = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => 'post',
+				'menu-item-object-id' => $post,
+				'menu-item-status'    => 'publish',
+			)
+		);
+		$armed = false;
+		$this->on(
+			'transition_post_status',
+			static function ( string $to_status, string $from_status, \WP_Post $changed ) use ( &$armed, $item ): void {
+				unset( $from_status );
+				if ( $item === (int) $changed->ID && 'draft' === $to_status ) {
+					$armed = true;
+				}
+			},
+			10,
+			3
+		);
+		$this->on(
+			'clean_post_cache',
+			static function ( int $post_id ) use ( &$armed, $post ): void {
+				if ( $armed && $post === $post_id ) {
+					throw new \RuntimeException( 'SECRET-THROW-MESSAGE' );
+				}
+			},
+			10,
+			1
+		);
+		$this->menu_agent();
+
+		$output = $this->call( $menu, 'hide', $item );
+
+		$this->assertIsArray( $output, 'A throw in the check must not turn the hide into an error.' );
+		$this->assertTrue( $output['changed'] );
+		$this->assertSame( 1, $this->cannot_show_count( $output ), 'A throw counts as cannot show, so the warning is given.' );
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The hide wrote the draft status.' );
+		$this->assertStringNotContainsString( 'SECRET-THROW-MESSAGE', (string) wp_json_encode( $output ), 'The exception message must not reach the output.' );
+	}
+
+	/**
+	 * One ability object, held across calls through its registered callbacks, does not carry one call's warning flag into the next. A
+	 * hide of a bad link warns; a show of a hidden custom link after it does not, which is the call that guards the reset in execute();
+	 * a hide that changes nothing after that has no warnings at all.
+	 */
+	public function test_one_ability_object_across_calls_does_not_carry_a_warning_flag(): void {
+		$menu  = $this->classic_menu( 'Reuse ' . wp_generate_password( 6, false ) );
+		$bad   = $this->bad_link_item( 'draft' );
+		$shown = $this->custom_item( $menu, 'Reuse shown', 'https://example.com/reuse-shown' );
+		$kept  = $this->custom_item( $menu, 'Reuse kept', 'https://example.com/reuse-kept' );
+		$this->menu_agent();
+		// Both items are hidden by the agent before the object is held, so a show of one and a no-change hide of the other are
+		// possible later on the same object. Neither path assigns the warning flag. The show is the call that proves the reset.
+		$this->assertIsArray( $this->call( $menu, 'hide', $shown ) );
+		$this->assertIsArray( $this->call( $menu, 'hide', $kept ) );
+
+		$registry = ( new Plugin() )->registry();
+		$ability  = null;
+		foreach ( $registry->abilities() as $candidate ) {
+			if ( self::UPDATE === $candidate->name() ) {
+				$ability = $candidate;
+			}
+		}
+		$this->assertNotNull( $ability, 'The update-menu ability must be registered.' );
+		$callbacks = $registry->args_for( $ability );
+
+		$run  = static function ( array $args ) use ( $callbacks ): mixed {
+			$allowed = $callbacks['permission_callback']( $args );
+
+			return true === $allowed ? $callbacks['execute_callback']( $args ) : $allowed;
+		};
+		$args = static fn( int $menu_id, string $op, int $item ): array => array(
+			'kind' => 'classic',
+			'menu' => $menu_id,
+			'op'   => $op,
+			'item' => $item,
+		);
+
+		$first = $run( $args( $bad['menu'], 'hide', $bad['item'] ) );
+		$this->assertIsArray( $first );
+		$this->assertSame( 1, $this->cannot_show_count( $first ), 'The first call warns.' );
+
+		// A show does not assign the flag, so a leaked flag would reach its warnings.
+		$second = $run( $args( $menu, 'show', $shown ) );
+		$this->assertIsArray( $second );
+		$this->assertTrue( $second['changed'] );
+		$this->assertSame( 0, $this->cannot_show_count( $second ), 'The warning of the first call must not reach a show.' );
+		$this->assertNotContains( 'Steadhand could not keep a record of the state before this change, so there is no record of it.', $second['warnings'] );
+
+		// A hide of an item that is already hidden changes nothing, and a call that changes nothing has no warnings.
+		$third = $run( $args( $menu, 'hide', $kept ) );
+		$this->assertIsArray( $third );
+		$this->assertFalse( $third['changed'] );
+		$this->assertSame( array(), $third['warnings'], 'The warning of the first call must not reach a no-change hide.' );
 	}
 
 	/**

@@ -129,6 +129,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
+= Unreleased =
+* Fixed: update-menu warns when a hide leaves an item that show cannot restore, and when a call changes the menu without a record of the state before it.
+
 = 0.5.7 =
 * Changed: Steadhand now requires MCP Adapter 0.7.2 or later. With an older one it shows a notice and offers no tools.
 * Fixed: update-menu refuses every operation, including a custom link add, before any menu item is written while the object cache invalidation is suspended.
