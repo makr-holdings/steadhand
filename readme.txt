@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.6
+Stable tag: 0.5.7
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.7 =
 * Changed: Steadhand now requires MCP Adapter 0.7.2 or later. With an older one it shows a notice and offers no tools.
 * Fixed: update-menu refuses every operation, including a custom link add, before any menu item is written while the object cache invalidation is suspended.
 * Security: the change log of a refused update-option call keeps only the option, value and expected keys; a value or expected that is not a string, or belongs to a name not allowed, is a fixed marker.
@@ -225,6 +225,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.7 =
+Security release. Requires MCP Adapter 0.7.2 or later: update the MCP Adapter first, or Steadhand will offer no tools. The change log of a refused update-option call keeps only the tool's own keys. Update now.
 
 = 0.5.6 =
 Security release. A refused update-option call no longer keeps the sent value in the change log when the option is not on the allowlist, and the change log now names the option an entry changed. Update now.
