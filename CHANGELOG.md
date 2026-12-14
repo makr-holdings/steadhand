@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-14
+
 ### Changed
 - Steadhand now requires MCP Adapter 0.7.2 or later. With an older one it shows a notice and offers no tools.
 
