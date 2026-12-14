@@ -28,7 +28,7 @@ final class Requirements {
 	 *
 	 * @param bool   $has_abilities_api   Whether the Abilities API is available.
 	 * @param bool   $has_mcp_adapter     Whether the MCP Adapter is available.
-	 * @param string $mcp_adapter_version The MCP Adapter's version, or '' when it cannot be read.
+	 * @param string $mcp_adapter_version The MCP Adapter's version, or '' when it cannot be read. A value that is not valid UTF-8 counts as unreadable.
 	 */
 	public function __construct( private bool $has_abilities_api, private bool $has_mcp_adapter, private string $mcp_adapter_version ) {}
 
@@ -48,7 +48,8 @@ final class Requirements {
 	/**
 	 * The MCP Adapter's version, from its own version constant.
 	 *
-	 * @return string The version, or '' when the adapter or the constant is absent or the value is not a non-empty string.
+	 * @return string The version, or '' when the adapter is not loaded, or when the constant is absent, or its value is not a
+	 *                non-empty string of valid UTF-8 (so the version cannot be read).
 	 */
 	public static function adapter_version(): string {
 		$constant = '\WP\MCP\Core\McpAdapter::VERSION';
@@ -59,7 +60,28 @@ final class Requirements {
 
 		$version = constant( $constant );
 
-		return is_string( $version ) ? $version : '';
+		return is_string( $version ) && self::is_readable_version( $version ) ? $version : '';
+	}
+
+	/**
+	 * Whether a version string can be read: non-empty and valid UTF-8. Invalid UTF-8 would make esc_html() return '' and
+	 * leave an empty notice, so such a version is treated as unreadable.
+	 *
+	 * @param string $version The version string.
+	 * @return bool
+	 */
+	private static function is_readable_version( string $version ): bool {
+		return '' !== $version && 1 === preg_match( '//u', $version );
+	}
+
+	/**
+	 * The adapter version this object checks against: the version it was given, or '' when that version cannot be read.
+	 * Both the requirement and the label read it through here, so a directly built object gets the same rule as detect().
+	 *
+	 * @return string
+	 */
+	private function known_version(): string {
+		return self::is_readable_version( $this->mcp_adapter_version ) ? $this->mcp_adapter_version : '';
 	}
 
 	/**
@@ -78,9 +100,11 @@ final class Requirements {
 	 * @return bool
 	 */
 	private function adapter_met(): bool {
+		$version = $this->known_version();
+
 		return $this->has_mcp_adapter
-			&& '' !== $this->mcp_adapter_version
-			&& version_compare( $this->mcp_adapter_version, self::MIN_MCP_ADAPTER, '>=' );
+			&& '' !== $version
+			&& version_compare( $version, self::MIN_MCP_ADAPTER, '>=' );
 	}
 
 	/**
@@ -98,7 +122,8 @@ final class Requirements {
 		if ( ! $this->has_mcp_adapter ) {
 			$missing[] = __( 'MCP Adapter', 'steadhand' );
 		} elseif ( ! $this->adapter_met() ) {
-			$missing[] = '' === $this->mcp_adapter_version
+			$version   = $this->known_version();
+			$missing[] = '' === $version
 				? sprintf(
 					/* translators: %s: the minimum MCP Adapter version. */
 					__( 'MCP Adapter %s or later (the active version could not be read)', 'steadhand' ),
@@ -108,7 +133,7 @@ final class Requirements {
 					/* translators: 1: the minimum MCP Adapter version; 2: the MCP Adapter version that is active. */
 					__( 'MCP Adapter %1$s or later (version %2$s is active)', 'steadhand' ),
 					self::MIN_MCP_ADAPTER,
-					\Steadhand\Abilities\PostReader::cut_utf8( $this->mcp_adapter_version, 40 )
+					\Steadhand\Abilities\PostReader::cut_utf8( $version, 40 )
 				);
 		}
 

@@ -57,7 +57,7 @@ final class SelfCheck {
 	}
 
 	/**
-	 * The version of the MCP Adapter, from its own version constant, or '' when it is not loaded.
+	 * The version of the MCP Adapter, from its own version constant. '' when the adapter is not loaded or its version cannot be read.
 	 *
 	 * @return string
 	 */

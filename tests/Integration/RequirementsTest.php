@@ -67,12 +67,19 @@ final class RequirementsTest extends TestCase {
 
 	public static function unmet_adapter_versions(): array {
 		return array(
-			'one patch below'        => array( '0.7.1' ),
-			'two patches below'      => array( '0.7.0' ),
-			'a minor below'          => array( '0.6.9' ),
-			'pre-release of minimum' => array( '0.7.2-beta1' ),
-			'empty (unreadable)'     => array( '' ),
-			'garbage'                => array( 'abc' ),
+			'one patch below'            => array( '0.7.1' ),
+			'two patches below'          => array( '0.7.0' ),
+			'a minor below'              => array( '0.6.9' ),
+			'pre-release of minimum'     => array( '0.7.2-beta1' ),
+			'dev pre-release of minimum' => array( '0.7.2-dev' ),
+			'RC pre-release of minimum'  => array( '0.7.2-RC1' ),
+			'v prefix'                   => array( 'v0.7.2' ),
+			'leading space'              => array( ' 0.7.2' ),
+			'build metadata'             => array( '0.7.2+build' ),
+			'empty (unreadable)'         => array( '' ),
+			'garbage'                    => array( 'abc' ),
+			'below, invalid UTF-8'       => array( "0.7.1\xff" ),
+			'above, invalid UTF-8'       => array( "0.7.3\xff" ),
 		);
 	}
 
@@ -103,6 +110,26 @@ final class RequirementsTest extends TestCase {
 			array( 'MCP Adapter 0.7.2 or later (the active version could not be read)' ),
 			( new Requirements( true, true, '' ) )->missing()
 		);
+	}
+
+	public function test_invalid_utf8_adapter_version_is_reported_as_unreadable(): void {
+		$this->require_single_site();
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		$requirements = new Requirements( true, true, "0.7.3\xff" );
+
+		$this->assertSame(
+			array( 'MCP Adapter 0.7.2 or later (the active version could not be read)' ),
+			$requirements->missing()
+		);
+
+		ob_start();
+		$requirements->render_notice();
+		$html = ob_get_clean();
+
+		$this->assertStringContainsString( 'could not be read', $html );
+		$this->assertStringNotContainsString( '<p></p>', $html );
 	}
 
 	public function test_notice_escapes_a_hostile_adapter_version(): void {
@@ -158,6 +185,24 @@ final class RequirementsTest extends TestCase {
 		$booted = $plugin->boot( new Requirements( true, true, '0.7.1' ) );
 
 		$this->assertFalse( $booted );
+		$this->assertFalse( has_action( 'wp_abilities_api_init', array( $plugin->registry(), 'register_abilities' ) ) );
+		$this->assertFalse( has_action( 'mcp_adapter_init', array( $plugin->server(), 'register' ) ) );
+		$this->assertGreaterThan( $lockdown_before, $this->lockdown_callbacks( 'authenticate' ) );
+	}
+
+	/**
+	 * An adapter whose version cannot be read is a missing dependency, like one that is too old: nothing is registered and
+	 * the lockdown still is.
+	 */
+	public function test_plugin_registers_no_ability_or_server_hook_when_the_adapter_version_is_unreadable(): void {
+		$lockdown_before = $this->lockdown_callbacks( 'authenticate' );
+
+		$plugin = new Plugin();
+
+		$booted = $plugin->boot( new Requirements( true, true, '' ) );
+
+		$this->assertFalse( $booted );
+		$this->assertFalse( has_action( 'wp_abilities_api_categories_init', array( $plugin->registry(), 'register_category' ) ) );
 		$this->assertFalse( has_action( 'wp_abilities_api_init', array( $plugin->registry(), 'register_abilities' ) ) );
 		$this->assertFalse( has_action( 'mcp_adapter_init', array( $plugin->server(), 'register' ) ) );
 		$this->assertGreaterThan( $lockdown_before, $this->lockdown_callbacks( 'authenticate' ) );
