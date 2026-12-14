@@ -833,12 +833,29 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * A show that an existing refusal stops (its parent is hidden) keeps that refusal when the item also changed after the snapshot.
+	 * The record the ability object kept for its snapshot, read by reflection on the private property. The property is what execute()
+	 * takes at its start, so this is the state that call would compare with.
+	 *
+	 * @param object $ability The ability object the snapshot was taken on.
+	 * @return array<string, mixed>|null
+	 */
+	private function kept_record( object $ability ): ?array {
+		$property = new \ReflectionProperty( $ability, 'record' );
+
+		return $property->getValue( $ability );
+	}
+
+	/**
+	 * A show that an existing refusal stops (its parent is hidden) keeps that refusal when the record is stale. The child's parent is changed
+	 * after the snapshot to another hidden item, which is the existing refusal, and the record holds the old parent, so it differs. The
+	 * child's modified time does not move (a parent meta write), so hide_recorded() still passes. A comparison placed before the existing
+	 * refusals would report steadhand_refused_content_changed here, and this test would fail.
 	 */
 	public function test_a_show_refusal_keeps_its_code_under_a_stale_record(): void {
 		$menu   = $this->classic_menu( 'Show ' . wp_generate_password( 6, false ) );
 		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
 		$child  = $this->custom_item( $menu, 'Child', 'https://example.com/child', $parent );
+		$queued = $this->draft_custom_item( $menu, 'Queued', 'https://example.com/queued', 0, 3 );
 		$this->menu_agent();
 		$hidden = $this->execute_ability( self::UPDATE, $this->args( $menu, 'hide', array( 'item' => $child ) ) );
 		$this->assertIsArray( $hidden, 'The fixture hide must succeed.' );
@@ -846,12 +863,20 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 		$input   = $this->args( $menu, 'show', array( 'item' => $child ) );
 
 		$this->snapshot_call( $ability, $input );
-		wp_update_post(
-			array(
-				'ID'          => $parent,
-				'post_status' => 'draft',
-			)
-		);
+		$kept = $this->kept_record( $ability );
+		$this->assertIsArray( $kept, 'The first snapshot must keep a record.' );
+		$this->assertSame( $parent, $kept['parent'], 'The record holds the child under its parent.' );
+
+		// The child's parent moves to the hidden item (the existing refusal), without touching the child's post.
+		update_post_meta( $child, MenuRules::PARENT_META, $queued );
+
+		// A fresh snapshot of the changed state, on a second object, is not the record the first object kept.
+		$second = $this->update_menu_ability();
+		$this->snapshot_call( $second, $input );
+		$fresh = $this->kept_record( $second );
+		$this->assertIsArray( $fresh, 'The fresh snapshot must keep a record.' );
+		$this->assertNotEquals( $kept, $fresh, 'The record is stale: the state it holds differs from the state now.' );
+		$this->assertSame( $queued, $fresh['parent'] );
 
 		$result = $this->execute_call( $ability, $input );
 
@@ -860,8 +885,11 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * A move that an existing refusal stops (its new parent became hidden with a published item under it) keeps that refusal when the menu
-	 * also changed after the snapshot.
+	 * A move that an existing refusal stops (its new parent is hidden with the moved item published under it) keeps that refusal when the
+	 * record is stale. The move changes the orders of three rows, so its record has orders. After the snapshot, B's order (a row the plan
+	 * changes) is moved up to 10, so the orders the plan gives now differ from the record, and the tree stays consistent so the move is still
+	 * valid. Then the new parent is hidden, which is the existing refusal. A comparison placed before the existing refusals would report
+	 * steadhand_refused_content_changed, and this test would fail.
 	 */
 	public function test_a_move_refusal_keeps_its_code_under_a_stale_record(): void {
 		$fixture = $this->three();
@@ -871,16 +899,38 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 			$fixture['menu'],
 			'move',
 			array(
-				'item'   => $fixture['c'],
-				'parent' => $fixture['b'],
+				'item'   => $fixture['a'],
+				'parent' => $fixture['c'],
 				'after'  => 0,
 			)
 		);
 
 		$this->snapshot_call( $ability, $input );
+		$kept = $this->kept_record( $ability );
+		$this->assertIsArray( $kept, 'The first snapshot must keep a record.' );
+		$this->assertNotEmpty( $kept['orders'], 'This move changes the order of rows, so its record holds orders.' );
+		$this->assertSame( 0, $kept['parent'], 'The record holds the moved item at the top level.' );
+
+		// B is a row the plan changes. Its order moves to 10, which keeps the tree consistent, so the move is still valid, but the orders the
+		// plan gives differ from the record.
 		wp_update_post(
 			array(
-				'ID'          => $fixture['b'],
+				'ID'         => $fixture['b'],
+				'menu_order' => 10,
+			)
+		);
+
+		$second = $this->update_menu_ability();
+		$this->snapshot_call( $second, $input );
+		$fresh = $this->kept_record( $second );
+		$this->assertIsArray( $fresh, 'The fresh snapshot must keep a record.' );
+		$this->assertNotEquals( $kept, $fresh, 'The record is stale: the state it holds differs from the state now.' );
+		$this->assertNotSame( $kept['orders'], $fresh['orders'], 'The orders the plan gives now differ from the record.' );
+
+		// The new parent is hidden, which is the existing refusal, with the moved item published under it.
+		wp_update_post(
+			array(
+				'ID'          => $fixture['c'],
 				'post_status' => 'draft',
 			)
 		);
