@@ -13,8 +13,6 @@ namespace Steadhand\Tests\Integration;
 use Steadhand\Capabilities;
 use Steadhand\Log\Entry;
 use Steadhand\Pipeline\MenuRules;
-use Steadhand\Pipeline\Pipeline;
-use Steadhand\Plugin;
 
 /**
  * The fixtures are in MenuWriteTestCase. The writer's own rules are in MenuWriterTest; the pure rules are in MenuRulesTest.
@@ -981,55 +979,6 @@ final class UpdateMenuMoveTest extends MenuWriteTestCase {
 		$this->assertStringContainsString( 'get-menu', $result->get_error_message() );
 		$this->assertStringContainsString( 'Appearance > Menus', $result->get_error_message() );
 		$this->assertCount( 3, MenuRules::items_raw( $this->menu_term( $fixture['menu'] ) ), 'No item is lost.' );
-	}
-
-	/**
-	 * The text of the warning for a call that changed the menu with no record of the state before it.
-	 */
-	private const NO_RECORD = 'Steadhand could not keep a record of the state before this change, so there is no record of it.';
-
-	/**
-	 * A new update-menu ability object from the plugin's registry. Registry::abilities() builds new objects on each call, so this is not
-	 * the object the pipeline calls. A test that needs one object for snapshot() and execute() keeps the object it gets here.
-	 *
-	 * @throws \RuntimeException When the ability is not registered.
-	 */
-	private function update_menu_ability(): object {
-		foreach ( ( new Plugin() )->registry()->abilities() as $ability ) {
-			if ( self::ABILITY === $ability->name() ) {
-				return $ability;
-			}
-		}
-
-		throw new \RuntimeException( 'The update-menu ability must be registered.' );
-	}
-
-	/**
-	 * Runs $work as a write call of update-menu, the way the pipeline runs one: update-menu is the innermost call, and a write is under way,
-	 * so the menu's grants apply and the writer runs. The pipeline runs snapshot() and execute() one after the other, so a test that needs
-	 * a change between the two calls on one ability object cannot use the pipeline. Pipeline's enter, leave, enter_write and leave_write
-	 * are private, so they are called by reflection, and each leave is in a finally block with its enter. Use it for nothing else.
-	 *
-	 * @param callable $work The work.
-	 * @return mixed
-	 */
-	private function as_update_menu_write( callable $work ): mixed {
-		$enter       = new \ReflectionMethod( Pipeline::class, 'enter' );
-		$leave       = new \ReflectionMethod( Pipeline::class, 'leave' );
-		$enter_write = new \ReflectionMethod( Pipeline::class, 'enter_write' );
-		$leave_write = new \ReflectionMethod( Pipeline::class, 'leave_write' );
-
-		$enter->invoke( null, true, self::ABILITY );
-		try {
-			$enter_write->invoke( null );
-			try {
-				return $work();
-			} finally {
-				$leave_write->invoke( null );
-			}
-		} finally {
-			$leave->invoke( null );
-		}
 	}
 
 	/**
