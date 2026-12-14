@@ -725,7 +725,8 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 
 	/**
 	 * One ability object, held across calls through its registered callbacks, does not carry one call's warning flag into the next. A
-	 * hide of a bad link warns; a hide of a custom link after it does not; a show after that does not warn either.
+	 * hide of a bad link warns; a show of a hidden custom link after it does not, which is the call that guards the reset in execute();
+	 * a hide that changes nothing after that has no warnings at all.
 	 */
 	public function test_one_ability_object_across_calls_does_not_carry_a_warning_flag(): void {
 		$menu  = $this->classic_menu( 'Reuse ' . wp_generate_password( 6, false ) );
@@ -734,7 +735,7 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 		$kept  = $this->custom_item( $menu, 'Reuse kept', 'https://example.com/reuse-kept' );
 		$this->menu_agent();
 		// Both items are hidden by the agent before the object is held, so a show of one and a no-change hide of the other are
-		// possible later on the same object. Neither path assigns the warning flag, so only the reset in execute() can clear it.
+		// possible later on the same object. Neither path assigns the warning flag. The show is the call that proves the reset.
 		$this->assertIsArray( $this->call( $menu, 'hide', $shown ) );
 		$this->assertIsArray( $this->call( $menu, 'hide', $kept ) );
 
@@ -771,7 +772,7 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 		$this->assertSame( 0, $this->cannot_show_count( $second ), 'The warning of the first call must not reach a show.' );
 		$this->assertNotContains( 'Steadhand could not keep a record of the state before this change, so there is no record of it.', $second['warnings'] );
 
-		// A hide of an item that is already hidden changes nothing and does not assign the flag either.
+		// A hide of an item that is already hidden changes nothing, and a call that changes nothing has no warnings.
 		$third = $run( $args( $menu, 'hide', $kept ) );
 		$this->assertIsArray( $third );
 		$this->assertFalse( $third['changed'] );
