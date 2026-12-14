@@ -13,6 +13,7 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Capabilities;
 use Steadhand\Pipeline\MenuWriter;
+use Steadhand\Plugin;
 
 /**
  * Each test runs the ability through the pipeline, as a dedicated agent with steadhand_menus and steadhand_publish. The items are hidden
@@ -669,6 +670,105 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 		$this->assertFalse( $output['changed'] );
 		$this->assertSame( 0, $this->cannot_show_count( $output ) );
 		$this->assertSame( array(), $output['warnings'] );
+	}
+
+	/**
+	 * A throw from other code during the check after a hide's write, on the linked post only, counts as "cannot show": the hide still
+	 * succeeds with changed true, the cannot-show warning is given, the item is stored as a draft, and the exception's message appears
+	 * nowhere in the output. The listener is armed only when the item becomes a draft, so the fixtures and the write do not see it.
+	 */
+	public function test_a_throw_during_the_post_write_check_warns_and_the_hide_still_succeeds(): void {
+		$menu  = $this->classic_menu( 'Throw ' . wp_generate_password( 6, false ) );
+		$post  = $this->admin_post( array( 'post_title' => 'Throwing page' ) );
+		$item  = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => 'post',
+				'menu-item-object-id' => $post,
+				'menu-item-status'    => 'publish',
+			)
+		);
+		$armed = false;
+		$this->on(
+			'transition_post_status',
+			static function ( string $to_status, string $from_status, \WP_Post $changed ) use ( &$armed, $item ): void {
+				unset( $from_status );
+				if ( $item === (int) $changed->ID && 'draft' === $to_status ) {
+					$armed = true;
+				}
+			},
+			10,
+			3
+		);
+		$this->on(
+			'clean_post_cache',
+			static function ( int $post_id ) use ( &$armed, $post ): void {
+				if ( $armed && $post === $post_id ) {
+					throw new \RuntimeException( 'SECRET-THROW-MESSAGE' );
+				}
+			},
+			10,
+			1
+		);
+		$this->menu_agent();
+
+		$output = $this->call( $menu, 'hide', $item );
+
+		$this->assertIsArray( $output, 'A throw in the check must not turn the hide into an error.' );
+		$this->assertTrue( $output['changed'] );
+		$this->assertSame( 1, $this->cannot_show_count( $output ), 'A throw counts as cannot show, so the warning is given.' );
+		$this->assertSame( 'draft', $this->raw_row( $item )->post_status, 'The hide wrote the draft status.' );
+		$this->assertStringNotContainsString( 'SECRET-THROW-MESSAGE', (string) wp_json_encode( $output ), 'The exception message must not reach the output.' );
+	}
+
+	/**
+	 * One ability object, held across calls through its registered callbacks, does not carry one call's warning flag into the next. A
+	 * hide of a bad link warns; a hide of a custom link after it does not; a show after that does not warn either.
+	 */
+	public function test_one_ability_object_across_calls_does_not_carry_a_warning_flag(): void {
+		$menu   = $this->classic_menu( 'Reuse ' . wp_generate_password( 6, false ) );
+		$bad    = $this->bad_link_item( 'draft' );
+		$custom = $this->custom_item( $menu, 'Reuse custom', 'https://example.com/reuse' );
+		$this->menu_agent();
+
+		$registry = ( new Plugin() )->registry();
+		$ability  = null;
+		foreach ( $registry->abilities() as $candidate ) {
+			if ( self::UPDATE === $candidate->name() ) {
+				$ability = $candidate;
+			}
+		}
+		$this->assertNotNull( $ability, 'The update-menu ability must be registered.' );
+		$callbacks = $registry->args_for( $ability );
+
+		$run  = static function ( array $args ) use ( $callbacks ): mixed {
+			$allowed = $callbacks['permission_callback']( $args );
+
+			return true === $allowed ? $callbacks['execute_callback']( $args ) : $allowed;
+		};
+		$args = static fn( int $menu_id, string $op, int $item ): array => array(
+			'kind' => 'classic',
+			'menu' => $menu_id,
+			'op'   => $op,
+			'item' => $item,
+		);
+
+		$first = $run( $args( $bad['menu'], 'hide', $bad['item'] ) );
+		$this->assertIsArray( $first );
+		$this->assertSame( 1, $this->cannot_show_count( $first ), 'The first call warns.' );
+
+		$second = $run( $args( $menu, 'hide', $custom ) );
+		$this->assertIsArray( $second );
+		$this->assertTrue( $second['changed'] );
+		$this->assertSame( 0, $this->cannot_show_count( $second ), 'The warning of the first call must not reach the second.' );
+
+		$third = $run( $args( $menu, 'show', $custom ) );
+		$this->assertIsArray( $third );
+		$this->assertTrue( $third['changed'] );
+		$this->assertSame( 0, $this->cannot_show_count( $third ) );
+		$this->assertNotContains( 'Steadhand could not keep a record of the state before this change, so there is no record of it.', $third['warnings'] );
 	}
 
 	/**

@@ -989,7 +989,8 @@ final class UpdateMenuMoveTest extends MenuWriteTestCase {
 	private const NO_RECORD = 'Steadhand could not keep a record of the state before this change, so there is no record of it.';
 
 	/**
-	 * The update-menu ability object the plugin's registry holds, which is the object the pipeline calls.
+	 * A new update-menu ability object from the plugin's registry. Registry::abilities() builds new objects on each call, so this is not
+	 * the object the pipeline calls. A test that needs one object for snapshot() and execute() keeps the object it gets here.
 	 *
 	 * @throws \RuntimeException When the ability is not registered.
 	 */
@@ -1045,6 +1046,10 @@ final class UpdateMenuMoveTest extends MenuWriteTestCase {
 			'b'    => $this->draft_custom_item( $menu, 'Beta', 'https://example.com/beta', 0, 2 ),
 		);
 	}
+
+	// Not covered here: snapshot()'s fresh_state() null branch (the item cannot be read at snapshot time). Reaching it needs the item
+	// missing, or core's cache invalidation suspended, at the snapshot step only; the move that follows would then need the item back
+	// by execute time, which the suspension and the rows make impractical to set up.
 
 	/**
 	 * A move that is refused when its snapshot is taken (no record of the state before it can be saved), and valid when it executes,
