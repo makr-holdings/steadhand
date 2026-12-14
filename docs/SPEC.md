@@ -57,7 +57,7 @@ Steadhand
 
 ### 3.1 Dependencies
 - **WordPress 6.9+** (Abilities API in core). Target: tested against the current release (7.2.x), and CI also runs 6.9.x. Where the two differ, the code and tests must hold on both.
-- **MCP Adapter, required as a separate plugin** (decided, D1). Declared with the `Requires Plugins:` header so WordPress installs and enforces it. Not bundled, which avoids version conflicts with other plugins that bundle it. Its confirmed WordPress.org slug is `mcp-adapter` (0.7.2 at time of writing).
+- **MCP Adapter, required as a separate plugin** (decided, D1). Declared with the `Requires Plugins:` header so WordPress installs and enforces it. Not bundled, which avoids version conflicts with other plugins that bundle it. Its confirmed WordPress.org slug is `mcp-adapter` (0.7.2 at time of writing). Steadhand requires 0.7.2 or later. The `Requires Plugins:` header cannot state a version, so the version is checked at runtime from the adapter's version constant (`Requirements::MIN_MCP_ADAPTER`). An older or unreadable version is a missing dependency: Steadhand shows the notice, registers no abilities and no server, and the lockdown still holds. 0.7.2 is the oldest version Steadhand is tested against. The adapter's check of a call's input against the tool's schema is marked as added in 0.7.2; Whether an older adapter lacks that check has not been verified.
 - **PHP 8.1+** (decided, D2).
 
 ### 3.2 MCP server
@@ -410,7 +410,7 @@ Admin-defined rules: protected posts/pages (e.g. "never modify the homepage or l
   2. Closed for writes: a write's row is reserved before the change (see above). Read calls still log after they run. For a read call that ran, a failed log write returns `steadhand_log_failed` in place of the result. That is harmless for reads, because nothing changed. The message says the action was not performed, which is true only for a refused call.
   3. With the table missing, the pipeline cannot store the entry for a failed call, so the caller receives `steadhand_log_failed` (over MCP, as the code at the end of the text; see §3.2). For a write, the write is then not performed. The tests cover this with the real logger and failing inserts. `get-change-log` returns `steadhand_log_unavailable` (503), not an empty list, when the log cannot be read: when the table check fails, or when its SELECT or COUNT fails. That error is itself a failed call, so one `error` row is stored for it. If that row cannot be stored either, the caller receives `steadhand_log_failed`.
   4. Revisions can be pruned. `wp_save_post_revision()` deletes old revisions beyond the site's revision limit, so an older log row's `snapshot_id` can point at a revision that no longer exists. `undo-change` checks that both revisions exist, belong to the post and are not autosaves before it restores anything (§5).
-  5. Outside the MCP path, a schema refusal's message can contain a property name the caller sent. The MCP Adapter, from 0.7.2, validates the schema first, so MCP calls through it do not reach it unless a `wp_ability_validate_input` filter accepts the input. To be fixed separately.
+  5. Outside the MCP path, a schema refusal's message can contain a property name the caller sent. The MCP Adapter's check of a call's input against the tool's schema is marked as added in 0.7.2, the minimum Steadhand requires, so MCP calls through it do not reach it unless a `wp_ability_validate_input` filter accepts the input. To be fixed separately.
 
 ## 8. Approvals (Pro)
 
@@ -482,7 +482,7 @@ Principle: **Free must be genuinely safe on its own.** Pro adds control and conv
 
 ### 13.1 M0 — Scaffold (done; it was done when all of these were true)
 No user-facing tools yet. M0 builds the foundation every later milestone sits on.
-1. **Bootstrap:** `steadhand.php` with a full plugin header (Requires at least 6.9, Requires PHP 8.1, `Requires Plugins: mcp-adapter` (the MCP Adapter's WordPress.org slug), GPL-2.0-or-later, text domain), constants, a Composer PSR-4 autoloader for `Steadhand\`, and `includes/Plugin.php` wiring. If the Abilities API or the MCP Adapter is missing at runtime, show an admin notice and do nothing else; never fatal.
+1. **Bootstrap:** `steadhand.php` with a full plugin header (Requires at least 6.9, Requires PHP 8.1, `Requires Plugins: mcp-adapter` (the MCP Adapter's WordPress.org slug), GPL-2.0-or-later, text domain), constants, a Composer PSR-4 autoloader for `Steadhand\`, and `includes/Plugin.php` wiring. If the Abilities API is missing at runtime, or the MCP Adapter is missing, older than 0.7.2, or its version cannot be read, show an admin notice and do nothing else; never fatal.
 2. **Registration:** the `steadhand` ability category; the Steadhand MCP server (`create_server`, endpoint `/wp-json/steadhand/mcp`, transport gate requiring `steadhand_connect`); the `steadhand_agent` role and Steadhand capabilities created on activation and removed on uninstall.
 3. **One proof ability:** `steadhand/get-site-info` (read-only, §5), going through a minimal version of the shared pipeline (validate → authorize → execute → log stub). This proves the whole path works end to end.
 4. **Dev environment:** `.wp-env.json` that installs the MCP Adapter; a documented way to create an agent user and an Application Password locally.

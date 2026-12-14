@@ -15,6 +15,7 @@ use Steadhand\Lockdown;
 use Steadhand\Log\NullLogger;
 use Steadhand\Log\Schema;
 use Steadhand\Pipeline\Pipeline;
+use Steadhand\Requirements;
 use Steadhand\Server;
 
 defined( 'ABSPATH' ) || exit;
@@ -61,9 +62,7 @@ final class SelfCheck {
 	 * @return string
 	 */
 	private static function adapter_version(): string {
-		$constant = '\WP\MCP\Core\McpAdapter::VERSION';
-
-		return defined( $constant ) ? PostReader::cut_utf8( (string) constant( $constant ), 40 ) : '';
+		return PostReader::cut_utf8( Requirements::adapter_version(), 40 );
 	}
 
 	/**

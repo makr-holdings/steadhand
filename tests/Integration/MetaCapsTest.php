@@ -527,7 +527,7 @@ final class MetaCapsTest extends TestCase {
 	public function test_metacaps_filter_is_not_registered_when_requirements_are_not_met(): void {
 		$before = $this->callbacks_of( 'map_meta_cap' );
 
-		$booted = ( new Plugin() )->boot( new Requirements( false, false ) );
+		$booted = ( new Plugin() )->boot( new Requirements( false, false, '' ) );
 
 		$this->assertFalse( $booted );
 		$this->assertSame( $before, $this->callbacks_of( 'map_meta_cap' ) );
