@@ -435,11 +435,18 @@ final class UpdateMenu extends Ability {
 	/**
 	 * Names the publish refusal for a caller who holds steadhand_menus and steadhand_read, for a menu that exists, and who lacks
 	 * steadhand_publish. The menu's existence is the only thing this reveals, and a read tool shows it too. Null for everything else.
+	 * Null as well while the cache invalidation is suspended, because the call was refused for that.
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return \WP_Error|null
 	 */
 	public function object_refusal_detail( array $input ): ?\WP_Error {
+		// While the cache invalidation is suspended, authorize_object() refused for that reason, whatever the caller holds. The refusal
+		// stays the generic one then, as for every other operation.
+		if ( FreshPost::suspended() ) {
+			return null;
+		}
+
 		$user = wp_get_current_user();
 		if ( ! Capabilities::user_has( $user, Capabilities::MENUS ) || ! Capabilities::user_has( $user, Capabilities::READ ) ) {
 			return null;

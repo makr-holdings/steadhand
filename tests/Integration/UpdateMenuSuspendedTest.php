@@ -439,4 +439,50 @@ final class UpdateMenuSuspendedTest extends MenuWriteTestCase {
 		$this->assertIsArray( $result, 'A normal add after two refused suspended adds must not hit the rate limit.' );
 		$this->assertSame( 'publish', $this->raw_row( (int) $result['item']['id'] )->post_status );
 	}
+
+	/**
+	 * The agent that holds steadhand_menus and steadhand_read, and not steadhand_publish. The asserts check the grants, so a test that
+	 * uses it cannot pass for a reason other than the one it names.
+	 */
+	private function menu_agent_without_publish(): void {
+		$this->act_as_agent( array( Capabilities::MENUS => true ) );
+
+		$user = wp_get_current_user();
+		$this->assertTrue( Capabilities::user_has( $user, Capabilities::MENUS ), 'The agent must hold steadhand_menus.' );
+		$this->assertTrue( Capabilities::user_has( $user, Capabilities::READ ), 'The agent must hold steadhand_read.' );
+		$this->assertFalse( Capabilities::user_has( $user, Capabilities::PUBLISH ), 'The agent must not hold steadhand_publish.' );
+	}
+
+	/**
+	 * While suspended, the caller who lacks steadhand_publish gets the generic refusal for a custom-link add at the top level, not the
+	 * publish refusal: the suspension is the reason for the refusal, so the text must not name a capability the caller lacks. No row is added.
+	 */
+	public function test_suspended_custom_add_without_publish_gets_the_generic_refusal(): void {
+		$menu = $this->classic_menu( 'Suspended no publish ' . wp_generate_password( 6, false ) );
+		$this->menu_agent_without_publish();
+		$rows_before = $this->item_rows();
+
+		$result = $this->suspended( fn(): mixed => $this->add_custom( $menu, 'Suspended no publish link' ) );
+
+		$this->assert_generic( $result );
+		$this->assertStringNotContainsString( 'steadhand_publish', $result->get_error_message(), 'The refusal must not name steadhand_publish while suspended.' );
+		$this->assertSame( $rows_before, $this->item_rows(), 'A refused add must leave no nav_menu_item row, of any status.' );
+	}
+
+	/**
+	 * The same caller and call with the suspension off gets the publish refusal, so the generic refusal above is not a removal of the
+	 * named one. No row is added.
+	 */
+	public function test_custom_add_without_publish_still_gets_the_publish_refusal_when_not_suspended(): void {
+		$menu = $this->classic_menu( 'Unsuspended no publish ' . wp_generate_password( 6, false ) );
+		$this->menu_agent_without_publish();
+		$rows_before = $this->item_rows();
+
+		$result = $this->add_custom( $menu, 'Unsuspended no publish link' );
+
+		$this->assertWPError( $result, 'The call must be refused.' );
+		$this->assertSame( 'steadhand_forbidden', $result->get_error_code() );
+		$this->assertStringContainsString( 'steadhand_publish', $result->get_error_message(), 'The refusal must name steadhand_publish when not suspended.' );
+		$this->assertSame( $rows_before, $this->item_rows(), 'A refused add must leave no nav_menu_item row, of any status.' );
+	}
 }
