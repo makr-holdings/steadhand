@@ -888,8 +888,9 @@ final class UpdateMenuRecordTest extends MenuWriteTestCase {
 	 * A move that an existing refusal stops (its new parent is hidden with the moved item published under it) keeps that refusal when the
 	 * record is stale. The move changes the orders of three rows, so its record has orders. After the snapshot, B's order (a row the plan
 	 * changes) is moved up to 10, so the orders the plan gives now differ from the record, and the tree stays consistent so the move is still
-	 * valid. Then the new parent is hidden, which is the existing refusal. A comparison placed before the existing refusals would report
-	 * steadhand_refused_content_changed, and this test would fail.
+	 * valid; a fresh snapshot at that point proves the record is stale. Then the new parent is hidden, which is the existing refusal. A
+	 * comparison placed before the existing refusals would see a state that differs from the record (after the hide the plan is refused and
+	 * has no orders at all), report steadhand_refused_content_changed, and this test would fail.
 	 */
 	public function test_a_move_refusal_keeps_its_code_under_a_stale_record(): void {
 		$fixture = $this->three();
