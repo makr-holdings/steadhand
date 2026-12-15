@@ -42,10 +42,15 @@ defined( 'ABSPATH' ) || exit;
  * characters but that quote) or unquoted; and email addresses, including internationalised domains (replaced with an
  * email marker, because they are personal data in logs). var_dump string, int and float values under a sensitive key
  * are masked, whether the value is on the key's line or the next: a string's byte count is read, and when it does not
- * fit its line, the rest of that line is masked. A quoted value on the line after a sensitive key is masked too, with
- * one line break between them (a blank line between them is the limit of that rule, and nothing is masked).
- * Control characters and ANSI escape sequences are removed. A carriage return is a control character, so it is removed
- * before any rule runs, and a CRLF line break reaches the rules as a line feed.
+ * fit its line, the rest of that line is masked; an int, float or double is masked when its content is a number that
+ * ends its line, and otherwise the rest of that line is masked. A quoted value on the line after a sensitive key that ends
+ * its token is masked too, with one line break between them (a blank line between them is the limit of that rule, and nothing is
+ * masked), and a chain of such key lines is masked to its end. That rule has a side effect: the first quoted token of
+ * the line after any line that ends in a sensitive key and a separator is masked, even in ordinary log text (the line
+ * after one ending in "Password:" that starts with "admin" loses that word), and var_dump output of an ordinary array
+ * loses the value under a key such as meta_key, as the key rule always did. The first var_dump pass reads the raw text,
+ * carriage returns included. Every other rule runs after control characters, carriage returns included, and ANSI
+ * escape sequences are removed.
  *
  * Known not caught, so callers must not rely on the rules for these:
  * - an unlabelled short password in free text, such as "the password is hunter2";
@@ -53,6 +58,11 @@ defined( 'ABSPATH' ) || exit;
  * - the values inside an array or object nested under a sensitive key in var_dump output, which have their own keys;
  * - an unquoted value on the line after its key, such as a word after "Password:" on the next line;
  * - a var_dump string whose printed length is wrong and whose value has a line break (only the first line is masked);
+ * - a control character inside a var_dump key header together with a value that has a line break: the raw pass does not
+ *   match the header, and after cleanup the printed length is off, so only the first line is masked;
+ * - a string(N) label with more than 20 digits in N, which is not read as a label;
+ * - a quoted value on the line after a sensitive key that has other text after its closing quote (only a value that
+ *   ends its token is masked there);
  * - a secret under a key in a non-Latin script, or under a key with look-alike or zero-width characters;
  * - a key whose name is URL-encoded (password%3D);
  * - a key name that contains none of the sensitive words or fragments;
@@ -259,15 +269,21 @@ final class Redactor {
 	private const VAR_DUMP_KEY = '~\[(["\'])([A-Za-z0-9_.\-]{1,255})\1(?::(?:protected|private|"[^"\r\n]{1,255}":private))?\][ \t]*+=>[ \t]{0,64}+(?:\r?\n[ \t]{0,256}+)?+~';
 
 	/**
-	 * The label of a var_dump string at an offset: string(N) " with N of 1 to 10 digits. Group 1 is N.
+	 * The label of a var_dump string at an offset: string(N) " with N of 1 to 20 digits. Group 1 is N. A count too large for an
+	 * int saturates when it is cast, and then never fits its line, so the line is masked.
 	 */
-	private const VAR_DUMP_STRING = '~\Gstring\((\d{1,10})\) "~';
+	private const VAR_DUMP_STRING = '~\Gstring\((\d{1,20})\) "~';
 
 	/**
-	 * A var_dump int, float or double at an offset, with its content up to the closing parenthesis (1 to 64 characters,
-	 * on one line). Group 1 is the label up to and including the parenthesis.
+	 * A var_dump int, float or double label at an offset, up to and including its opening parenthesis. Group 1 is the label.
 	 */
-	private const VAR_DUMP_NUMBER = '~\G((?:int|float|double)\()[^)\r\n]{1,64}+\)~';
+	private const VAR_DUMP_NUMBER = '~\G((?:int|float|double)\()~';
+
+	/**
+	 * The content of a number label that is read as a number: a strictly numeric run of 1 to 64 characters, or the
+	 * mask an earlier pass put there, then its closing parenthesis and nothing but spaces and tabs to the line end.
+	 */
+	private const VAR_DUMP_NUMBER_VALUE = '~\G(?:[-+0-9.eEINFA]{1,64}+|\[redacted\])\)(?=[ \t]*+(?:\r?\n|\z))~';
 
 	/**
 	 * What may follow the closing quote of a var_dump string: spaces and tabs, then a line break or the end of the text.
@@ -280,18 +296,17 @@ final class Redactor {
 	private const LINE_REST = '~\G[^\r\n]*+~';
 
 	/**
-	 * A var_dump property header, ["name":protected], ["name":private] or ["name":"Class":private], with its => and the
-	 * spaces that follow, when a label that var_dump prints comes next. Anchored at the [. Group 1 is the quote, group 2 the
-	 * name. key_values() copies a sensitive header whole, because its colon is not a separator. The label list is strict,
-	 * so text that only looks like a header is still walked as a key and value.
-	 */
-	private const VAR_DUMP_PROPERTY = '~\G\[(["\'])([A-Za-z0-9_.\-]{1,255})\1:(?:protected|private|"[^"\r\n]{1,255}":private)\][ \t]*+=>[ \t]{0,64}+(?:\r?\n[ \t]{0,256}+)?+(?=string\(\d{1,10}\) "|(?:int|float|double)\([^)\r\n]{1,64}+\)|bool\((?:true|false)\)|NULL(?![A-Za-z0-9_])|array\(\d{1,10}\) \{|object\([A-Za-z0-9_\\\\]{1,255}\)#\d{1,10} \(\d{1,10}\) \{|enum\([A-Za-z0-9_\\\\]{1,255}::[A-Za-z0-9_]{1,255}\))~';
-
-	/**
 	 * The line break between a key and a value on the next line, with the spaces and tabs around it. One line break
 	 * only: a blank line between them does not match.
 	 */
 	private const NEXT_LINE = '~\G[ \t]{0,64}+\r?\n[ \t]{0,256}+~';
+
+	/**
+	 * What must follow a quoted value that starts on the next line, or that is chained: spaces and tabs, then a line break,
+	 * the end of the text, a delimiter (, ; ) } ]) or a key separator. A key name cannot follow the closing quote directly,
+	 * so a quote that is really the opening quote of a key is never taken as the value.
+	 */
+	private const AFTER_QUOTED = '~\G[ \t]*+(?:\r?\n|\z|[,;)}\]]|=>|=|:)~';
 
 	/**
 	 * A database user name in a connection error: single, double or backtick quoted (any character but its own quote,
@@ -610,9 +625,20 @@ final class Redactor {
 		}
 
 		if ( 1 === self::match_at( self::VAR_DUMP_NUMBER, $text, $number, $pos ) ) {
-			$out .= $number[1][0] . self::MASK . ')';
+			$content = $pos + strlen( $number[1][0] );
 
-			return $pos + strlen( $number[0][0] );
+			// A strictly numeric value, or one an earlier pass has masked, is masked as int([redacted]).
+			if ( 1 === self::match_at( self::VAR_DUMP_NUMBER_VALUE, $text, $value, $content ) ) {
+				$out .= $number[1][0] . self::MASK . ')';
+
+				return $content + strlen( $value[0][0] );
+			}
+
+			// Anything else under the label is not read as a number, so the rest of the line is masked, as for a string.
+			self::match_at( self::LINE_REST, $text, $rest, $content );
+			$out .= $number[1][0] . self::MASK;
+
+			return $content + strlen( $rest[0][0] );
 		}
 
 		return $pos;
@@ -635,19 +661,6 @@ final class Redactor {
 		$pos = 0;
 
 		while ( 1 === self::match_at( self::KEY, $text, $m, $pos ) ) {
-			// A sensitive var_dump property header (["name":protected]=> then a label). Its colon is not a separator, so
-			// the header is copied whole: var_dump_values() has already masked the value. The cheap tests come first, so
-			// the pattern runs only on a key that has a [ before its quote and a colon as its separator.
-			$bracket = $m[1][1] - 1;
-			if ( $bracket >= $pos && '[' === $text[ $bracket ] && ':' === $text[ $m[4][1] ]
-				&& 1 === self::match_at( self::VAR_DUMP_PROPERTY, $text, $property, $bracket )
-				&& self::is_sensitive_key( $property[2][0] ) ) {
-				$end  = $bracket + strlen( $property[0][0] );
-				$out .= substr( $text, $pos, $end - $pos );
-				$pos  = $end;
-				continue;
-			}
-
 			$separator_end = $m[4][1] + strlen( $m[4][0] );
 			$out          .= substr( $text, $pos, $separator_end - $pos );
 			$pos           = $separator_end;
@@ -737,6 +750,9 @@ final class Redactor {
 		if ( null === $item || ! in_array( $item['kind'], array( 'escaped', 'quoted' ), true ) ) {
 			return $pos;
 		}
+		if ( 1 !== self::match_at( self::AFTER_QUOTED, $text, $after, $start + $item['length'] ) ) {
+			return $pos;
+		}
 
 		$out .= $gap[0][0];
 
@@ -767,6 +783,9 @@ final class Redactor {
 		$start = $after + strlen( $gap[0][0] );
 		$item  = self::value_item( $text, $start );
 		if ( null === $item || ! in_array( $item['kind'], array( 'escaped', 'quoted' ), true ) ) {
+			return null;
+		}
+		if ( 1 !== self::match_at( self::AFTER_QUOTED, $text, $tail, $start + $item['length'] ) ) {
 			return null;
 		}
 

@@ -1272,12 +1272,11 @@ final class RedactorTest extends TestCase {
 		$this->assertStringNotContainsString( 'pubsecret1', $result );
 		$this->assertStringNotContainsString( 'protsecret', $result );
 		$this->assertStringNotContainsString( 'privsecret', $result );
-		// The headers are kept whole, with the modifier and the class name, and only the values are masked.
-		$this->assertStringContainsString( '["secret"]=>' . "\n  string(10) \"[redacted]\"", $result );
-		$this->assertStringContainsString( '["apiToken":protected]=>' . "\n  string(10) \"[redacted]\"", $result );
+		// Each value is masked. The header's modifier and class name are not a key and value pair, so the key walk
+		// garbles the header (["apiToken":[redacted]]=>): that is the behaviour main had, and it leaks nothing.
 		$this->assertSame(
-			1,
-			preg_match( '~\["password":"class@anonymous[^"\r\n]*":private\]=>\n  string\(10\) "\[redacted\]"~', $result )
+			"object(class@anonymous)#N (3) {\n  [\"secret\"]=>\n  string(10) \"[redacted]\"\n  [\"apiToken\":[redacted]]=>\n  string(10) \"[redacted]\"\n  [\"password\":\"[redacted]\":[redacted]]=>\n  string(10) \"[redacted]\"\n}\n",
+			preg_replace( '/#\d+/', '#N', $result )
 		);
 	}
 
@@ -1466,6 +1465,12 @@ final class RedactorTest extends TestCase {
 			$once = Redactor::text( $input );
 			$this->assertSame( $once, Redactor::text( $once ), "Redacting twice changes the output of: $input" );
 		}
+
+		// The first pass has its exact output: the property values are masked, and the header is garbled as main garbled it.
+		$this->assertSame(
+			"object(class@anonymous)#N (3) {\n  [\"secret\"]=>\n  string(10) \"[redacted]\"\n  [\"apiToken\":[redacted]]=>\n  string(10) \"[redacted]\"\n  [\"password\":\"[redacted]\":[redacted]]=>\n  string(10) \"[redacted]\"\n}\n",
+			preg_replace( '/#\d+/', '#N', Redactor::text( self::property_dump() ) )
+		);
 	}
 
 	public function test_a_chain_of_key_lines_before_a_quoted_value_masks_that_value(): void {
@@ -1500,5 +1505,65 @@ final class RedactorTest extends TestCase {
 			$this->assertLessThan( 1.0, microtime( true ) - $start, "The $name input is too slow." );
 			$this->assertSame( 1, preg_match( '//u', $result ), "The $name result must be valid UTF-8." );
 		}
+	}
+
+	/**
+	 * Asserts that no six-character piece of a marker is in the output. A marker that survives in part is a leak.
+	 *
+	 * @param string $marker Text that must not appear, even in part.
+	 * @param string $output Redacted output.
+	 * @param string $input  The input, for the failure message.
+	 */
+	private function assertNoPieceOfMarker( string $marker, string $output, string $input ): void {
+		$length = strlen( $marker );
+		for ( $i = 0; $i + 6 <= $length; $i++ ) {
+			$this->assertStringNotContainsString( substr( $marker, $i, 6 ), $output, "A piece of the marker survived in the output of: $input" );
+		}
+	}
+
+	public function test_shapes_that_look_like_var_dump_do_not_expose_what_was_masked_before(): void {
+		$inputs = array(
+			'["token":private]=> bool(true)S3CRETmarkerQQ',
+			'["token":private]=> NULL;S3CRETmarkerQQ',
+			'["token":private] => int(1)S3CRETmarkerQQ',
+			'["secret":protected]=>double(1)S3CRETmarkerQQ',
+			'["token":private]=> enum(A::S3CRETmarkerQQ)',
+			'["token":private]=> object(S3CRETmarkerQQ)#1 (0) {',
+			'["token":"S3CRETmarkerQQ":private]=> NULL',
+			'["token":"S3CRETmarkerQQ":private]=> NULL bool(true)',
+			"[\"token\":\"S3CRETmarkerQQ\":private]=>\n  string(13) \"S3CRETmarkerQQ\"",
+			'["password"]=> int(a(b) S3CRETmarkerQQ',
+			'["api_key"]=> double(string(13) "S3CRETmarkerQQ',
+			"['password']=>double(bool(false): ['password']S3CRETmarkerQQ",
+			"[\"token\"]=>\n  int(1)S3CRETmarkerQQ",
+			'["token":private]=>secretvalueS3CRETmarkerQQ',
+			'["x":"password":private]=> S3CRETmarkerQQ',
+			'["password"]=> string(5) "[redacted]"S3CRETmarkerQQ',
+			'["password"]=> string(99) "[redacted]" S3CRETmarkerQQ',
+		);
+
+		foreach ( $inputs as $input ) {
+			$this->assertNoPieceOfMarker( 'S3CRETmarkerQQ', Redactor::text( $input ), $input );
+		}
+	}
+
+	public function test_a_string_count_of_up_to_twenty_digits_is_read_and_never_overflows(): void {
+		// A count too large for an int does not fit its line, so the line is masked from the opening quote.
+		$this->assertText(
+			"[\"password\"]=>\n  string(99999999999) \"[redacted]",
+			"[\"password\"]=>\n  string(99999999999) \"S3CRETmarkerQQ\""
+		);
+		$this->assertNoPieceOfMarker(
+			'S3CRETmarkerQQ',
+			Redactor::text( "[\"password\"]=>\n  string(99999999999999999999) \"S3CRETmarkerQQ\"" ),
+			'a 20-digit count'
+		);
+	}
+
+	public function test_a_number_label_is_masked_only_when_its_content_is_a_number_that_ends_its_line(): void {
+		$this->assertText( "[\"token\"]=>\n  int([redacted])", "[\"token\"]=>\n  int(1)" );
+		$this->assertText( "[\"token\"]=>\n  int([redacted]) ", "[\"token\"]=>\n  int(1) " );
+		$this->assertText( "[\"token\"]=>\n  int([redacted]", "[\"token\"]=>\n  int(1)S3CRET" );
+		$this->assertText( "[\"token\"]=>\n  double([redacted]", "[\"token\"]=>\n  double(string(13) \"S3CRET\"" );
 	}
 }
