@@ -40,10 +40,19 @@ defined( 'ABSPATH' ) || exit;
  * quotes; long opaque strings of letters and digits (32 characters or more); payment card numbers that pass the Luhn
  * check (as [card]); the database user and host in connection errors, each in single, double or backtick quotes (any
  * characters but that quote) or unquoted; and email addresses, including internationalised domains (replaced with an
- * email marker, because they are personal data in logs). Control characters and ANSI escape sequences are removed.
+ * email marker, because they are personal data in logs). var_dump string, int and float values under a sensitive key
+ * are masked, whether the value is on the key's line or the next: a string's byte count is read, and when it does not
+ * fit its line, the rest of that line is masked. A quoted value on the line after a sensitive key is masked too, with
+ * one line break between them (a blank line between them is the limit of that rule, and nothing is masked).
+ * Control characters and ANSI escape sequences are removed. A carriage return is a control character, so it is removed
+ * before any rule runs, and a CRLF line break reaches the rules as a line feed.
  *
  * Known not caught, so callers must not rely on the rules for these:
  * - an unlabelled short password in free text, such as "the password is hunter2";
+ * - text glued after a bracketed value, such as password=(a b)tail, which leaves tail;
+ * - the values inside an array or object nested under a sensitive key in var_dump output, which have their own keys;
+ * - an unquoted value on the line after its key, such as a word after "Password:" on the next line;
+ * - a var_dump string whose printed length is wrong and whose value has a line break (only the first line is masked);
  * - a secret under a key in a non-Latin script, or under a key with look-alike or zero-width characters;
  * - a key whose name is URL-encoded (password%3D);
  * - a key name that contains none of the sensitive words or fragments;
@@ -243,6 +252,48 @@ final class Redactor {
 	private const SERIALIZED = '~(s:\d{1,10}:"([A-Za-z0-9_.\-]{1,255})";s:\d{1,10}:")((?:[^"\\\\\r\n]|\\\\.)*+)(";)~';
 
 	/**
+	 * A var_dump key with its separator: ["name"] or ['name'], or a property form such as ["name":protected],
+	 * ["name":private] or ["name":"Class":private]; then =>, then spaces and tabs and at most one line break. Group 1 is
+	 * the quote, group 2 the name. Every repetition is bounded, so it is linear.
+	 */
+	private const VAR_DUMP_KEY = '~\[(["\'])([A-Za-z0-9_.\-]{1,255})\1(?::(?:protected|private|"[^"\r\n]{1,255}":private))?\][ \t]*+=>[ \t]{0,64}+(?:\r?\n[ \t]{0,256}+)?+~';
+
+	/**
+	 * The label of a var_dump string at an offset: string(N) " with N of 1 to 10 digits. Group 1 is N.
+	 */
+	private const VAR_DUMP_STRING = '~\Gstring\((\d{1,10})\) "~';
+
+	/**
+	 * A var_dump int, float or double at an offset, with its content up to the closing parenthesis (1 to 64 characters,
+	 * on one line). Group 1 is the label up to and including the parenthesis.
+	 */
+	private const VAR_DUMP_NUMBER = '~\G((?:int|float|double)\()[^)\r\n]{1,64}+\)~';
+
+	/**
+	 * What may follow the closing quote of a var_dump string: spaces and tabs, then a line break or the end of the text.
+	 */
+	private const VAR_DUMP_LINE_END = '~\G[ \t]*+(?:\r?\n|\z)~';
+
+	/**
+	 * The rest of a line, from an offset.
+	 */
+	private const LINE_REST = '~\G[^\r\n]*+~';
+
+	/**
+	 * A var_dump property header, ["name":protected], ["name":private] or ["name":"Class":private], with its => and the
+	 * spaces that follow, when a label that var_dump prints comes next. Anchored at the [. Group 1 is the quote, group 2 the
+	 * name. key_values() copies a sensitive header whole, because its colon is not a separator. The label list is strict,
+	 * so text that only looks like a header is still walked as a key and value.
+	 */
+	private const VAR_DUMP_PROPERTY = '~\G\[(["\'])([A-Za-z0-9_.\-]{1,255})\1:(?:protected|private|"[^"\r\n]{1,255}":private)\][ \t]*+=>[ \t]{0,64}+(?:\r?\n[ \t]{0,256}+)?+(?=string\(\d{1,10}\) "|(?:int|float|double)\([^)\r\n]{1,64}+\)|bool\((?:true|false)\)|NULL(?![A-Za-z0-9_])|array\(\d{1,10}\) \{|object\([A-Za-z0-9_\\\\]{1,255}\)#\d{1,10} \(\d{1,10}\) \{|enum\([A-Za-z0-9_\\\\]{1,255}::[A-Za-z0-9_]{1,255}\))~';
+
+	/**
+	 * The line break between a key and a value on the next line, with the spaces and tabs around it. One line break
+	 * only: a blank line between them does not match.
+	 */
+	private const NEXT_LINE = '~\G[ \t]{0,64}+\r?\n[ \t]{0,256}+~';
+
+	/**
 	 * A database user name in a connection error: single, double or backtick quoted (any character but its own quote,
 	 * up to 128 characters), or unquoted (no whitespace, quotes, backticks or @).
 	 */
@@ -399,6 +450,9 @@ final class Redactor {
 	 * @return string Redacted text.
 	 */
 	private static function redact( string $text ): string {
+		// First, on the raw text: a var_dump string's byte count is right only before the control characters, ANSI
+		// sequences and invalid UTF-8 are removed below. The patterns are byte patterns, so raw bytes are read as they are.
+		$text = self::var_dump_values( $text );
 		$text = self::valid_utf8( $text );
 		$text = self::replace( self::ANSI_SEQUENCES, '', $text );
 		$text = self::replace( self::CONTROL_CHARACTERS, '', $text );
@@ -447,6 +501,7 @@ final class Redactor {
 
 		$text = self::replace_callback( self::DEFINE, array( self::class, 'define_pair' ), $text );
 		$text = self::replace_callback( self::SERIALIZED, array( self::class, 'serialized_pair' ), $text );
+		$text = self::var_dump_values( $text );
 		$text = self::key_values( $text );
 
 		// Database accounts run after the key pass, so that a key/value pair written inside one (token:abc@host) is masked as a pair.
@@ -486,6 +541,84 @@ final class Redactor {
 	}
 
 	/**
+	 * Masks the values of var_dump output under a sensitive key. The key is found first, and a key that is not sensitive
+	 * is copied as it is. Then the value label is read (var_dump_value()). The value may be on the key's line or on the
+	 * next one. The walk goes on from the end of each masked value, so no text is read twice.
+	 *
+	 * @param string $text Text to redact.
+	 * @return string Result.
+	 * @throws \RuntimeException If a regular expression fails.
+	 */
+	private static function var_dump_values( string $text ): string {
+		$out = '';
+		$pos = 0;
+
+		while ( 1 === self::match_at( self::VAR_DUMP_KEY, $text, $key, $pos ) ) {
+			$label = $key[0][1] + strlen( $key[0][0] );
+			$out  .= substr( $text, $pos, $label - $pos );
+			$pos   = $label;
+
+			if ( self::is_sensitive_key( $key[2][0] ) ) {
+				$pos = self::var_dump_value( $text, $pos, $out );
+			}
+		}
+
+		return $out . substr( $text, $pos );
+	}
+
+	/**
+	 * Masks the value label at an offset when it is a var_dump string, int, float or double. A string's value is the N
+	 * bytes after its opening quote, and it is taken only when the byte after them is a quote, followed on that line by
+	 * nothing but spaces and tabs. Otherwise the rest of the line is masked, so N is never trusted to leave text
+	 * unmasked. An int, float or double is masked up to its closing parenthesis. Other types (bool, NULL, array, object,
+	 * enum) are left for the other rules.
+	 *
+	 * @param string $text Text.
+	 * @param int    $pos  Offset where the value label starts.
+	 * @param string $out  Output so far; the masked label is appended to it.
+	 * @return int Offset where the walk goes on. The offset is $pos when there is no label.
+	 * @throws \RuntimeException If a regular expression fails.
+	 */
+	private static function var_dump_value( string $text, int $pos, string &$out ): int {
+		if ( 1 === self::match_at( self::VAR_DUMP_STRING, $text, $s, $pos ) ) {
+			$value     = $pos + strlen( $s[0][0] );
+			$count     = (int) $s[1][0];
+			$available = strlen( $text ) - $value;
+
+			if ( $count < $available && '"' === $text[ $value + $count ] && 1 === self::match_at( self::VAR_DUMP_LINE_END, $text, $end, $value + $count + 1 ) ) {
+				$out .= $s[0][0] . self::MASK . '"';
+
+				return $value + $count + 1;
+			}
+
+			// A value that an earlier pass has already masked (the first pass runs on the raw text, so its count was
+			// right) is kept as it is, and the walk goes on after its closing quote.
+			$masked = self::MASK . '"';
+			if ( substr( $text, $value, strlen( $masked ) ) === $masked
+				&& 1 === self::match_at( self::VAR_DUMP_LINE_END, $text, $end, $value + strlen( $masked ) ) ) {
+				$out .= $s[0][0] . $masked;
+
+				return $value + strlen( $masked );
+			}
+
+			// The count does not fit the line, so the rest of the line is masked. Text the count did not account for
+			// is not left behind.
+			self::match_at( self::LINE_REST, $text, $rest, $value );
+			$out .= $s[0][0] . self::MASK;
+
+			return $value + strlen( $rest[0][0] );
+		}
+
+		if ( 1 === self::match_at( self::VAR_DUMP_NUMBER, $text, $number, $pos ) ) {
+			$out .= $number[1][0] . self::MASK . ')';
+
+			return $pos + strlen( $number[0][0] );
+		}
+
+		return $pos;
+	}
+
+	/**
 	 * Walks the text for key/value pairs. A pair whose key is not sensitive is passed over at its separator, so the search
 	 * goes on from there. A sensitive key has its value masked (mask_value()). A value runs past a comma, semicolon or
 	 * closing parenthesis that is not followed by whitespace, so a pair glued after one is masked with the value. A value
@@ -502,6 +635,19 @@ final class Redactor {
 		$pos = 0;
 
 		while ( 1 === self::match_at( self::KEY, $text, $m, $pos ) ) {
+			// A sensitive var_dump property header (["name":protected]=> then a label). Its colon is not a separator, so
+			// the header is copied whole: var_dump_values() has already masked the value. The cheap tests come first, so
+			// the pattern runs only on a key that has a [ before its quote and a colon as its separator.
+			$bracket = $m[1][1] - 1;
+			if ( $bracket >= $pos && '[' === $text[ $bracket ] && ':' === $text[ $m[4][1] ]
+				&& 1 === self::match_at( self::VAR_DUMP_PROPERTY, $text, $property, $bracket )
+				&& self::is_sensitive_key( $property[2][0] ) ) {
+				$end  = $bracket + strlen( $property[0][0] );
+				$out .= substr( $text, $pos, $end - $pos );
+				$pos  = $end;
+				continue;
+			}
+
 			$separator_end = $m[4][1] + strlen( $m[4][0] );
 			$out          .= substr( $text, $pos, $separator_end - $pos );
 			$pos           = $separator_end;
@@ -519,7 +665,8 @@ final class Redactor {
 
 	/**
 	 * Masks the value at an offset, and every value that the value swallowed a key for (see swallowed_key_at()). The
-	 * masked text is appended to $out, and the separators that were kept are copied as they are.
+	 * masked text is appended to $out, and the separators that were kept are copied as they are. With no value on the
+	 * key's line, a quoted value on the next line is masked (next_line_value()).
 	 *
 	 * @param string $text Text.
 	 * @param int    $pos  Offset where the value starts.
@@ -531,7 +678,7 @@ final class Redactor {
 		for ( ;; ) {
 			$end = self::value_span( $text, $pos, $only );
 			if ( $end === $pos ) {
-				return $pos;
+				return self::next_line_value( $text, $pos, $out );
 			}
 
 			$swallowed = self::swallowed_key_at( $text, $pos, $end );
@@ -543,7 +690,17 @@ final class Redactor {
 					$out .= self::MASK;
 				}
 
-				return $end;
+				// The value is followed by a key separator, a line break and a quoted value: that value is masked too, and
+				// so on along a chain of such lines. The separator and the line break are kept as they are. This loop, not
+				// recursion, walks the chain, so its length does not grow the stack.
+				$next = self::chained_value_at( $text, $end );
+				if ( null === $next ) {
+					return $end;
+				}
+
+				$out .= substr( $text, $end, $next - $end );
+				$pos  = $next;
+				continue;
 			}
 
 			// The value ends before the separator. The separator and the spaces after it are kept as they are, and the
@@ -555,6 +712,65 @@ final class Redactor {
 			$out           .= substr( $text, $cut, $next - $cut );
 			$pos            = $next;
 		}
+	}
+
+	/**
+	 * Masks a quoted value on the line after a key that has no value on its own line (password:, then a line break,
+	 * then "hunter22"). The line break and the spaces around it are copied as they are, and the value is masked by
+	 * mask_value(), as a value on the key's line is. Only a double or single quoted value, or an escaped quote, is
+	 * masked. A bare word or a bracket on the next line is not a value, so a log line after "Password:" keeps its
+	 * first word. A blank line between the key and the value is not a line break here, so nothing is masked.
+	 *
+	 * @param string $text Text.
+	 * @param int    $pos  Offset just after the key's separator, where there is no value on the same line.
+	 * @param string $out  Output so far; the line break and the masked value are appended to it.
+	 * @return int Offset where the walk goes on. The offset is $pos when nothing is masked.
+	 * @throws \RuntimeException If a regular expression fails.
+	 */
+	private static function next_line_value( string $text, int $pos, string &$out ): int {
+		if ( 1 !== self::match_at( self::NEXT_LINE, $text, $gap, $pos ) ) {
+			return $pos;
+		}
+
+		$start = $pos + strlen( $gap[0][0] );
+		$item  = self::value_item( $text, $start );
+		if ( null === $item || ! in_array( $item['kind'], array( 'escaped', 'quoted' ), true ) ) {
+			return $pos;
+		}
+
+		$out .= $gap[0][0];
+
+		// mask_value() on a quoted or escaped value always masks it, so it never comes back here: the recursion is one level.
+		return self::mask_value( $text, $start, $out );
+	}
+
+	/**
+	 * Finds the next value of a chain of key lines: a separator right after a masked value, a line break, then a quoted
+	 * or escaped value ("password":\n"x":\n"hunter22"). A complete pair on the next line ("x": "bob") is not a chain,
+	 * because its separator is not followed by a line break. Only the separator and the line break are read here.
+	 *
+	 * @param string $text Text.
+	 * @param int    $end  Offset where the masked value ends.
+	 * @return int|null Offset where the next value starts, or null when the value is not followed by a chain.
+	 * @throws \RuntimeException If a regular expression fails.
+	 */
+	private static function chained_value_at( string $text, int $end ): ?int {
+		if ( 1 !== self::match_at( self::SWALLOWED_SEPARATOR, $text, $sep, $end ) ) {
+			return null;
+		}
+
+		$after = $end + strlen( $sep[0][0] );
+		if ( 1 !== self::match_at( self::NEXT_LINE, $text, $gap, $after ) ) {
+			return null;
+		}
+
+		$start = $after + strlen( $gap[0][0] );
+		$item  = self::value_item( $text, $start );
+		if ( null === $item || ! in_array( $item['kind'], array( 'escaped', 'quoted' ), true ) ) {
+			return null;
+		}
+
+		return $start;
 	}
 
 	/**

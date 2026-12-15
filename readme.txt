@@ -130,6 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
+* Security: redaction now masks the values of sensitive keys in var_dump output, and a quoted value on the line after a sensitive key.
 * Fixed: update-menu warns when a hide leaves an item that show cannot restore, and when a call changes the menu without a record of the state before it.
 * Fixed: update-menu refuses a call whose item, or for a move a row whose order the move changes, changed after its snapshot, with nothing written.
 * Fixed: update-menu gives the same generic refusal to every agent while the cache invalidation is suspended.

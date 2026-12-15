@@ -1223,4 +1223,282 @@ final class RedactorTest extends TestCase {
 			$this->assertSame( 1, preg_match( '//u', $result ), "The $name result must be valid UTF-8." );
 		}
 	}
+
+	public function test_a_var_dump_string_on_one_line_under_a_sensitive_key_is_masked(): void {
+		// The type label is masked with the value, so the masked string is the only part of the secret left.
+		$this->assertText( '["password"]=> [redacted] "[redacted]"', '["password"]=> string(8) "hunter22"' );
+	}
+
+	public function test_a_real_multi_line_var_dump_masks_its_secrets_and_keeps_ordinary_values(): void {
+		ob_start();
+		var_dump( // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_dump -- Test only: real var_dump output is the input.
+			array(
+				'user'        => 'bob',
+				'password'    => 'hunter22',
+				'api_token'   => 'zzzzz',
+				'pin_token'   => 12345,
+				'rate_secret' => 1.5,
+			)
+		);
+		$dump = ob_get_clean();
+
+		$this->assertText(
+			implode(
+				"\n",
+				array(
+					'array(5) {',
+					'  ["user"]=>',
+					'  string(3) "bob"',
+					'  ["password"]=>',
+					'  string(8) "[redacted]"',
+					'  ["api_token"]=>',
+					'  string(5) "[redacted]"',
+					'  ["pin_token"]=>',
+					'  int([redacted])',
+					'  ["rate_secret"]=>',
+					'  float([redacted])',
+					'}',
+					'',
+				)
+			),
+			$dump
+		);
+	}
+
+	public function test_var_dump_property_forms_under_sensitive_names_are_masked(): void {
+		$dump   = self::property_dump();
+		$result = Redactor::text( $dump );
+
+		$this->assertStringNotContainsString( 'pubsecret1', $result );
+		$this->assertStringNotContainsString( 'protsecret', $result );
+		$this->assertStringNotContainsString( 'privsecret', $result );
+		// The headers are kept whole, with the modifier and the class name, and only the values are masked.
+		$this->assertStringContainsString( '["secret"]=>' . "\n  string(10) \"[redacted]\"", $result );
+		$this->assertStringContainsString( '["apiToken":protected]=>' . "\n  string(10) \"[redacted]\"", $result );
+		$this->assertSame(
+			1,
+			preg_match( '~\["password":"class@anonymous[^"\r\n]*":private\]=>\n  string\(10\) "\[redacted\]"~', $result )
+		);
+	}
+
+	public function test_a_var_dump_string_with_quotes_backslashes_and_a_line_break_is_masked_whole(): void {
+		ob_start();
+		var_dump( array( 'password' => "a\"b\\c\nd" ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_dump -- Test only: real var_dump output is the input.
+		$dump = ob_get_clean();
+
+		$this->assertText( "array(1) {\n  [\"password\"]=>\n  string(7) \"[redacted]\"\n}\n", $dump );
+	}
+
+	public function test_a_var_dump_string_whose_count_does_not_fit_is_masked_to_the_end_of_its_line(): void {
+		$this->assertText( '["password"]=> [redacted] "[redacted]', '["password"]=> string(3) "hunter22"' );
+		$this->assertText( '["password"]=> [redacted] "[redacted]', '["password"]=> string(99999) "hunter22"' );
+		$this->assertText( '["password"]=> [redacted] "[redacted]', '["password"]=> string(8) "hunter22" trailing text' );
+		// The line after a value whose count does not fit is untouched.
+		$this->assertText(
+			"[\"password\"]=> [redacted] \"[redacted]\n[\"user\"]=> string(3) \"bob\"",
+			"[\"password\"]=> string(3) \"hunter22\"\n[\"user\"]=> string(3) \"bob\""
+		);
+	}
+
+	public function test_a_var_dump_int_and_float_under_a_sensitive_key_are_masked(): void {
+		$this->assertText( "[\"pin_token\"]=>\n  int([redacted])", "[\"pin_token\"]=>\n  int(12345)" );
+		// On one line, key_values() also masks the type label with the value, as it does for a string.
+		$this->assertText( '["pin_token"]=> [redacted]', '["pin_token"]=> int(12345)' );
+		$this->assertText( '["rate_secret"]=> [redacted]', '["rate_secret"]=> float(1.5)' );
+	}
+
+	public function test_a_quoted_value_on_the_line_after_a_sensitive_key_is_masked(): void {
+		$this->assertText( "\"password\":\n    \"[redacted]\"", "\"password\":\n    \"hunter22\"" );
+		$this->assertText( "'token' =>\n\t'[redacted]'", "'token' =>\n\t'abcdef'" );
+		// A carriage return is a control character, so it is removed before the rules run: CRLF arrives as LF.
+		$this->assertText( "password:\n  \"[redacted]\"", "password:\r\n  \"x y z\"" );
+		$this->assertText( "\"password\":\n\\\"[redacted]\\\"", "\"password\":\n\\\"hunter22\\\"" );
+	}
+
+	public function test_a_non_sensitive_var_dump_key_is_unchanged(): void {
+		$this->assertText( "[\"user\"]=>\n  string(3) \"bob\"", "[\"user\"]=>\n  string(3) \"bob\"" );
+		$this->assertText( "[\"count\"]=>\n int(5)", "[\"count\"]=>\n int(5)" );
+	}
+
+	public function test_a_bare_word_or_bracket_on_the_next_line_is_not_masked(): void {
+		$this->assertText( "Password:\nNext log line here", "Password:\nNext log line here" );
+		$this->assertText( "Token:\n[12-Dec-2026 10:00:00 UTC] PHP Warning: x", "Token:\n[12-Dec-2026 10:00:00 UTC] PHP Warning: x" );
+	}
+
+	public function test_a_blank_line_between_a_key_and_its_quoted_value_is_not_masked(): void {
+		// The limit of the next-line rule: one line break only, so a blank line between key and value is not masked.
+		$this->assertText( "\"password\":\n\n\"hunter22\"", "\"password\":\n\n\"hunter22\"" );
+	}
+
+	public function test_a_var_dump_bool_or_null_under_a_sensitive_key_on_the_next_line_is_unchanged(): void {
+		$this->assertText( "[\"password\"]=>\n  bool(true)", "[\"password\"]=>\n  bool(true)" );
+		$this->assertText( "[\"password\"]=>\n  NULL", "[\"password\"]=>\n  NULL" );
+	}
+
+	public function test_value_masks_a_multi_line_var_dump_string_under_a_sensitive_key(): void {
+		ob_start();
+		var_dump( array( 'password' => 'hunter22' ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_dump -- Test only: real var_dump output is the input.
+		$dump = ob_get_clean();
+
+		$this->assertSame(
+			array( 'dump' => "array(1) {\n  [\"password\"]=>\n  string(8) \"[redacted]\"\n}\n" ),
+			Redactor::value( array( 'dump' => $dump ) )
+		);
+	}
+
+	public function test_var_dump_and_next_line_inputs_finish_quickly(): void {
+		$size   = 200000;
+		$inputs = array(
+			'key'    => str_repeat( "[\"password\"]=>\n", intdiv( $size, 15 ) ) . '  string(8) "hunter22"',
+			'count'  => str_repeat( '["password"]=> string(9999999999) "', intdiv( $size, 35 ) ) . "\n[\"password\"]=> string(8) \"hunter22\"",
+			'quoted' => str_repeat( "\"password\":\n", intdiv( $size, 12 ) ) . '"hunter22"',
+		);
+
+		foreach ( $inputs as $name => $input ) {
+			$start  = microtime( true );
+			$result = Redactor::text( $input );
+
+			$this->assertLessThan( 1.0, microtime( true ) - $start, "The $name input is too slow." );
+			$this->assertSame( 1, preg_match( '//u', $result ), "The $name result must be valid UTF-8." );
+			$this->assertStringContainsString( self::MASK, $result, "The $name input must have a masked value." );
+		}
+
+		// The secret after the last key of each run is masked, so it does not survive the hostile input.
+		$this->assertStringNotContainsString( 'hunter22', Redactor::text( $inputs['key'] ) );
+		$this->assertStringNotContainsString( 'hunter22', Redactor::text( $inputs['count'] ) );
+	}
+
+	/**
+	 * The var_dump of an object with one public, one protected and one private property under sensitive names.
+	 *
+	 * @return string
+	 */
+	private static function property_dump(): string {
+		$sample = new class() {
+			/**
+			 * The public property.
+			 *
+			 * @var string
+			 */
+			public string $secret = 'pubsecret1';
+
+			/**
+			 * The protected property.
+			 *
+			 * @var string
+			 */
+			protected string $apiToken = 'protsecret'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- The name is the camelCase case the split must handle.
+
+			/**
+			 * The private property.
+			 *
+			 * @var string
+			 */
+			private string $password = 'privsecret';
+		};
+
+		ob_start();
+		var_dump( $sample ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_dump -- Test only: real var_dump output is the input.
+
+		return ob_get_clean();
+	}
+
+	public function test_a_var_dump_value_with_a_carriage_return_control_byte_or_invalid_utf8_is_masked_whole(): void {
+		ob_start();
+		var_dump( // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_dump -- Test only: real var_dump output is the input.
+			array(
+				'password' => "first\r\nSECONDPART\x07THIRDPART",
+				'user'     => 'bob',
+				'token'    => "ab\xC3\x28SECRETTAIL",
+				'secret'   => "x\x1b[31mANSIPART\x1b[0mend",
+				'count'    => 7,
+			)
+		);
+		$dump = ob_get_clean();
+
+		// The counts are the raw byte counts, and each value is masked whole. The key lines after each value are intact.
+		$this->assertText(
+			implode(
+				"\n",
+				array(
+					'array(5) {',
+					'  ["password"]=>',
+					'  string(27) "[redacted]"',
+					'  ["user"]=>',
+					'  string(3) "bob"',
+					'  ["token"]=>',
+					'  string(14) "[redacted]"',
+					'  ["secret"]=>',
+					'  string(21) "[redacted]"',
+					'  ["count"]=>',
+					'  int(7)',
+					'}',
+					'',
+				)
+			),
+			$dump
+		);
+	}
+
+	public function test_redacting_a_redacted_dump_changes_nothing(): void {
+		ob_start();
+		var_dump( // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_dump -- Test only: real var_dump output is the input.
+			array(
+				'password'    => "a\r\nb",
+				'user'        => 'bob',
+				'pin_token'   => 12345,
+				'rate_secret' => 1.5,
+			)
+		);
+		$multi = ob_get_clean();
+
+		$inputs = array(
+			$multi,
+			self::property_dump(),
+			'["password"]=> string(8) "hunter22"',
+			'["pin_token"]=> int(12345)',
+			'["rate_secret"]=> float(1.5)',
+			"[\"password\"]=>\n  string(8) \"hunter22\"",
+			"[\"pin_token\"]=>\n  int(12345)",
+		);
+
+		foreach ( $inputs as $input ) {
+			$once = Redactor::text( $input );
+			$this->assertSame( $once, Redactor::text( $once ), "Redacting twice changes the output of: $input" );
+		}
+	}
+
+	public function test_a_chain_of_key_lines_before_a_quoted_value_masks_that_value(): void {
+		foreach ( array( 2, 3, 4, 5 ) as $count ) {
+			$this->assertStringNotContainsString(
+				'hunter22',
+				Redactor::text( str_repeat( "\"password\":\n", $count ) . '"hunter22"' ),
+				"A chain of $count key lines leaks the value."
+			);
+		}
+
+		$this->assertText( "password: \"[redacted]\":\n  \"[redacted]\"", "password: \"token\":\n  \"hunter22\"" );
+		$this->assertText( "\"password\":\n\"[redacted]\":\n\"[redacted]\"", "\"password\":\n\"password\":\n\"hunter22\"" );
+	}
+
+	public function test_a_complete_pair_on_the_next_line_is_not_swallowed_by_a_chain(): void {
+		$this->assertText( "\"password\": \"[redacted]\"\n\"user\": \"bob\"", "\"password\": \"x\"\n\"user\": \"bob\"" );
+		$this->assertText( "\"password\":\n\"[redacted]\"\n\"bob\"", "\"password\":\n\"x\"\n\"bob\"" );
+	}
+
+	public function test_chains_of_key_lines_finish_quickly(): void {
+		$size   = 200000;
+		$inputs = array(
+			'key lines'      => str_repeat( "\"password\":\n", intdiv( $size, 12 ) ),
+			'key line pairs' => str_repeat( "\"password\":\n\"a\":\n", intdiv( $size, 17 ) ),
+		);
+
+		foreach ( $inputs as $name => $input ) {
+			$start  = microtime( true );
+			$result = Redactor::text( $input );
+
+			$this->assertLessThan( 1.0, microtime( true ) - $start, "The $name input is too slow." );
+			$this->assertSame( 1, preg_match( '//u', $result ), "The $name result must be valid UTF-8." );
+		}
+	}
 }

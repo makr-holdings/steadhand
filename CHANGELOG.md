@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- Redaction missed values in `var_dump` output: the value under a sensitive key (for example `["password"]=> string(8) "…"`, on one line or with the value on the next line, as `var_dump` prints it) was returned as it was. It is now masked, for string, int and float values, object properties included. A quoted value on the line after a sensitive key is masked too. Redaction is used for the change log and for the PHP error log lines that `steadhand/get-diagnostics` returns. Not masked, and stated in the class: the values of an array nested under a sensitive key in `var_dump` output, and an unquoted value on the line after its key.
+
 ### Fixed
 - `steadhand/update-menu` now warns when a `hide` leaves an item the agent cannot show again, because its link is not published, not readable by the agent, of a type that is not allowed, or to a deleted term. The warning gives the same reason as the refusal of `show`.
 - `steadhand/update-menu` now warns that no record was kept when a call changes the menu but the state before it could not be worked out when the snapshot was taken: a move that was refused at that moment, or an item that could not be read then. Before, that call gave no such warning.
