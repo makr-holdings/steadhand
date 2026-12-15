@@ -84,7 +84,7 @@ final class BlockReadingAgreementTest extends PostWriteTestCase {
 		$this->assertSame( 'steadhand_refused_unsupported_markup', $this->refusal_code( $result ) );
 		$this->assertSame( $before, $this->row( $post ) );
 		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
-		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The stored markup is read at execute time, after the row is reserved, so the refusal is logged as an error.' );
+		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The refusal comes from EditBlocks::plan(), in the snapshot step after the row is reserved, so it is logged as an error.' );
 	}
 
 	public function test_update_post_refuses_an_arrow_inside_a_json_attribute_and_stores_nothing(): void {
