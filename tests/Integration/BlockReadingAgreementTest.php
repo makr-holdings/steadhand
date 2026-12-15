@@ -63,6 +63,8 @@ final class BlockReadingAgreementTest extends PostWriteTestCase {
 	public function test_edit_blocks_refuses_stored_markup_that_core_reads_differently_and_leaves_the_row_unchanged(): void {
 		$post   = $this->raw_post( self::group_with_arrow_in_json() );
 		$before = $this->row( $post );
+		$agent  = get_current_user_id();
+		$rows   = $this->count_rows( $agent );
 
 		$result = $this->execute_ability(
 			self::EDIT,
@@ -81,11 +83,15 @@ final class BlockReadingAgreementTest extends PostWriteTestCase {
 
 		$this->assertSame( 'steadhand_refused_unsupported_markup', $this->refusal_code( $result ) );
 		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The stored markup is read at execute time, after the row is reserved, so the refusal is logged as an error.' );
 	}
 
 	public function test_update_post_refuses_an_arrow_inside_a_json_attribute_and_stores_nothing(): void {
 		$post   = $this->raw_post( self::paragraph( 'before' ) );
 		$before = $this->row( $post );
+		$agent  = get_current_user_id();
+		$rows   = $this->count_rows( $agent );
 
 		$result = $this->execute_ability(
 			'steadhand/update-post',
@@ -98,11 +104,15 @@ final class BlockReadingAgreementTest extends PostWriteTestCase {
 		$this->assertWPError( $result );
 		$this->assertStringContainsString( 'invalid block markup', $result->get_error_message() );
 		$this->assertSame( $before, $this->row( $post ) );
+		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
 	}
 
 	public function test_create_post_refuses_an_arrow_inside_a_json_attribute_and_creates_nothing(): void {
 		$this->act_as_agent();
+		$agent = get_current_user_id();
 		$count = $this->post_row_count();
+		$rows  = $this->count_rows( $agent );
 
 		$result = $this->execute_ability(
 			'steadhand/create-post',
@@ -115,11 +125,15 @@ final class BlockReadingAgreementTest extends PostWriteTestCase {
 		$this->assertWPError( $result );
 		$this->assertStringContainsString( 'invalid block markup', $result->get_error_message() );
 		$this->assertSame( $count, $this->post_row_count() );
+		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
 	}
 
 	public function test_create_post_refuses_a_paragraph_opened_inside_an_unterminated_comment_and_creates_nothing(): void {
 		$this->act_as_agent();
+		$agent = get_current_user_id();
 		$count = $this->post_row_count();
+		$rows  = $this->count_rows( $agent );
 
 		$result = $this->execute_ability(
 			'steadhand/create-post',
@@ -131,6 +145,8 @@ final class BlockReadingAgreementTest extends PostWriteTestCase {
 
 		$this->assertWPError( $result );
 		$this->assertSame( $count, $this->post_row_count() );
+		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
 	}
 
 	public function test_create_post_accepts_editor_markup_with_escaped_dashes_in_json(): void {

@@ -306,9 +306,9 @@ final class BlockMarkup implements Rule {
 	 * length, kind and name. A difference, a missing class or method, or a null from the processor returns false, and the caller
 	 * refuses. Nothing here falls back to another reading.
 	 *
-	 * @param string                                                                                     $text    The text both tokenisers read.
 	 * @internal Steadhand's own use. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
 	 *
+	 * @param string                                                                                     $text    The text both tokenisers read.
 	 * @param array<int, array{start: int, length: int, kind: string, name: string, attrs: string|null}> $scanned The delimiters scan() found in it.
 	 * @return bool
 	 */
