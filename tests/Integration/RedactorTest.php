@@ -1540,6 +1540,15 @@ final class RedactorTest extends TestCase {
 			'["x":"password":private]=> S3CRETmarkerQQ',
 			'["password"]=> string(5) "[redacted]"S3CRETmarkerQQ',
 			'["password"]=> string(99) "[redacted]" S3CRETmarkerQQ',
+			"password:\n\"token= \", S3CRETmarkerQQ",
+			"password:\n\"token= \",S3CRETmarkerQQ",
+			"password:\n\"token= \")S3CRETmarkerQQ",
+			"password:\n\"token= \": x S3CRETmarkerQQ",
+			"password:\n\"token= \": a]S3CRETmarkerQQ",
+			"password: \"x\":\n\"token= \", S3CRETmarkerQQ",
+			"\"password\"=>\n  \"=:private]=> \":private]S3CRETmarkerQQ",
+			"[\"password\"]=>\n  \"password=> [\")S3CRETmarkerQQ",
+			"\":private]=>\n  \"'token':\",S3CRETmarkerQQ",
 		);
 
 		foreach ( $inputs as $input ) {
@@ -1565,5 +1574,25 @@ final class RedactorTest extends TestCase {
 		$this->assertText( "[\"token\"]=>\n  int([redacted]) ", "[\"token\"]=>\n  int(1) " );
 		$this->assertText( "[\"token\"]=>\n  int([redacted]", "[\"token\"]=>\n  int(1)S3CRET" );
 		$this->assertText( "[\"token\"]=>\n  double([redacted]", "[\"token\"]=>\n  double(string(13) \"S3CRET\"" );
+	}
+
+	public function test_a_next_line_quoted_value_is_masked_only_when_nothing_readable_follows_it_on_its_line(): void {
+		// Masked: the value ends its line, or is followed only by closing punctuation, or by a separator that ends the line.
+		$this->assertText( "\"password\":\n    \"[redacted]\"", "\"password\":\n    \"hunter22\"" );
+		$this->assertText( "\"password\":\n    \"[redacted]\",", "\"password\":\n    \"hunter22\"," );
+		$this->assertText( "'token' =>\n\t'[redacted]'", "'token' =>\n\t'abcdef'" );
+		$this->assertText( "password:\n  \"[redacted]\"", "password:\n  \"x y z\"" );
+		$this->assertText( "\"password\":\n  \"[redacted]\" }", "\"password\":\n  \"hunter22\" }" );
+		$this->assertText( "\"password\":\n\"[redacted]\":\n\"[redacted]\"", "\"password\":\n\"a\":\n\"hunter22\"" );
+		$this->assertText( "password: \"[redacted]\":\n  \"[redacted]\"", "password: \"x\":\n  \"hunter22\"" );
+		foreach ( array( 2, 3, 4, 5 ) as $count ) {
+			$this->assertStringNotContainsString( 'hunter22', Redactor::text( str_repeat( "\"password\":\n", $count ) . '"hunter22"' ) );
+		}
+
+		// Not masked by this rule, as on main: other readable text follows the quoted value on its line.
+		$this->assertText( "Password:\n\"admin\" is not allowed in /x.php on line 3", "Password:\n\"admin\" is not allowed in /x.php on line 3" );
+		$this->assertText( "Token:\n'Cache hit' for /x", "Token:\n'Cache hit' for /x" );
+		$this->assertText( "password:\n\"abc\" tail", "password:\n\"abc\" tail" );
+		$this->assertText( "password:\n\"abc\", \"def\"", "password:\n\"abc\", \"def\"" );
 	}
 }
