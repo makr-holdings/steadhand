@@ -192,7 +192,9 @@ final class FilteredToNothingTest extends PostWriteTestCase {
 			$this->legacy_kses_parser();
 		}
 		$this->act_as_agent();
+		$agent = get_current_user_id();
 		$count = $this->post_row_count();
+		$rows  = $this->count_rows( $agent );
 
 		$title = $this->execute_ability(
 			'steadhand/create-post',
@@ -203,6 +205,8 @@ final class FilteredToNothingTest extends PostWriteTestCase {
 		);
 		$this->assertWPError( $title );
 		$this->assertSame( 'steadhand_invalid_input', $title->get_error_code() );
+		$this->assertSame( $rows + 1, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
 
 		$excerpt = $this->execute_ability(
 			'steadhand/create-post',
@@ -213,6 +217,8 @@ final class FilteredToNothingTest extends PostWriteTestCase {
 		);
 		$this->assertWPError( $excerpt );
 		$this->assertSame( 'steadhand_invalid_input', $excerpt->get_error_code() );
+		$this->assertSame( $rows + 2, $this->count_rows( $agent ), 'A refused call is logged once.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
 
 		$this->assertSame( $count, $this->post_row_count(), 'Nothing is created.' );
 	}
