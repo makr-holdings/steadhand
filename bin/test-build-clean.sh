@@ -75,7 +75,8 @@ git -C "$root" status --porcelain=v1 -z --ignored --untracked-files=all >"$work/
 
 # --- Template -----------------------------------------------------------------------------------
 template="$work/template"
-git init -q "$template"
+# An unusual branch name, so a search for it in generated files cannot match other text.
+git init -q -b steadhand-test-branch "$template"
 while IFS= read -r -d '' f; do
 	[[ -e "$root/$f" || -L "$root/$f" ]] || die "tracked file missing from the checkout: $f (restore it or commit the deletion first)"
 	mkdir -p -- "$template/$(dirname -- "$f")"
@@ -868,7 +869,7 @@ else
 fi
 
 # A .git entry in the stage is refused. A wrapper creates one after composer's dump-autoload; this
-# case passes on the build that has the .git check, and fails on a build without it.
+# case looks for bin/build.sh's own message, because the leak gate refuses a .git entry in wporg too.
 real_composer=$(command -v composer)
 gitdir_wrap="$work/wrap-git-dir"
 mkdir -p -- "$gitdir_wrap"
@@ -884,7 +885,7 @@ chmod +x "$gitdir_wrap/composer"
 repo=$(new_clone git-dir-in-stage)
 build_with_env "$repo" wporg "PATH=$gitdir_wrap:$PATH"
 zip=$(zips_in "$repo" | head -n 1)
-if ((rc != 0)) && [[ -z "$zip" ]] && ! stage_in "$repo" && grep -qF -- '.git' <<<"$out"; then
+if ((rc != 0)) && [[ -z "$zip" ]] && ! stage_in "$repo" && grep -qF -- 'error: .git is in the stage' <<<"$out"; then
 	check_result ".git entry in the stage refuses; no zip or stage" 0 "refused; the message names .git"
 else
 	check_result ".git entry in the stage refuses; no zip or stage" 1 "exit $rc; zip: ${zip:-none}; out: $(head -n 2 <<<"$out" | tr '\n' ' ')"
@@ -932,8 +933,10 @@ SH
 		build_with_env "$repo" dev "HOME=$fb_home" "PATH=$fb_wrap:$PATH"
 		if [[ -e "$fb_marker" ]]; then
 			check_result "dev build: a Composer fallback clone runs no git hook" 1 "the hook ran: the dev build used the user's git config"
+		elif ((rc != 0)) || ! grep -qF -- "transport 'https' not allowed" <<<"$out"; then
+			check_result "dev build: a Composer fallback clone runs no git hook" 1 "exit $rc; no sign that a clone was tried and refused, so the case is void"
 		else
-			check_result "dev build: a Composer fallback clone runs no git hook" 0 "no marker; build exit $rc"
+			check_result "dev build: a Composer fallback clone runs no git hook" 0 "git refused the clone; no marker"
 		fi
 	elif ((ci_env == 1)); then
 		check_result "dev build: a Composer fallback clone runs no git hook" 1 "the dev build did not run in CI"
