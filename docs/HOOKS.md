@@ -205,7 +205,7 @@ Sets how many writes an agent may make in one rolling minute. It is applied in `
   - Any other value is replaced by 30, the default. This covers zero, negative numbers, floats, booleans, `null`, arrays and other strings. A value above 600 is not reduced to 600; it also gives 30.
   - If a callback throws, 30 is used.
 - **It cannot turn the limit off.** Zero and negative numbers give 30, not no limit.
-- **A broken filter can raise the limit.** The fallback is the default, not the number you meant. If your callback is meant to set 10 and returns a value Steadhand does not accept (`10.0`, `null` from a missing `return`) or throws, the limit in effect is 30. Steadhand does not report it, so check what your callback returns. To stop an agent's writes altogether, disable the agent on the Agents screen instead of returning 0.
+- **A broken filter can raise the limit.** The fallback is the default, not the number you meant. If your callback is meant to set 10 and returns a value Steadhand does not accept (`10.0`, `null` from a missing `return`) or throws, the limit in effect is 30. Steadhand does not report it, so check what your callback returns. Returning 0 does not stop an agent's writes. To stop them, untick the agent's write capabilities on the Agents screen, or disable the agent there to stop all of its access. Either takes effect from the agent's next request.
 - **What is counted:** the change-log rows for write abilities (every ability that is not read-only) made by this user, with result `ok`, `fixed` or `error`, in the last 60 seconds. A write counts from the moment its row is reserved, so a write that is still running counts. Refused calls are not counted.
 
 This example allows 60 writes a minute for every agent:
@@ -233,7 +233,7 @@ Sets how many writes an agent may make in one rolling 24 hours. It is applied in
   - Any other value is replaced by 1000, the default. This covers zero, negative numbers, floats, booleans, `null`, arrays, other strings and values above 10000.
   - If a callback throws, 1000 is used.
 - **It cannot turn the cap off.** Zero and negative numbers give 1000, not no limit.
-- **A broken filter can raise the limit.** The fallback is the default, not the number you meant. If your callback is meant to set 200 and returns a value Steadhand does not accept (`200.0`, `null` from a missing `return`) or throws, the limit in effect is 1000. Steadhand does not report it, so check what your callback returns. To stop an agent's writes altogether, disable the agent on the Agents screen instead of returning 0.
+- **A broken filter can raise the limit.** The fallback is the default, not the number you meant. If your callback is meant to set 200 and returns a value Steadhand does not accept (`200.0`, `null` from a missing `return`) or throws, the limit in effect is 1000. Steadhand does not report it, so check what your callback returns. Returning 0 does not stop an agent's writes. To stop them, untick the agent's write capabilities on the Agents screen, or disable the agent there to stop all of its access. Either takes effect from the agent's next request.
 - **What is counted:** the change-log rows for write abilities (every ability that is not read-only, uploads included) made by this user, with result `ok`, `fixed` or `error`, in the last 24 hours. Refused calls are not counted.
 
 This example allows 200 writes a day for every agent:
