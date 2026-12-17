@@ -8,7 +8,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ### Security
 - Redaction missed values in `var_dump` output: the value under a sensitive key (for example `["password"]=> string(8) "…"`, on one line or with the value on the next line, as `var_dump` prints it) was returned as it was. It is now masked, for string, int and float values, object properties included. A quoted value on the line after a sensitive key is masked too, when nothing but closing punctuation follows it on its line; that also masks an ordinary line that is one quoted string and follows a line ending in a sensitive key. Redaction is used for the change log and for the PHP error log entries that `steadhand/get-diagnostics` returns; that tool reads the log one line at a time, so there only the one-line form was returned unmasked. Not masked, and stated in the class: the values of an array nested under a sensitive key in `var_dump` output, and a value on the line after its key that is unquoted or has other text after it on its line.
-
 - Release zips no longer depend on the Composer setup of the machine that builds them. `bin/build.sh` ignores every `COMPOSER*` variable and the global Composer config, credentials, cache and plugins, and runs no Composer plugins or scripts. Before, a setting or a global plugin on that machine could change the generated autoloader. The build also checks that the commit, every tree and every file it reads from git hash to their IDs.
 
 ### Fixed

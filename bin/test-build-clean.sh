@@ -11,10 +11,13 @@
 # point inside that directory for the whole run, so no Composer or git setting of the user's is read
 # or written. The Composer cases set the variables they need in their own environment.
 #
-# Composer cases: a COMPOSER* variable, a global Composer home (its config, and a global plugin) and a
-# post-autoload-dump script each redirect the build if the build does not unset or disable them. Each
-# such case first runs a control: a plain Composer command with the same setting must do the thing the
-# case checks for. If the control does not, the case is void and FAILS.
+# Composer cases: a COMPOSER* variable, a global Composer home (its config, and a global plugin), a
+# post-autoload-dump script, PHPRC's auto_prepend_file, a fallback clone's git hooks, and a .git entry
+# in the stage each redirect the build if the build does not unset, disable or refuse them. Each such
+# case first runs a control: a plain command with the same setting must do the thing the case checks
+# for. If the control does not, the case is void and FAILS. The fallback clone runs the dev build over
+# the network; without it the case is SKIPPED, unless CI or GITHUB_ACTIONS is set, when it FAILS. The
+# dev zip's installed.php must name no git commit or branch (the version guess).
 # Integrity cases: an object whose bytes do not hash to its ID (a blob or a tree) is refused. The
 # shared-objects clone (objects read through alternates) is a control that builds.
 #
@@ -407,7 +410,9 @@ repo=$(new_clone clean-dev)
 rc=0
 out=$(cd -- "$repo" && umask 077 && bash bin/build.sh dev 2>&1) || rc=$?
 dev_zip=$(zips_in "$repo" | grep -- '-dev-' | head -n 1 || true)
+dev_ran=0
 if ((rc == 0)) && [[ -n "$dev_zip" ]]; then
+	dev_ran=1
 	check_zip_matches_head "clean dev zip matches HEAD blob by blob" "$repo" "$dev_zip" dev
 	dev_header=$(unzip -p -- "$dev_zip" steadhand/steadhand.php)
 	dev_any=$(grep -ciE -- 'update[[:space:]]*uri' <<<"$dev_header" || true)
@@ -416,6 +421,15 @@ if ((rc == 0)) && [[ -n "$dev_zip" ]]; then
 		check_result "dev zip has exactly one Update URI, with the right value" 0 "one line, exactly the expected value"
 	else
 		check_result "dev zip has exactly one Update URI, with the right value" 1 "lines matching 'update uri': $dev_any; exact lines: $dev_exact"
+	fi
+	# Composer must not ask git for a version: a guessed one would write the clone's HEAD and branch.
+	dev_installed=$(unzip -p -- "$dev_zip" steadhand/includes/Dev/vendor/composer/installed.php)
+	head_full=$(git -C "$repo" rev-parse HEAD)
+	branch=$(git -C "$repo" symbolic-ref --short -q HEAD || true)
+	if grep -qF -- "$head_full" <<<"$dev_installed" || { [[ -n "$branch" ]] && grep -qF -- "$branch" <<<"$dev_installed"; }; then
+		check_result "dev zip's installed.php names no git commit or branch" 1 "it names the clone's HEAD or branch ($branch)"
+	else
+		check_result "dev zip's installed.php names no git commit or branch" 0 "no HEAD ID, no branch name ($branch)"
 	fi
 elif ((ci_env == 1)); then
 	check_result "clean dev build" 1 "exit $rc in CI: $(head -n 3 <<<"$out" | tr '\n' ' ')"
@@ -805,6 +819,129 @@ if [[ -f "$marker_d" ]]; then
 	fi
 else
 	check_result "control: plain composer runs the post-autoload-dump script" 1 "it did not; the case below is void"
+fi
+
+# A Composer command's own environment: the PHP ini it loads, and the auth JSON it reads.
+php_prepend="$work/php-prepend.php"
+php_marker="$work/php-marker"
+php_ini="$work/php-prepend.ini"
+printf '<?php\nfile_put_contents(%s, "ran");\n' "'$php_marker'" >"$php_prepend"
+printf 'auto_prepend_file = %s\n' "$php_prepend" >"$php_ini"
+php_ctl="$work/php-control"
+mkdir -p -- "$php_ctl"
+printf '%s\n' '{"name":"steadhand-test/php-control"}' >"$php_ctl/composer.json"
+rm -f -- "$php_marker"
+plain_composer "$php_ctl" "PHPRC=$php_ini"
+if [[ -f "$php_marker" ]]; then
+	check_result "control: plain composer loads PHPRC's auto_prepend_file" 0 "marker written"
+	rm -f -- "$php_marker"
+	repo=$(new_clone phprc)
+	build_with_env "$repo" wporg "PHPRC=$php_ini"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && [[ ! -e "$php_marker" ]]; then
+		check_result "PHPRC set: auto_prepend_file does not run in the build" 0 "no marker"
+	else
+		check_result "PHPRC set: auto_prepend_file does not run in the build" 1 "exit $rc; marker written: $([[ -e "$php_marker" ]] && echo yes || echo no)"
+	fi
+else
+	check_result "control: plain composer loads PHPRC's auto_prepend_file" 1 "it did not; the case below is void"
+fi
+
+auth_json='{"autoloader-suffix":"SteadhandTestAuth"}'
+auth_ctl="$work/auth-control"
+mkdir -p -- "$auth_ctl/src"
+printf '%s\n' '{"name":"steadhand-test/auth-control","autoload":{"psr-4":{"SteadhandControl\\":"src/"}}}' >"$auth_ctl/composer.json"
+rm -rf -- "$auth_ctl/vendor"
+plain_composer "$auth_ctl" "COMPOSER_AUTH=$auth_json"
+if grep -rqF -- SteadhandTestAuth "$auth_ctl/vendor" 2>/dev/null; then
+	check_result "control: plain composer reads COMPOSER_AUTH's autoloader-suffix" 0 "the suffix is in its vendor/"
+	repo=$(new_clone composer-auth)
+	build_with_env "$repo" wporg "COMPOSER_AUTH=$auth_json"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && ! zip_mentions "$zip" SteadhandTestAuth; then
+		check_result "COMPOSER_AUTH set: its autoloader-suffix does not reach the zip" 0 "the suffix is in no file under vendor/"
+	else
+		check_result "COMPOSER_AUTH set: its autoloader-suffix does not reach the zip" 1 "exit $rc; the suffix reached the zip, or no zip"
+	fi
+else
+	check_result "control: plain composer reads COMPOSER_AUTH's autoloader-suffix" 1 "it did not; the case below is void"
+fi
+
+# A .git entry in the stage is refused. A wrapper creates one after composer's dump-autoload; this
+# case passes on the build that has the .git check, and fails on a build without it.
+real_composer=$(command -v composer)
+gitdir_wrap="$work/wrap-git-dir"
+mkdir -p -- "$gitdir_wrap"
+cat >"$gitdir_wrap/composer" <<'SH'
+#!/usr/bin/env bash
+"@REAL@" "$@" || exit $?
+if [[ "$1" == dump-autoload ]]; then
+	mkdir -p -- .git
+fi
+SH
+sed -i "s|@REAL@|$real_composer|" "$gitdir_wrap/composer"
+chmod +x "$gitdir_wrap/composer"
+repo=$(new_clone git-dir-in-stage)
+build_with_env "$repo" wporg "PATH=$gitdir_wrap:$PATH"
+zip=$(zips_in "$repo" | head -n 1)
+if ((rc != 0)) && [[ -z "$zip" ]] && ! stage_in "$repo" && grep -qF -- '.git' <<<"$out"; then
+	check_result ".git entry in the stage refuses; no zip or stage" 0 "refused; the message names .git"
+else
+	check_result ".git entry in the stage refuses; no zip or stage" 1 "exit $rc; zip: ${zip:-none}; out: $(head -n 2 <<<"$out" | tr '\n' ' ')"
+fi
+
+# A Composer fallback to a git clone. Control, offline: a plain install that clones a local package
+# (--prefer-source) runs the git hook that HOME's .gitconfig names.
+fb_pkg="$work/fallback-pkg"
+git init -q -- "$fb_pkg"
+printf '%s\n' '{"name":"steadhand-test/fallback-pkg","version":"1.0.0","type":"library"}' >"$fb_pkg/composer.json"
+git -C "$fb_pkg" add -- composer.json
+commit_in "$fb_pkg" "fallback package"
+git -C "$fb_pkg" tag 1.0.0
+fb_home="$work/home-fallback"
+fb_hooks="$work/fallback-hooks"
+fb_marker="$work/fallback-marker"
+mkdir -p -- "$fb_home" "$fb_hooks"
+printf '#!/bin/sh\ntouch -- %s\n' "$fb_marker" >"$fb_hooks/post-checkout"
+chmod +x -- "$fb_hooks/post-checkout"
+printf '[core]\n\thooksPath = %s\n' "$fb_hooks" >"$fb_home/.gitconfig"
+fb_ctl="$work/fallback-control"
+mkdir -p -- "$fb_ctl"
+printf '%s\n' "{\"name\":\"steadhand-test/fallback-control\",\"repositories\":[{\"packagist.org\":false},{\"type\":\"vcs\",\"url\":\"$fb_pkg\"}],\"require\":{\"steadhand-test/fallback-pkg\":\"1.0.0\"}}" >"$fb_ctl/composer.json"
+rm -f -- "$fb_marker"
+(cd -- "$fb_ctl" && env HOME="$fb_home" COMPOSER_HOME="$work/fallback-chome" composer install --no-interaction --no-plugins --no-scripts --prefer-source >"$work/fallback-control.log" 2>&1) || true
+if [[ -f "$fb_marker" ]]; then
+	check_result "control: a Composer clone runs the git hook named in HOME" 0 "marker written"
+	rm -f -- "$fb_marker"
+	if ((dev_ran == 1)); then
+		# Network case: every package of the dev build is cloned with git.
+		fb_wrap="$work/wrap-prefer-source"
+		mkdir -p -- "$fb_wrap"
+		cat >"$fb_wrap/composer" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+	if [[ "$arg" == install ]]; then
+		exec "@REAL@" "$@" --prefer-source
+	fi
+done
+exec "@REAL@" "$@"
+SH
+		sed -i "s|@REAL@|$real_composer|g" "$fb_wrap/composer"
+		chmod +x "$fb_wrap/composer"
+		repo=$(new_clone fallback-dev-build)
+		build_with_env "$repo" dev "HOME=$fb_home" "PATH=$fb_wrap:$PATH"
+		if [[ -e "$fb_marker" ]]; then
+			check_result "dev build: a Composer fallback clone runs no git hook" 1 "the hook ran: the dev build used the user's git config"
+		else
+			check_result "dev build: a Composer fallback clone runs no git hook" 0 "no marker; build exit $rc"
+		fi
+	elif ((ci_env == 1)); then
+		check_result "dev build: a Composer fallback clone runs no git hook" 1 "the dev build did not run in CI"
+	else
+		report "dev build: a Composer fallback clone runs no git hook" skip "the dev build could not run here, so the clone case is not run"
+	fi
+else
+	check_result "control: a Composer clone runs the git hook named in HOME" 1 "it did not; the fallback cases are void (see $work/fallback-control.log)"
 fi
 
 # --- Objects whose bytes do not hash to their IDs -------------------------------------------------
