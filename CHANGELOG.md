@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 ## [Unreleased]
 
 ### Changed
-- GitHub Releases carry the dev zip only. The WordPress.org zip is still built and checked on every change and every release, but it is not attached to a release until the `steadhand` slug is registered on WordPress.org, because it has no `Update URI` header to stop WordPress.org offering an update for that slug.
+- GitHub Releases carry the dev zip only. The WordPress.org zip is still built and checked on every code change and every release, but it is not attached to a release until the `steadhand` slug is registered on WordPress.org, because it has no `Update URI` header to stop WordPress.org offering an update for that slug.
 
 ## [0.5.8] - 2026-12-18
 
