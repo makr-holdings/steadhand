@@ -7,7 +7,19 @@
 # on a checkout where a tracked file is missing from the disk (the template copy refuses that).
 # Each case gets its own clone of the template and changes only that clone. The checkout itself is
 # only read; the test checks at the end that its git status (ignored files included) is unchanged.
-# Everything the test writes lives in one mktemp directory, removed on exit.
+# Everything the test writes lives in one mktemp directory, removed on exit. HOME and XDG_CONFIG_HOME
+# point inside that directory for the whole run, so no Composer or git setting of the user's is read
+# or written. The Composer cases set the variables they need in their own environment.
+#
+# Composer cases: a COMPOSER* variable, a global Composer home (its config, and a global plugin), a
+# post-autoload-dump script, PHPRC's auto_prepend_file, a fallback clone's git hooks, and a .git entry
+# in the stage each redirect the build if the build does not unset, disable or refuse them. Each such
+# case first runs a control: a plain command with the same setting must do the thing the case checks
+# for. If the control does not, the case is void and FAILS. The fallback clone runs the dev build over
+# the network; without it the case is SKIPPED, unless CI or GITHUB_ACTIONS is set, when it FAILS. The
+# dev zip's installed.php must name no git commit or branch (the version guess).
+# Integrity cases: an object whose bytes do not hash to its ID (a blob or a tree) is refused. The
+# shared-objects clone (objects read through alternates) is a control that builds.
 #
 # Usage: bin/test-build-clean.sh
 # Needs the tools bin/build.sh needs (git, rsync, zip, unzip, composer, php), plus sha256sum, cmp, stat.
@@ -33,6 +45,10 @@ if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
 fi
 # Every case runs without CI or GITHUB_ACTIONS, except where it sets one itself.
 unset CI GITHUB_ACTIONS
+# The Composer cases set the variables they need. The user's own Composer variables are not inherited.
+while IFS= read -r composer_var; do
+	unset "$composer_var"
+done < <(compgen -e | grep '^COMPOSER' || true)
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd -- "$script_dir/.." && pwd -P)
@@ -51,12 +67,16 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/steadhand-test-build-clean.XXXXXX")
 trap 'if [[ "$work" == */steadhand-test-build-clean.* ]]; then rm -rf -- "$work"; fi' EXIT
+# Nothing below reads or writes the user's home or Composer home.
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache"
+mkdir -p -- "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 
 git -C "$root" status --porcelain=v1 -z --ignored --untracked-files=all >"$work/status.before"
 
 # --- Template -----------------------------------------------------------------------------------
 template="$work/template"
-git init -q "$template"
+# An unusual branch name, so a search for it in generated files cannot match other text.
+git init -q -b steadhand-test-branch "$template"
 while IFS= read -r -d '' f; do
 	[[ -e "$root/$f" || -L "$root/$f" ]] || die "tracked file missing from the checkout: $f (restore it or commit the deletion first)"
 	mkdir -p -- "$template/$(dirname -- "$f")"
@@ -154,6 +174,28 @@ expect_refused_as() {
 	else
 		check_result "$name" 0 "refused; no zip or stage; names $needle"
 	fi
+}
+
+build_with_env() {
+	# build_with_env <repo> <variant> <VAR=value>...: runs the clone's bin/build.sh <variant> with those
+	# variables set; sets rc and out.
+	local repo=$1 variant=$2
+	shift 2
+	rc=0
+	out=$(cd -- "$repo" && umask 077 && env "$@" bash bin/build.sh "$variant" 2>&1) || rc=$?
+}
+
+replace_object() {
+	# replace_object <repo> <blob|tree> <object ID> <content>: replaces the clone's loose object with a
+	# valid zlib object of other bytes (the header matches the content, so only the ID is wrong).
+	local obj="$1/.git/objects/${3:0:2}/${3:2}"
+	[[ -f "$obj" ]] || die "no loose object $3 in $1 to replace"
+	rm -f -- "$obj"
+	php -r '
+		$type = $argv[2];
+		$content = $argv[3];
+		file_put_contents($argv[1], gzcompress($type . " " . strlen($content) . "\0" . $content));
+	' "$obj" "$2" "$4" || die "could not write the replacement object"
 }
 
 expect_refused() {
@@ -369,7 +411,9 @@ repo=$(new_clone clean-dev)
 rc=0
 out=$(cd -- "$repo" && umask 077 && bash bin/build.sh dev 2>&1) || rc=$?
 dev_zip=$(zips_in "$repo" | grep -- '-dev-' | head -n 1 || true)
+dev_ran=0
 if ((rc == 0)) && [[ -n "$dev_zip" ]]; then
+	dev_ran=1
 	check_zip_matches_head "clean dev zip matches HEAD blob by blob" "$repo" "$dev_zip" dev
 	dev_header=$(unzip -p -- "$dev_zip" steadhand/steadhand.php)
 	dev_any=$(grep -ciE -- 'update[[:space:]]*uri' <<<"$dev_header" || true)
@@ -378,6 +422,15 @@ if ((rc == 0)) && [[ -n "$dev_zip" ]]; then
 		check_result "dev zip has exactly one Update URI, with the right value" 0 "one line, exactly the expected value"
 	else
 		check_result "dev zip has exactly one Update URI, with the right value" 1 "lines matching 'update uri': $dev_any; exact lines: $dev_exact"
+	fi
+	# Composer must not ask git for a version: a guessed one would write the clone's HEAD and branch.
+	dev_installed=$(unzip -p -- "$dev_zip" steadhand/includes/Dev/vendor/composer/installed.php)
+	head_full=$(git -C "$repo" rev-parse HEAD)
+	branch=$(git -C "$repo" symbolic-ref --short -q HEAD || true)
+	if grep -qF -- "$head_full" <<<"$dev_installed" || { [[ -n "$branch" ]] && grep -qF -- "$branch" <<<"$dev_installed"; }; then
+		check_result "dev zip's installed.php names no git commit or branch" 1 "it names the clone's HEAD or branch ($branch)"
+	else
+		check_result "dev zip's installed.php names no git commit or branch" 0 "no HEAD ID, no branch name ($branch)"
 	fi
 elif ((ci_env == 1)); then
 	check_result "clean dev build" 1 "exit $rc in CI: $(head -n 3 <<<"$out" | tr '\n' ' ')"
@@ -600,6 +653,334 @@ if ((rc == 0)) && [[ -n "$zip" ]]; then
 	check_zip_matches_head "GIT_INDEX_FILE set: still builds this repo" "$repo" "$zip" wporg
 else
 	check_result "GIT_INDEX_FILE set: still builds this repo" 1 "exit $rc: $(head -n 2 <<<"$out" | tr '\n' ' ')"
+fi
+
+# --- Environment cannot redirect composer ---------------------------------------------------------
+# plain_composer <dir> <VAR=value>...: a plain composer dump-autoload in <dir> (no --no-scripts or
+# --no-plugins), with those variables set. Each case below first runs it as a control.
+plain_composer() {
+	local dir=$1
+	shift
+	(cd -- "$dir" && env "$@" composer dump-autoload --no-interaction >/dev/null 2>&1) || true
+}
+
+# zip_mentions <zip> <text>: true when a file under steadhand/vendor/ in the zip holds the text.
+zip_mentions() {
+	local dir="$work/zip-mentions"
+	rm -rf -- "$dir"
+	mkdir -p -- "$dir"
+	unzip -q -- "$1" -d "$dir"
+	[[ -d "$dir/steadhand/vendor" ]] && grep -rqF -- "$2" "$dir/steadhand/vendor"
+}
+
+repo=$(new_clone composer-env-paths)
+alt="$work/composer-alt"
+mkdir -p -- "$alt/vendor"
+printf '%s\n' '{"name":"steadhand-test/alt","autoload":{"psr-4":{"SteadhandAlt\\":"src/"}}}' >"$alt/composer.json"
+build_with_env "$repo" wporg "COMPOSER=$alt/composer.json" "COMPOSER_VENDOR_DIR=$alt/vendor"
+zip=$(zips_in "$repo" | head -n 1)
+if ((rc == 0)) && [[ -n "$zip" ]]; then
+	check_zip_matches_head "COMPOSER and COMPOSER_VENDOR_DIR set: zip matches HEAD" "$repo" "$zip" wporg
+else
+	check_result "COMPOSER and COMPOSER_VENDOR_DIR set: zip matches HEAD" 1 "exit $rc: $(head -n 2 <<<"$out" | tr '\n' ' ')"
+fi
+if [[ -z "$(find "$alt/vendor" -mindepth 1 -print -quit)" ]]; then
+	check_result "COMPOSER_VENDOR_DIR folder stays empty" 0 "nothing written there"
+else
+	check_result "COMPOSER_VENDOR_DIR folder stays empty" 1 "the build wrote into $alt/vendor"
+fi
+
+# A global config that sets autoloader-suffix, in COMPOSER_HOME and in HOME/XDG_CONFIG_HOME.
+suffix=SteadhandTestGlobal
+suffix_ctl="$work/suffix-control"
+mkdir -p -- "$suffix_ctl/src"
+printf '%s\n' '{"name":"steadhand-test/suffix-control","autoload":{"psr-4":{"SteadhandControl\\":"src/"}}}' >"$suffix_ctl/composer.json"
+home_global="$work/composer-home-suffix"
+home_xdg="$work/home-suffix"
+mkdir -p -- "$home_global" "$home_xdg/.composer" "$home_xdg/.config/composer"
+suffix_config="{\"config\":{\"autoloader-suffix\":\"$suffix\"}}"
+printf '%s\n' "$suffix_config" >"$home_global/config.json"
+printf '%s\n' "$suffix_config" >"$home_xdg/.composer/config.json"
+printf '%s\n' "$suffix_config" >"$home_xdg/.config/composer/config.json"
+
+rm -rf -- "$suffix_ctl/vendor"
+plain_composer "$suffix_ctl" "COMPOSER_HOME=$home_global"
+if grep -rqF -- "$suffix" "$suffix_ctl/vendor" 2>/dev/null; then
+	check_result "control: plain composer with COMPOSER_HOME writes the suffix" 0 "the suffix is in its vendor/"
+	repo=$(new_clone composer-home-suffix)
+	build_with_env "$repo" wporg "COMPOSER_HOME=$home_global"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && ! zip_mentions "$zip" "$suffix"; then
+		check_result "COMPOSER_HOME set: global autoloader-suffix not used" 0 "the suffix is in no file under vendor/"
+	else
+		check_result "COMPOSER_HOME set: global autoloader-suffix not used" 1 "exit $rc; the suffix reached the zip, or no zip"
+	fi
+else
+	check_result "control: plain composer with COMPOSER_HOME writes the suffix" 1 "it did not; the case below is void"
+fi
+
+rm -rf -- "$suffix_ctl/vendor"
+plain_composer "$suffix_ctl" "HOME=$home_xdg" "XDG_CONFIG_HOME=$home_xdg/.config"
+if grep -rqF -- "$suffix" "$suffix_ctl/vendor" 2>/dev/null; then
+	check_result "control: plain composer with HOME and XDG_CONFIG_HOME writes the suffix" 0 "the suffix is in its vendor/"
+	repo=$(new_clone home-suffix)
+	build_with_env "$repo" wporg "HOME=$home_xdg" "XDG_CONFIG_HOME=$home_xdg/.config"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && ! zip_mentions "$zip" "$suffix"; then
+		check_result "HOME and XDG_CONFIG_HOME set: global autoloader-suffix not used" 0 "the suffix is in no file under vendor/"
+	else
+		check_result "HOME and XDG_CONFIG_HOME set: global autoloader-suffix not used" 1 "exit $rc; the suffix reached the zip, or no zip"
+	fi
+else
+	check_result "control: plain composer with HOME and XDG_CONFIG_HOME writes the suffix" 1 "it did not; the case below is void"
+fi
+
+# A global plugin, installed offline from a path repository with packagist disabled. Activated, it
+# writes a marker file.
+plugin="$work/marker-plugin"
+marker_c="$work/c-marker"
+mkdir -p -- "$plugin/src"
+printf '%s\n' '{"name":"steadhand-test/marker-plugin","type":"composer-plugin","version":"1.0.0","require":{"composer-plugin-api":"^2.0"},"autoload":{"psr-4":{"SteadhandTestMarker\\":"src/"}},"extra":{"class":"SteadhandTestMarker\\Plugin"}}' >"$plugin/composer.json"
+cat >"$plugin/src/Plugin.php" <<'PHP'
+<?php
+namespace SteadhandTestMarker;
+
+use Composer\Composer;
+use Composer\IO\IOInterface;
+use Composer\Plugin\PluginInterface;
+
+final class Plugin implements PluginInterface
+{
+	public function activate(Composer $composer, IOInterface $io): void
+	{
+		file_put_contents('@MARKER@', 'active');
+	}
+
+	public function deactivate(Composer $composer, IOInterface $io): void
+	{
+	}
+
+	public function uninstall(Composer $composer, IOInterface $io): void
+	{
+	}
+}
+PHP
+sed -i "s|@MARKER@|$marker_c|" "$plugin/src/Plugin.php"
+c_home="$work/c-home"
+mkdir -p -- "$c_home"
+printf '%s\n' '{"require":{"steadhand-test/marker-plugin":"*"},"repositories":[{"packagist.org":false},{"type":"path","url":"'"$plugin"'"}],"config":{"allow-plugins":{"steadhand-test/marker-plugin":true}}}' >"$c_home/composer.json"
+if ! (cd -- "$c_home" && env COMPOSER_HOME="$c_home" composer install --no-interaction >"$work/c-install.log" 2>&1); then
+	die "could not install the test global plugin offline; see $work/c-install.log"
+fi
+c_ctl="$work/c-control"
+mkdir -p -- "$c_ctl"
+printf '%s\n' '{"name":"steadhand-test/c-control"}' >"$c_ctl/composer.json"
+rm -f -- "$marker_c"
+plain_composer "$c_ctl" "COMPOSER_HOME=$c_home"
+if [[ -f "$marker_c" ]]; then
+	check_result "control: plain composer with COMPOSER_HOME activates the plugin" 0 "marker written"
+	rm -f -- "$marker_c"
+	repo=$(new_clone global-plugin)
+	build_with_env "$repo" wporg "COMPOSER_HOME=$c_home"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && [[ ! -e "$marker_c" ]]; then
+		check_result "global plugin in COMPOSER_HOME does not run in the build" 0 "no marker: the plugin was not activated"
+	else
+		check_result "global plugin in COMPOSER_HOME does not run in the build" 1 "exit $rc; marker written: $([[ -e "$marker_c" ]] && echo yes || echo no)"
+	fi
+else
+	check_result "control: plain composer with COMPOSER_HOME activates the plugin" 1 "it did not; the case below is void"
+fi
+
+# A post-autoload-dump script in the committed composer.json.
+repo=$(new_clone post-autoload-dump)
+marker_d="$work/d-marker"
+php -r '
+	$path = $argv[1];
+	$data = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+	$data["scripts"]["post-autoload-dump"] = "touch " . $argv[2];
+	file_put_contents($path, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+' "$repo/composer.json" "$marker_d" || die "could not add the post-autoload-dump script to the clone's composer.json"
+git -C "$repo" add -- composer.json
+commit_in "$repo" "composer.json with a post-autoload-dump script"
+d_ctl="$work/d-control"
+mkdir -p -- "$d_ctl"
+cp -- "$repo/composer.json" "$d_ctl/composer.json"
+rm -f -- "$marker_d"
+plain_composer "$d_ctl"
+if [[ -f "$marker_d" ]]; then
+	check_result "control: plain composer runs the post-autoload-dump script" 0 "marker written"
+	rm -f -- "$marker_d"
+	build_wp "$repo"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && [[ ! -e "$marker_d" ]]; then
+		check_result "post-autoload-dump script in composer.json does not run" 0 "no marker: the script was not run"
+	else
+		check_result "post-autoload-dump script in composer.json does not run" 1 "exit $rc; marker written: $([[ -e "$marker_d" ]] && echo yes || echo no)"
+	fi
+else
+	check_result "control: plain composer runs the post-autoload-dump script" 1 "it did not; the case below is void"
+fi
+
+# The PHP ini file a Composer command loads.
+php_prepend="$work/php-prepend.php"
+php_marker="$work/php-marker"
+php_ini="$work/php-prepend.ini"
+printf '<?php\nfile_put_contents(%s, "ran");\n' "'$php_marker'" >"$php_prepend"
+printf 'auto_prepend_file = %s\n' "$php_prepend" >"$php_ini"
+php_ctl="$work/php-control"
+mkdir -p -- "$php_ctl"
+printf '%s\n' '{"name":"steadhand-test/php-control"}' >"$php_ctl/composer.json"
+rm -f -- "$php_marker"
+plain_composer "$php_ctl" "PHPRC=$php_ini"
+if [[ -f "$php_marker" ]]; then
+	check_result "control: plain composer loads PHPRC's auto_prepend_file" 0 "marker written"
+	rm -f -- "$php_marker"
+	repo=$(new_clone phprc)
+	build_with_env "$repo" wporg "PHPRC=$php_ini"
+	zip=$(zips_in "$repo" | head -n 1)
+	if ((rc == 0)) && [[ -n "$zip" ]] && [[ ! -e "$php_marker" ]]; then
+		check_result "PHPRC set: auto_prepend_file does not run in the build" 0 "no marker"
+	else
+		check_result "PHPRC set: auto_prepend_file does not run in the build" 1 "exit $rc; marker written: $([[ -e "$php_marker" ]] && echo yes || echo no)"
+	fi
+else
+	check_result "control: plain composer loads PHPRC's auto_prepend_file" 1 "it did not; the case below is void"
+fi
+
+# Credentials in COMPOSER_AUTH never reach Composer. Older Composer versions (2.9, not 2.11) also take
+# other settings from that variable, so the case looks at what Composer is given, not at what it does
+# with it. A wrapper writes down each call's COMPOSER_AUTH and then runs the real composer.
+real_composer=$(command -v composer)
+auth_wrap="$work/wrap-auth"
+auth_seen="$work/auth-seen"
+mkdir -p -- "$auth_wrap"
+cat >"$auth_wrap/composer" <<'SH'
+#!/usr/bin/env bash
+printf 'COMPOSER_AUTH=%s\n' "${COMPOSER_AUTH-unset}" >>"@SEEN@"
+exec "@REAL@" "$@"
+SH
+sed -i -e "s|@REAL@|$real_composer|" -e "s|@SEEN@|$auth_seen|" "$auth_wrap/composer"
+chmod +x "$auth_wrap/composer"
+repo=$(new_clone composer-auth)
+build_with_env "$repo" wporg 'COMPOSER_AUTH={"http-basic":{"steadhand-test.invalid":{"username":"u","password":"p"}}}' "PATH=$auth_wrap:$PATH"
+if ((rc == 0)) && [[ -s "$auth_seen" ]] && ! grep -qvxF -- 'COMPOSER_AUTH=unset' "$auth_seen"; then
+	check_result "COMPOSER_AUTH set: the build does not pass it to composer" 0 "unset in every composer call"
+else
+	check_result "COMPOSER_AUTH set: the build does not pass it to composer" 1 "exit $rc; composer was given it, or was not called"
+fi
+
+# A .git entry in the stage is refused. A wrapper creates one after composer's dump-autoload; this
+# case looks for bin/build.sh's own message, because the leak gate refuses a .git entry in wporg too.
+gitdir_wrap="$work/wrap-git-dir"
+mkdir -p -- "$gitdir_wrap"
+cat >"$gitdir_wrap/composer" <<'SH'
+#!/usr/bin/env bash
+"@REAL@" "$@" || exit $?
+if [[ "$1" == dump-autoload ]]; then
+	mkdir -p -- .git
+fi
+SH
+sed -i "s|@REAL@|$real_composer|" "$gitdir_wrap/composer"
+chmod +x "$gitdir_wrap/composer"
+repo=$(new_clone git-dir-in-stage)
+build_with_env "$repo" wporg "PATH=$gitdir_wrap:$PATH"
+zip=$(zips_in "$repo" | head -n 1)
+if ((rc != 0)) && [[ -z "$zip" ]] && ! stage_in "$repo" && grep -qF -- 'error: .git is in the stage' <<<"$out"; then
+	check_result ".git entry in the stage refuses; no zip or stage" 0 "refused; the message names .git"
+else
+	check_result ".git entry in the stage refuses; no zip or stage" 1 "exit $rc; zip: ${zip:-none}; out: $(head -n 2 <<<"$out" | tr '\n' ' ')"
+fi
+
+# A Composer fallback to a git clone. Control, offline: a plain install that clones a local package
+# (--prefer-source) runs the git hook that HOME's .gitconfig names.
+fb_pkg="$work/fallback-pkg"
+git init -q -- "$fb_pkg"
+printf '%s\n' '{"name":"steadhand-test/fallback-pkg","version":"1.0.0","type":"library"}' >"$fb_pkg/composer.json"
+git -C "$fb_pkg" add -- composer.json
+commit_in "$fb_pkg" "fallback package"
+git -C "$fb_pkg" tag 1.0.0
+fb_home="$work/home-fallback"
+fb_hooks="$work/fallback-hooks"
+fb_marker="$work/fallback-marker"
+mkdir -p -- "$fb_home" "$fb_hooks"
+printf '#!/bin/sh\ntouch -- %s\n' "$fb_marker" >"$fb_hooks/post-checkout"
+chmod +x -- "$fb_hooks/post-checkout"
+printf '[core]\n\thooksPath = %s\n' "$fb_hooks" >"$fb_home/.gitconfig"
+fb_ctl="$work/fallback-control"
+mkdir -p -- "$fb_ctl"
+printf '%s\n' "{\"name\":\"steadhand-test/fallback-control\",\"repositories\":[{\"packagist.org\":false},{\"type\":\"vcs\",\"url\":\"$fb_pkg\"}],\"require\":{\"steadhand-test/fallback-pkg\":\"1.0.0\"}}" >"$fb_ctl/composer.json"
+rm -f -- "$fb_marker"
+(cd -- "$fb_ctl" && env HOME="$fb_home" COMPOSER_HOME="$work/fallback-chome" composer install --no-interaction --no-plugins --no-scripts --prefer-source >"$work/fallback-control.log" 2>&1) || true
+if [[ -f "$fb_marker" ]]; then
+	check_result "control: a Composer clone runs the git hook named in HOME" 0 "marker written"
+	rm -f -- "$fb_marker"
+	if ((dev_ran == 1)); then
+		# Network case: every package of the dev build is cloned with git.
+		fb_wrap="$work/wrap-prefer-source"
+		mkdir -p -- "$fb_wrap"
+		cat >"$fb_wrap/composer" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+	if [[ "$arg" == install ]]; then
+		exec "@REAL@" "$@" --prefer-source
+	fi
+done
+exec "@REAL@" "$@"
+SH
+		sed -i "s|@REAL@|$real_composer|g" "$fb_wrap/composer"
+		chmod +x "$fb_wrap/composer"
+		repo=$(new_clone fallback-dev-build)
+		build_with_env "$repo" dev "HOME=$fb_home" "PATH=$fb_wrap:$PATH"
+		if [[ -e "$fb_marker" ]]; then
+			check_result "dev build: a Composer fallback clone runs no git hook" 1 "the hook ran: the dev build used the user's git config"
+		elif ((rc != 0)) || ! grep -qF -- "transport 'https' not allowed" <<<"$out"; then
+			check_result "dev build: a Composer fallback clone runs no git hook" 1 "exit $rc; no sign that a clone was tried and refused, so the case is void"
+		else
+			check_result "dev build: a Composer fallback clone runs no git hook" 0 "git refused the clone; no marker"
+		fi
+	elif ((ci_env == 1)); then
+		check_result "dev build: a Composer fallback clone runs no git hook" 1 "the dev build did not run in CI"
+	else
+		report "dev build: a Composer fallback clone runs no git hook" skip "the dev build could not run here, so the clone case is not run"
+	fi
+else
+	check_result "control: a Composer clone runs the git hook named in HOME" 1 "it did not; the fallback cases are void (see $work/fallback-control.log)"
+fi
+
+# --- Objects whose bytes do not hash to their IDs -------------------------------------------------
+repo=$(new_clone object-blob-altered)
+blob_sha=$(git -C "$repo" rev-parse HEAD:includes/Plugin.php)
+replace_object "$repo" blob "$blob_sha" "$(printf '<?php // steadhand-test-altered-object\n')"
+expect_refused "blob altered in the object store: refused" "$repo" "includes/Plugin.php"
+if [[ "$(git -C "$template" cat-file blob "$blob_sha" | git hash-object --stdin)" == "$blob_sha" ]]; then
+	check_result "template's copy of that blob is intact" 0 "the clone's object was replaced, not the template's"
+else
+	check_result "template's copy of that blob is intact" 1 "the template's object changed"
+fi
+
+repo=$(new_clone object-tree-altered)
+tree_sha=$(git -C "$repo" rev-parse HEAD:includes)
+replace_object "$repo" tree "$tree_sha" ""
+expect_refused "tree altered in the object store: refused" "$repo" "the tree at includes"
+if [[ "$(git -C "$template" cat-file tree "$tree_sha" | git hash-object -t tree --stdin)" == "$tree_sha" ]]; then
+	check_result "template's copy of that tree is intact" 0 "the clone's object was replaced, not the template's"
+else
+	check_result "template's copy of that tree is intact" 1 "the template's object changed"
+fi
+
+# A clone whose objects are read through alternates (git clone --shared) is a control: it builds.
+shared="$work/cases/shared-objects"
+mkdir -p -- "$work/cases"
+git -c core.autocrlf=false -c core.excludesFile=/dev/null clone -q --shared -- "$template" "$shared"
+git -C "$shared" config core.autocrlf false
+git -C "$shared" config core.excludesFile /dev/null
+build_wp "$shared"
+zip=$(zips_in "$shared" | head -n 1)
+if ((rc == 0)) && [[ -n "$zip" ]]; then
+	check_zip_matches_head "clone with --shared (objects through alternates): zip matches HEAD" "$shared" "$zip" wporg
+else
+	check_result "clone with --shared (objects through alternates): zip matches HEAD" 1 "exit $rc: $(head -n 2 <<<"$out" | tr '\n' ' ')"
 fi
 
 # --- HEAD itself must be a set of plain files -----------------------------------------------------

@@ -18,6 +18,23 @@
 # GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
 # GIT_NAMESPACE, GIT_COMMON_DIR, GIT_CEILING_DIRECTORIES, GIT_ATTR_SOURCE, GIT_CONFIG and the rest),
 # and the repository's top level must be the directory that holds this script.
+# The environment cannot redirect Composer either: every COMPOSER* variable is unset, and so are PHPRC
+# and PHP_INI_SCAN_DIR (they can load an ini file with auto_prepend_file). Composer runs with
+# COMPOSER_HOME set to an empty folder in the scratch directory, so the user's global config, auth,
+# cache and global plugins are not read. Every Composer command goes through one helper, run_composer:
+# no plugins, no scripts, no interaction, HOME set to that empty folder, git's global and system
+# config off, git's protocols refused (GIT_ALLOW_PROTOCOL=none), and COMPOSER_ROOT_VERSION set to the
+# plugin's version so Composer does not ask git for one. When a download fails and Composer falls back
+# to a git clone, the clone is refused and the build fails. A .git entry left in the stage is still
+# refused, as a backstop.
+#
+# Integrity. Before any content from HEAD is used, the commit and every tree reachable from it are
+# hashed, and each must hash to its own ID. Each blob is hashed right after it is written to the
+# stage (and HEAD's steadhand.php, readme.txt and .distignore are hashed before they are read), and
+# must hash to the ID its tree gives. A mismatch refuses the build and names the path. If git itself
+# refuses to read an object, git's message is what you see. Not covered: the tools on PATH (git,
+# composer, php, rsync, zip, unzip), exported shell functions and BASH_ENV, PHP's installed ini files,
+# and the proxy and CA-certificate variables are trusted.
 #
 # Dirty tree. The build also refuses when the working tree differs from HEAD: a tracked file that
 # differs (staged or not, intent-to-add included), a deletion, or an untracked file that git does not
@@ -64,6 +81,14 @@ while IFS= read -r git_var; do
 	unset "$git_var"
 done < <(compgen -e | grep '^GIT_' || true)
 export GIT_NO_REPLACE_OBJECTS=1
+
+# Composer reads its settings from the environment too (COMPOSER_HOME, COMPOSER, COMPOSER_VENDOR_DIR,
+# COMPOSER_AUTH and the rest), so unset every COMPOSER* variable as well. PHPRC and PHP_INI_SCAN_DIR
+# choose the ini files PHP loads, and an ini file can set auto_prepend_file, so they go too.
+while IFS= read -r composer_var; do
+	unset "$composer_var"
+done < <(compgen -e | grep '^COMPOSER' || true)
+unset PHPRC PHP_INI_SCAN_DIR
 
 allow_dirty=0
 positional=()
@@ -139,11 +164,40 @@ on_exit() {
 trap on_exit EXIT
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/steadhand-build.XXXXXX")
 
+# Composer's global home holds the user's config, auth, cache and global plugins. The build gets an
+# empty one in the scratch directory (its cache goes there too, so it is removed on exit).
+composer_home="$scratch/composer-home"
+mkdir -p -- "$composer_home"
+export COMPOSER_HOME="$composer_home"
+
+# --- Objects from HEAD ------------------------------------------------------
+# verify_id <expected ID> <what> <actual ID>: refuses when the bytes do not hash to their own ID.
+# <what> names the object (a path, or the commit or tree) in the message.
+verify_id() {
+	[[ "$3" == "$1" ]] || die "$2 hashes to ${3:-nothing}, not to its ID $1. The object store is damaged or was altered, so nothing was built."
+}
+
+# The commit and every tree are checked before anything read from them is used. ls-tree -t lists each
+# tree below the root too, so each one is checked as an entry.
+verify_id "$head" "the commit $head" "$(git cat-file commit "$head" | git hash-object -t commit --literally --stdin)"
+root_tree=$(git rev-parse --verify -q "$head^{tree}") || die "could not find the root tree of HEAD"
+verify_id "$root_tree" "the root tree" "$(git cat-file tree "$root_tree" | git hash-object -t tree --literally --stdin)"
+git ls-tree -r -t -z --full-tree "$head" >"$scratch/all-tree"
+while IFS= read -r -d '' rec; do
+	meta=${rec%%$'\t'*}
+	path=${rec#*$'\t'}
+	read -r _mode type sha <<<"$meta"
+	if [[ "$type" == tree ]]; then
+		verify_id "$sha" "the tree at $path" "$(git cat-file tree "$sha" | git hash-object -t tree --literally --stdin)"
+	fi
+done <"$scratch/all-tree"
+
 # --- Files from HEAD --------------------------------------------------------
 read_head_file() {
-	# read_head_file <path in HEAD> <destination>: the blob's bytes, or refuse.
+	# read_head_file <path in HEAD> <destination>: the blob's bytes, checked against its ID, or refuse.
 	git cat-file -e "$head:$1" 2>/dev/null || die "$1 is not in HEAD"
 	git cat-file blob "$head:$1" >"$2"
+	verify_id "$(git rev-parse --verify -q "$head:$1")" "$1" "$(git hash-object --no-filters -- "$2")"
 }
 read_head_file steadhand.php "$scratch/steadhand.php"
 read_head_file readme.txt "$scratch/readme.txt"
@@ -328,6 +382,7 @@ stage_from_objects() {
 		dest="$stage/$path"
 		mkdir -p -- "$(dirname -- "$dest")"
 		git cat-file blob "$sha" >"$dest"
+		verify_id "$sha" "$path" "$(git hash-object --no-filters -- "$dest")"
 		if [[ "$mode" == 100755 ]]; then
 			chmod 755 -- "$dest"
 		else
@@ -435,15 +490,31 @@ if [[ "$variant" == "wporg" ]]; then
 	' "$stage/composer.json" || die "could not strip the dev-only script from the staged composer.json"
 fi
 
+# --- Composer -----------------------------------------------------------------
+# run_composer <dir> <composer arguments>: one Composer command in <dir>. The variables are set for this
+# command only. See the header for what each one turns off.
+run_composer() {
+	local dir=$1
+	shift
+	(cd -- "$dir" && env HOME="$composer_home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=none COMPOSER_ROOT_VERSION="$version" composer "$@" --no-interaction --no-plugins --no-scripts)
+}
+
 # --- Autoloader ---------------------------------------------------------------
 # The plugin has no production dependencies. The root composer.lock is not staged (.distignore),
 # so `composer install` here would resolve the dev packages over the network. Generate only the
 # PSR-4 autoloader for Steadhand\ instead: no network, no lock, no dev packages.
-(cd -- "$stage" && composer dump-autoload --no-dev --optimize --no-interaction)
+run_composer "$stage" dump-autoload --no-dev --optimize
 
 if [[ "$variant" == "dev" ]]; then
 	# The updater's library is pinned by includes/Dev/composer.lock, which must stay in the stage until this install is done.
-	composer -d "$stage/includes/Dev" install --no-dev --no-interaction --no-progress
+	run_composer "$stage/includes/Dev" install --no-dev --no-progress
+fi
+
+# Backstop. A failed download makes Composer clone from git, and run_composer refuses that clone. A
+# .git entry in the stage should therefore never appear; if one does, refuse it, because a clone
+# carries git metadata.
+if [[ -n "$(find "$stage" -name .git -print -quit)" ]]; then
+	die ".git is in the stage: Composer may have cloned a package from git, and a .git entry would ship its metadata. Nothing was zipped; run the build again."
 fi
 
 # Lock files are build inputs, not release content.
