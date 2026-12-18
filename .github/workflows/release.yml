@@ -1,8 +1,14 @@
 # Release for Steadhand (SPEC §11, D10).
 #
-# Pushing a tag vX.Y.Z builds both zips and publishes a GitHub Release with them:
-#   steadhand-dev-X.Y.Z.zip  (dev build, includes the dev-only updater)
-#   steadhand-X.Y.Z.zip      (WordPress.org build, no update-checker code)
+# Pushing a tag vX.Y.Z builds and checks both zips, and publishes a GitHub Release with the dev zip:
+#   steadhand-dev-X.Y.Z.zip  (dev build, includes the dev-only updater): attached to the release
+#   steadhand-X.Y.Z.zip      (WordPress.org build, no update-checker code): built, gated and kept
+#                            in the workflow artifact, but NOT attached to the release
+#
+# Why the WordPress.org zip is not attached (SPEC §11, D30): it has no Update URI header, because
+# WordPress.org refuses that header. Until the "steadhand" slug is registered on WordPress.org, a
+# site that installs that zip would take whatever WordPress.org later offers for the slug. Attach it
+# again, in the publish job below, once the slug is registered.
 #
 # Two jobs, on purpose:
 #   build    contents: read. Checks out the tag, proves it is on main, builds and gates both
@@ -148,5 +154,6 @@ jobs:
           dev_zip="dist/steadhand-dev-${VERSION}.zip"
           wp_zip="dist/steadhand-${VERSION}.zip"
           test -f "$dev_zip" && test -f "$wp_zip" || { echo "Expected $dev_zip and $wp_zip in the artifact." >&2; exit 1; }
-          gh release create "$TAG" "$dev_zip" "$wp_zip" \
+          # Only the dev zip is attached. The WordPress.org zip stays in the artifact; see the header.
+          gh release create "$TAG" "$dev_zip" \
             --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
