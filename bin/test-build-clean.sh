@@ -822,7 +822,7 @@ else
 	check_result "control: plain composer runs the post-autoload-dump script" 1 "it did not; the case below is void"
 fi
 
-# A Composer command's own environment: the PHP ini it loads, and the auth JSON it reads.
+# The PHP ini file a Composer command loads.
 php_prepend="$work/php-prepend.php"
 php_marker="$work/php-marker"
 php_ini="$work/php-prepend.ini"
@@ -848,29 +848,30 @@ else
 	check_result "control: plain composer loads PHPRC's auto_prepend_file" 1 "it did not; the case below is void"
 fi
 
-auth_json='{"autoloader-suffix":"SteadhandTestAuth"}'
-auth_ctl="$work/auth-control"
-mkdir -p -- "$auth_ctl/src"
-printf '%s\n' '{"name":"steadhand-test/auth-control","autoload":{"psr-4":{"SteadhandControl\\":"src/"}}}' >"$auth_ctl/composer.json"
-rm -rf -- "$auth_ctl/vendor"
-plain_composer "$auth_ctl" "COMPOSER_AUTH=$auth_json"
-if grep -rqF -- SteadhandTestAuth "$auth_ctl/vendor" 2>/dev/null; then
-	check_result "control: plain composer reads COMPOSER_AUTH's autoloader-suffix" 0 "the suffix is in its vendor/"
-	repo=$(new_clone composer-auth)
-	build_with_env "$repo" wporg "COMPOSER_AUTH=$auth_json"
-	zip=$(zips_in "$repo" | head -n 1)
-	if ((rc == 0)) && [[ -n "$zip" ]] && ! zip_mentions "$zip" SteadhandTestAuth; then
-		check_result "COMPOSER_AUTH set: its autoloader-suffix does not reach the zip" 0 "the suffix is in no file under vendor/"
-	else
-		check_result "COMPOSER_AUTH set: its autoloader-suffix does not reach the zip" 1 "exit $rc; the suffix reached the zip, or no zip"
-	fi
+# Credentials in COMPOSER_AUTH never reach Composer. Older Composer versions (2.9, not 2.11) also take
+# other settings from that variable, so the case looks at what Composer is given, not at what it does
+# with it. A wrapper writes down each call's COMPOSER_AUTH and then runs the real composer.
+real_composer=$(command -v composer)
+auth_wrap="$work/wrap-auth"
+auth_seen="$work/auth-seen"
+mkdir -p -- "$auth_wrap"
+cat >"$auth_wrap/composer" <<'SH'
+#!/usr/bin/env bash
+printf 'COMPOSER_AUTH=%s\n' "${COMPOSER_AUTH-unset}" >>"@SEEN@"
+exec "@REAL@" "$@"
+SH
+sed -i -e "s|@REAL@|$real_composer|" -e "s|@SEEN@|$auth_seen|" "$auth_wrap/composer"
+chmod +x "$auth_wrap/composer"
+repo=$(new_clone composer-auth)
+build_with_env "$repo" wporg 'COMPOSER_AUTH={"http-basic":{"steadhand-test.invalid":{"username":"u","password":"p"}}}' "PATH=$auth_wrap:$PATH"
+if ((rc == 0)) && [[ -s "$auth_seen" ]] && ! grep -qvxF -- 'COMPOSER_AUTH=unset' "$auth_seen"; then
+	check_result "COMPOSER_AUTH set: the build does not pass it to composer" 0 "unset in every composer call"
 else
-	check_result "control: plain composer reads COMPOSER_AUTH's autoloader-suffix" 1 "it did not; the case below is void"
+	check_result "COMPOSER_AUTH set: the build does not pass it to composer" 1 "exit $rc; composer was given it, or was not called"
 fi
 
 # A .git entry in the stage is refused. A wrapper creates one after composer's dump-autoload; this
 # case looks for bin/build.sh's own message, because the leak gate refuses a .git entry in wporg too.
-real_composer=$(command -v composer)
 gitdir_wrap="$work/wrap-git-dir"
 mkdir -p -- "$gitdir_wrap"
 cat >"$gitdir_wrap/composer" <<'SH'
