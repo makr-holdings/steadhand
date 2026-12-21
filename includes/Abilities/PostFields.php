@@ -307,12 +307,26 @@ final class PostFields {
 			return null;
 		}
 
-		if ( Capabilities::PUBLISH !== MetaCaps::edit_capability( (string) $post->post_status ) ) {
+		if ( Capabilities::PUBLISH !== MetaCaps::edit_capability_for( $post ) ) {
 			return null;
 		}
 
 		if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return null;
+		}
+
+		// A draft that is a Customizer stub is refused with its own wording: WordPress publishes it with the Customizer changes, and
+		// the message does not say which changeset it belongs to.
+		$customizer = MetaCaps::is_customizer_stub( (int) $post->ID ) && ! in_array( (string) $post->post_status, self::LIVE_STATUSES, true );
+
+		if ( $customizer ) {
+			return new \WP_Error(
+				'steadhand_forbidden',
+				$as_parent
+					? __( 'The parent post is a draft that WordPress publishes with a Customizer change. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
+					: __( 'This post is a draft that WordPress publishes with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
+				array( 'status' => 403 )
+			);
 		}
 
 		return new \WP_Error(

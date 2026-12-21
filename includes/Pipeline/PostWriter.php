@@ -11,6 +11,7 @@ namespace Steadhand\Pipeline;
 
 use Steadhand\Abilities\BlockEditor;
 use Steadhand\Capabilities;
+use Steadhand\MetaCaps;
 use Steadhand\PostTypes;
 
 defined( 'ABSPATH' ) || exit;
@@ -902,9 +903,16 @@ final class PostWriter {
 			$status = 'draft';
 		}
 
-		// A draft or pending post is written back as a draft, so the agent needs steadhand_write_drafts as well (SPEC section 5).
-		if ( in_array( $status, array( 'draft', 'pending' ), true ) && ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
-			return self::restore_draft_refusal();
+		// A draft or pending post is written back as a draft, so the agent needs steadhand_write_drafts as well (SPEC section 5). A
+		// Customizer stub that comes back as a draft needs steadhand_publish instead (MetaCaps::edit_capability_for()).
+		if ( in_array( $status, array( 'draft', 'pending' ), true ) ) {
+			if ( MetaCaps::is_customizer_stub( $post_id ) ) {
+				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+					return self::restore_publish_refusal();
+				}
+			} elseif ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
+				return self::restore_draft_refusal();
+			}
 		}
 
 		$desired = self::desired_slug( $post_id );
@@ -1173,6 +1181,20 @@ final class PostWriter {
 		return new \WP_Error(
 			'steadhand_forbidden',
 			__( 'Restoring a draft needs steadhand_write_drafts as well as steadhand_trash.', 'steadhand' ),
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
+	 * The refusal for restoring a draft that WordPress publishes with a Customizer change, without steadhand_publish. The same
+	 * object check and writer check give it, so the text is the same wherever it is asked. It names no changeset.
+	 *
+	 * @return \WP_Error
+	 */
+	public static function restore_publish_refusal(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_forbidden',
+			__( 'Restoring a draft that WordPress publishes with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 403 )
 		);
 	}

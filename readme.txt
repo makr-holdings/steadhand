@@ -129,6 +129,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
+= Unreleased =
+* Security: a draft, pending or auto-draft post that WordPress's Customizer created for a menu (it has a _customize_changeset_uuid meta row) needs steadhand_publish, not only steadhand_write_drafts, for every write, because WordPress publishes it with the Customizer changeset.
+
 = 0.5.8 =
 * Security: redaction now masks the values of sensitive keys in var_dump output, and a quoted value on the line after a sensitive key.
 * Fixed: update-menu warns when a hide leaves an item that show cannot restore, and when a call changes the menu without a record of the state before it.

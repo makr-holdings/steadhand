@@ -38,12 +38,13 @@ defined( 'ABSPATH' ) || exit;
  *
  * - read_post: steadhand_read.
  * - edit_post: steadhand_write_drafts for a draft, pending or auto-draft; steadhand_publish for a published, scheduled
- *   or private post; refused for any other status (see edit_capability()).
+ *   or private post; refused for any other status (see edit_capability()). A draft, pending or auto-draft post that carries the
+ *   Customizer marker needs steadhand_publish instead (edit_capability_for(); the rule is in SPEC §14.1).
  * - publish_post: steadhand_publish, whatever the status.
  * - delete_post: mapped only inside a write call of steadhand/trash-post or steadhand/restore-post (SPEC §5, §14.1). Everywhere
  *   else core's answer stands, and the agent role holds nothing that grants it, so it is refused.
  *   - trash-post, for a post that is not missing, not an attachment, of an allowed type, uses meta caps, is not in the trash
- *     and is not auto-draft: steadhand_trash AND the edit capability for its status (edit_capability()), both required. For
+ *     and is not auto-draft: steadhand_trash AND the edit capability for the post (edit_capability_for()), both required. For
  *     a post core asks more of (a protected page, for one), or an auto-draft, or a status with no rule: refused. A protected
  *     page (the front page, the posts page, or the privacy policy page, TrashRules::protected_page()) is refused too, so the
  *     mapping refuses it even where core would not. A post in the trash is refused (do_not_allow), as for every other mapped
@@ -136,8 +137,29 @@ final class MetaCaps {
 	private const COMMENT_CAPS = array( 'edit_comment', 'edit_comment_meta', 'add_comment_meta', 'delete_comment_meta' );
 
 	/**
+	 * The meta key WordPress's Customizer puts on the auto-draft stub of a menu's new page (and on the post it later saves as a draft).
+	 * Its publish is driven by the changeset's list of stubs, not by this value, so the key alone is the marker.
+	 */
+	private const CUSTOMIZER_MARKER = '_customize_changeset_uuid';
+
+	/**
+	 * Whether a post is a Customizer stub: it has at least one _customize_changeset_uuid row, whatever its value. This is the one
+	 * definition of the marker. It is read as the database holds it when the caller has just made the post fresh (FreshPost::refresh()
+	 * clears the post meta cache too), and a marker added after a check is honoured by the writer's own check.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	public static function is_customizer_stub( int $post_id ): bool {
+		return $post_id > 0 && metadata_exists( 'post', $post_id, self::CUSTOMIZER_MARKER );
+	}
+
+	/**
 	 * The Steadhand capability edit_post needs for a post in this status, or null when no status rule covers it. This is the
 	 * one place where the status decision is made. UpdatePost uses it too, so the object check and the mapping cannot drift.
+	 *
+	 * This is the status rule alone. A caller that has the post must use edit_capability_for(), which also applies the Customizer
+	 * stub rule.
 	 *
 	 * @param string $status The post's status.
 	 * @return string|null One of the Capabilities constants, or null.
@@ -152,6 +174,22 @@ final class MetaCaps {
 		}
 
 		return null;
+	}
+
+	/**
+	 * The Steadhand capability edit_post needs for this post, or null when no rule covers it. A draft, pending or auto-draft post that
+	 * is a Customizer stub (is_customizer_stub()) is treated as a live post: it needs steadhand_publish, because WordPress publishes it
+	 * when the Customizer changeset is published, with no person opening it. Any other post gets edit_capability() for its status.
+	 *
+	 * @param \WP_Post $post The post, as it is now.
+	 * @return string|null One of the Capabilities constants, or null.
+	 */
+	public static function edit_capability_for( \WP_Post $post ): ?string {
+		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_customizer_stub( (int) $post->ID ) ) {
+			return Capabilities::PUBLISH;
+		}
+
+		return self::edit_capability( (string) $post->post_status );
 	}
 
 	/**
@@ -452,7 +490,7 @@ final class MetaCaps {
 			return array( self::NO_GRANT );
 		}
 
-		$needed = self::edit_capability( (string) $post->post_status );
+		$needed = self::edit_capability_for( $post );
 		if ( 'auto-draft' === $post->post_status || null === $needed ) {
 			return array( self::NO_GRANT );
 		}
@@ -540,7 +578,7 @@ final class MetaCaps {
 				return array( Capabilities::READ );
 
 			case 'edit_post':
-				$needed = self::edit_capability( (string) $post->post_status );
+				$needed = self::edit_capability_for( $post );
 
 				return null === $needed || self::has_extra_requirement( $post, $caps ) ? array( self::NO_GRANT ) : array( $needed );
 
