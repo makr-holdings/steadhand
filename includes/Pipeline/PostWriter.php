@@ -1186,7 +1186,7 @@ final class PostWriter {
 	}
 
 	/**
-	 * The refusal for restoring a draft that WordPress publishes with a Customizer change, without steadhand_publish. The same
+	 * The refusal for restoring a draft that was created in the Customizer, without steadhand_publish. The same
 	 * object check and writer check give it, so the text is the same wherever it is asked. It names no changeset.
 	 *
 	 * @return \WP_Error
@@ -1194,7 +1194,7 @@ final class PostWriter {
 	public static function restore_publish_refusal(): \WP_Error {
 		return new \WP_Error(
 			'steadhand_forbidden',
-			__( 'Restoring a draft that WordPress publishes with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
+			__( 'Restoring a draft that was created in the Customizer needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 403 )
 		);
 	}

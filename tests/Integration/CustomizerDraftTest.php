@@ -2,8 +2,8 @@
 /**
  * A Customizer stub is a live post for permissions (SPEC section 14.1).
  *
- * WordPress's Customizer makes an auto-draft stub for a menu's new page, and publishes it when the changeset is published, with no
- * person opening it. A post with a _customize_changeset_uuid row is therefore treated as live: a draft, pending or auto-draft post
+ * WordPress's Customizer makes an auto-draft stub for a menu's new page, and may publish it when the changeset is published, with no
+ * person opening it. A post with a _customize_changeset_uuid row, or one that a changeset lists, is therefore treated as live: a draft, pending or auto-draft post
  * with that marker needs steadhand_publish for every write that a plain draft would need steadhand_write_drafts for. The tests
  * cover the agent that holds steadhand_write_drafts only, and the agent that also holds steadhand_publish.
  *
@@ -19,7 +19,12 @@ use Steadhand\Guardrails\Context;
 use Steadhand\Guardrails\Registry as GuardrailRegistry;
 use Steadhand\Guardrails\Result;
 use Steadhand\MetaCaps;
+use Steadhand\Log\Entry;
+use Steadhand\Log\Schema;
+use Steadhand\Pipeline\PostWriter;
 use Steadhand\Plugin;
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery,WordPress.DB.SlowDBQuery,WordPress.NamingConventions.PrefixAllGlobals -- Test fixtures write changesets and markers straight to the tables, behind any cache, and fire core's customize_register hook.
 
 /**
  * The marker is '_customize_changeset_uuid'. Negative cases come first.
@@ -38,7 +43,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 	private const FORBIDDEN  = 'steadhand_forbidden';
 	private const PARAGRAPH  = "<!-- wp:paragraph -->\n<p>Old</p>\n<!-- /wp:paragraph -->";
 	private const NEW_BLOCK  = "<!-- wp:paragraph -->\n<p>Agent</p>\n<!-- /wp:paragraph -->";
-	private const PUBLISH_ON = 'This post is a draft that WordPress publishes with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.';
+	private const PUBLISH_ON = 'This post was created in the Customizer, and WordPress may publish it with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.';
 
 	/**
 	 * An agent with steadhand_write_drafts (from its role), steadhand_media and steadhand_trash, but not steadhand_publish.
@@ -299,7 +304,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assert_refused(
 			$result,
 			self::FORBIDDEN,
-			'Restoring a draft that WordPress publishes with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.'
+			'Restoring a draft that was created in the Customizer needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.'
 		);
 		$this->assertSame( 'trash', get_post_status( $post ), 'The post stays in the trash.' );
 	}
@@ -349,7 +354,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assertSame( $before, $this->snapshot( $post ) );
 	}
 
-	public function test_a_marker_added_after_the_first_check_is_honoured_by_the_writer_check(): void {
+	public function test_a_marker_added_before_execute_is_refused_by_the_ability_recheck(): void {
 		$this->draft_only();
 		$post = $this->stub( 'draft' );
 
@@ -545,6 +550,564 @@ final class CustomizerDraftTest extends TrashTestCase {
 	}
 
 	/**
+	 * A changeset post, with its status set directly (wp_insert_post does not keep every future status). Its content is JSON, as core writes it.
+	 *
+	 * @param string $status  The status to store.
+	 * @param string $content The post content.
+	 */
+	private function changeset( string $status, string $content ): int {
+		global $wpdb;
+
+		$id = (int) self::factory()->post->create(
+			array(
+				'post_type'    => 'customize_changeset',
+				'post_status'  => 'draft',
+				'post_content' => $content,
+			)
+		);
+		$wpdb->update( $wpdb->posts, array( 'post_status' => $status ), array( 'ID' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test fixture: sets the stored status directly.
+
+		return $id;
+	}
+
+	/**
+	 * The changeset JSON that lists the given posts for publishing, as core stores nav_menus_created_posts.
+	 *
+	 * @param int ...$ids Post IDs.
+	 */
+	private function listing( int ...$ids ): string {
+		return (string) wp_json_encode( array( 'nav_menus_created_posts' => array( 'value' => array_values( $ids ) ) ) );
+	}
+
+	/**
+	 * Asserts that a draft-only agent is refused on update-post, edit-blocks and trash-post for a post, and that it changes nothing.
+	 *
+	 * @param int $post_id Post ID.
+	 */
+	private function assert_draft_only_refused( int $post_id ): void {
+		$this->draft_only();
+		$before = $this->snapshot( $post_id );
+
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post_id,
+					'title' => 'Agent title',
+				)
+			),
+			self::FORBIDDEN
+		);
+		$this->assert_refused(
+			$this->execute_ability(
+				self::EDIT,
+				array(
+					'id'         => $post_id,
+					'operations' => array(
+						array(
+							'op'     => 'append',
+							'markup' => self::NEW_BLOCK,
+						),
+					),
+				)
+			),
+			self::FORBIDDEN
+		);
+		$this->assert_refused( $this->trash( $post_id ), self::FORBIDDEN );
+		$this->assertSame( $before, $this->snapshot( $post_id ), 'The refused calls must change nothing.' );
+	}
+
+	public function test_a_draft_listed_by_a_draft_changeset_is_a_stub_for_a_draft_only_agent(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_title'   => 'About',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+		$this->changeset( 'draft', $this->listing( $post ) );
+
+		$this->assert_draft_only_refused( $post );
+
+		$this->publisher();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Publisher title',
+				)
+			)
+		);
+		$this->assertSame( 'draft', get_post_status( $post ), 'The listed draft keeps its status.' );
+	}
+
+	public function test_a_draft_listed_by_a_future_or_auto_draft_changeset_is_a_stub(): void {
+		foreach ( array( 'future', 'auto-draft' ) as $status ) {
+			$post = $this->admin_post(
+				array(
+					'post_status'  => 'draft',
+					'post_title'   => 'About ' . $status,
+					'post_content' => self::PARAGRAPH,
+				)
+			);
+			$this->changeset( $status, $this->listing( $post ) );
+
+			$this->assert_draft_only_refused( $post );
+		}
+	}
+
+	public function test_a_draft_listed_only_by_a_published_or_trashed_changeset_is_an_ordinary_draft(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+		$this->changeset( 'publish', $this->listing( $post ) );
+		$this->changeset( 'trash', $this->listing( $post ) );
+
+		$this->draft_only();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			)
+		);
+		$this->assertIsArray( $this->trash( $post ) );
+	}
+
+	public function test_a_changeset_with_malformed_or_non_list_content_lists_nothing(): void {
+		$malformed = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+		$this->changeset( 'draft', '{"nav_menus_created_posts":{"value":[' . $malformed );
+		$object = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+		$this->changeset( 'draft', '{"nav_menus_created_posts":{"value":{"a":' . $object . '}}}' );
+
+		$this->draft_only();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $malformed,
+					'title' => 'Agent title',
+				)
+			)
+		);
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $object,
+					'title' => 'Agent title',
+				)
+			)
+		);
+	}
+
+	public function test_a_changeset_list_over_the_bound_treats_every_draft_as_a_stub(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+		for ( $i = 0; $i <= MetaCaps::MAX_CHANGESETS; $i++ ) {
+			$this->changeset( 'draft', '{}' );
+		}
+
+		$this->assertNull( MetaCaps::listed_stub_ids() );
+		$this->draft_only();
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			),
+			self::FORBIDDEN
+		);
+	}
+
+	public function test_core_builds_a_stub_and_a_listed_draft_that_both_count(): void {
+		require_once ABSPATH . WPINC . '/class-wp-customize-manager.php';
+		wp_set_current_user( $this->admin_id() );
+		$manager = new \WP_Customize_Manager();
+		$menus   = new \WP_Customize_Nav_Menus( $manager );
+
+		$stub = $menus->insert_auto_draft_post(
+			array(
+				'post_type'  => 'page',
+				'post_title' => 'Core stub',
+			)
+		);
+		$this->assertInstanceOf( \WP_Post::class, $stub );
+		$this->assertTrue( MetaCaps::is_customizer_stub( $stub->ID ), 'Core writes the marker on its stub.' );
+
+		// The list is written by core's own save of the changeset, with the draft listed in nav_menus_created_posts.
+		$listed = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_type'   => 'page',
+				'post_title'  => 'Listed by core',
+			)
+		);
+		do_action( 'customize_register', $manager ); // Core registers the nav menu settings on this action.
+		$manager->save_changeset_post(
+			array(
+				'status' => 'draft',
+				'data'   => array(
+					'nav_menus_created_posts' => array( 'value' => array( $listed ) ),
+				),
+			)
+		);
+		$this->assertTrue( MetaCaps::is_customizer_stub( $listed ), 'A draft that a changeset lists counts as a stub.' );
+
+		$this->draft_only();
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $stub->ID,
+					'title' => 'Agent title',
+				)
+			),
+			self::FORBIDDEN
+		);
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $listed,
+					'title' => 'Agent title',
+				)
+			),
+			self::FORBIDDEN
+		);
+	}
+
+	/**
+	 * A child page that is a stub keeps its parent's slug and trash refused for a draft-only agent. The parent is an ordinary draft.
+	 */
+	public function test_a_draft_parent_with_a_stub_child_cannot_move_or_be_trashed_by_a_draft_only_agent(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'parent-page',
+			)
+		);
+		$child  = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+		add_post_meta( $child, self::MARKER, wp_generate_uuid4() );
+		$refused = 'This page has published child pages. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.';
+
+		$this->draft_only();
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-page',
+				)
+			),
+			'steadhand_refused_live_children',
+			$refused
+		);
+		$this->assert_refused( $this->trash( $parent ), 'steadhand_refused_live_children', $refused );
+		$this->assertSame( 'parent-page', get_post( $parent )->post_name, 'The slug must not move.' );
+		$this->assertSame( 'draft', get_post_status( $parent ), 'The parent must not be trashed.' );
+	}
+
+	public function test_a_draft_parent_with_an_ordinary_draft_child_can_still_be_changed(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'parent-page',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+
+		$this->draft_only();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-page',
+				)
+			)
+		);
+	}
+
+	/**
+	 * Core's own check order: a marker added after the ability's last own check is still seen by the writer's check. The writer is
+	 * PostWriter::update(), called directly inside a write, and the marker is written with $wpdb, so no cache is cleared for it.
+	 */
+	public function test_a_marker_added_after_the_ability_checks_is_refused_by_the_writer_check(): void {
+		global $wpdb;
+
+		$this->draft_only();
+		$post = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_title'  => 'Before',
+			)
+		);
+		$user = wp_get_current_user();
+
+		$result = $this->in_write(
+			function () use ( $post, $user, $wpdb ) {
+				return PostWriter::update(
+					$post,
+					array( 'post_title' => 'Writer title' ),
+					static function ( \WP_Post $current ) use ( $post, $user, $wpdb ): bool {
+						// The writer has read the post fresh. The marker goes in after that, with a write that clears no cache.
+						$wpdb->insert(
+							$wpdb->postmeta,
+							array(
+								'post_id'    => $post,
+								'meta_key'   => self::MARKER,
+								'meta_value' => wp_generate_uuid4(),
+							)
+						); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test: a row written behind the cache.
+						$needed = MetaCaps::edit_capability_for( $current );
+
+						return null !== $needed && Capabilities::user_has( $user, $needed );
+					}
+				);
+			},
+			Capabilities::WRITE_DRAFTS
+		);
+
+		$this->assert_refused( $result, self::FORBIDDEN );
+		$this->assertSame( 'Before', get_post( $post )->post_title, 'The writer must not write.' );
+	}
+
+	/**
+	 * PostWriter::untrash() decides the restore on the stored marker, with an always-true caller check.
+	 */
+	public function test_untrash_refuses_a_draft_stub_for_an_agent_without_publish_and_allows_it_with_publish(): void {
+		$this->draft_only();
+		$post = $this->stub( 'draft' );
+		$this->assertIsArray( $this->trash( $post ) );
+		add_post_meta( $post, self::MARKER, wp_generate_uuid4() );
+
+		$refused = $this->in_write(
+			static fn () => PostWriter::untrash( $post, 'draft', static fn (): bool => true ),
+			Capabilities::TRASH
+		);
+		$this->assert_refused( $refused, self::FORBIDDEN, 'Restoring a draft that was created in the Customizer needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.' );
+		$this->assertSame( 'trash', get_post_status( $post ) );
+
+		// The restore is the trashing agent's own, so the publisher trashes its own stub and restores it.
+		$this->publisher();
+		$mine = $this->stub( 'draft', wp_generate_uuid4() );
+		$this->assertIsArray( $this->trash( $mine ) );
+		$allowed = $this->in_write(
+			static fn () => PostWriter::untrash( $mine, 'draft', static fn (): bool => true ),
+			Capabilities::TRASH
+		);
+		$this->assertIsArray( $allowed );
+		$this->assertSame( 'draft', get_post_status( $mine ) );
+	}
+
+	public function test_undo_of_a_term_change_on_a_stub_is_refused_for_a_draft_only_agent_and_allowed_with_publish(): void {
+		$agent = $this->draft_only();
+		$post  = $this->stub( 'draft' );
+		$tag   = $this->tag();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::TERMS,
+				array(
+					'id'       => $post,
+					'taxonomy' => 'post_tag',
+					'terms'    => array( $tag ),
+				)
+			)
+		);
+		$entry = (int) $this->latest_row( $agent )['id'];
+		add_post_meta( $post, self::MARKER, wp_generate_uuid4() );
+
+		$this->assert_refused( $this->execute_ability( self::UNDO, array( 'id' => $entry ) ), self::FORBIDDEN );
+		$this->assertSame( array( $tag ), $this->term_ids( $post ), 'The undo must change nothing.' );
+
+		$this->publisher();
+		$stub = $this->stub( 'draft', wp_generate_uuid4() );
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::TERMS,
+				array(
+					'id'       => $stub,
+					'taxonomy' => 'post_tag',
+					'terms'    => array( $tag ),
+				)
+			)
+		);
+		$own = (int) $this->latest_row( get_current_user_id() )['id'];
+
+		$this->assertIsArray( $this->execute_ability( self::UNDO, array( 'id' => $own ) ) );
+		$this->assertSame( array(), $this->term_ids( $stub ), 'The publisher undoes its own term change on the stub.' );
+		$this->assertSame( 'draft', get_post_status( $stub ) );
+	}
+
+	public function test_undo_of_a_featured_image_change_on_a_stub_is_refused_for_a_draft_only_agent_and_allowed_with_publish(): void {
+		$agent = $this->draft_only();
+		$post  = $this->stub( 'draft' );
+		$first = $this->image();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::FEATURED,
+				array(
+					'id'       => $post,
+					'media_id' => $first,
+				)
+			)
+		);
+		$entry = (int) $this->latest_row( $agent )['id'];
+		add_post_meta( $post, self::MARKER, wp_generate_uuid4() );
+
+		$this->assert_refused( $this->execute_ability( self::UNDO, array( 'id' => $entry ) ), self::FORBIDDEN );
+		$this->assertSame( $first, (int) get_post_thumbnail_id( $post ), 'The undo must change nothing.' );
+
+		$this->publisher();
+		$stub = $this->stub( 'draft', wp_generate_uuid4() );
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::FEATURED,
+				array(
+					'id'       => $stub,
+					'media_id' => $this->image(),
+				)
+			)
+		);
+		$own = (int) $this->latest_row( get_current_user_id() )['id'];
+
+		$this->assertIsArray( $this->execute_ability( self::UNDO, array( 'id' => $own ) ) );
+		$this->assertSame( 0, (int) get_post_thumbnail_id( $stub ), 'The publisher undoes the featured image on the stub.' );
+	}
+
+	public function test_a_pending_stub_can_be_trashed_and_restored_with_publish_and_comes_back_pending(): void {
+		$this->publisher();
+		$post = $this->stub( 'pending', wp_generate_uuid4() );
+
+		$this->assertIsArray( $this->trash( $post ) );
+		$this->assertIsArray( $this->restore( $post ) );
+		$this->assertSame( 'pending', get_post_status( $post ) );
+	}
+
+	public function test_a_draft_only_agent_cannot_trash_or_restore_a_pending_stub(): void {
+		$this->draft_only();
+		$post = $this->stub( 'pending', wp_generate_uuid4() );
+
+		$this->assert_refused( $this->trash( $post ), self::FORBIDDEN );
+		$this->assertSame( 'pending', get_post_status( $post ) );
+	}
+
+	public function test_a_stub_that_was_live_before_its_trash_is_restored_live_by_a_publisher(): void {
+		$this->publisher();
+		$post = $this->stub( 'publish', wp_generate_uuid4() );
+
+		$this->assertIsArray( $this->trash( $post ) );
+		$this->assertIsArray( $this->restore( $post ) );
+		$this->assertSame( 'publish', get_post_status( $post ) );
+	}
+
+	public function test_refusals_on_a_stub_write_no_revision_and_leave_no_change_recorded(): void {
+		$agent     = $this->draft_only();
+		$post      = $this->stub( 'draft', wp_generate_uuid4() );
+		$revisions = count( wp_get_post_revisions( $post ) );
+		$last      = $this->last_log_id( $agent );
+
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			),
+			self::FORBIDDEN
+		);
+		$this->assert_refused( $this->trash( $post ), self::FORBIDDEN );
+
+		$this->assertSame( $revisions, count( wp_get_post_revisions( $post ) ), 'A refused call saves no revision.' );
+		foreach ( $this->log_rows_after( $agent, $last ) as $row ) {
+			$this->assertNotContains( $row['result'], array( Entry::RESULT_OK, Entry::RESULT_FIXED ), 'A refused call is never logged as a change.' );
+			$this->assertSame( 0, (int) $row['snapshot_id'], 'A refused call takes no snapshot.' );
+		}
+		$this->assertSame( 'draft', get_post_status( $post ) );
+	}
+
+	/**
+	 * The ID of the agent's newest change-log row, or 0.
+	 *
+	 * @param int $user_id User ID.
+	 */
+	private function last_log_id( int $user_id ): int {
+		global $wpdb;
+
+		$table = Schema::table();
+
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(MAX(id), 0) FROM {$table} WHERE user_id = %d", $user_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed.
+	}
+
+	/**
+	 * The agent's change-log rows stored after the given ID, oldest first.
+	 *
+	 * @param int $user_id User ID.
+	 * @param int $after   Row ID.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function log_rows_after( int $user_id, int $after ): array {
+		global $wpdb;
+
+		$table = Schema::table();
+
+		return (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE user_id = %d AND id > %d ORDER BY id", $user_id, $after ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed.
+	}
+
+	/**
+	 * The term IDs the post has in post_tag, sorted.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return int[]
+	 */
+	private function term_ids( int $post_id ): array {
+		$ids = wp_get_object_terms( $post_id, 'post_tag', array( 'fields' => 'ids' ) );
+		$ids = array_map( 'intval', is_array( $ids ) ? $ids : array() );
+		sort( $ids );
+
+		return $ids;
+	}
+
+
+	/**
 	 * Attachment IDs, for the upload tests.
 	 *
 	 * @return int[]
@@ -581,3 +1144,5 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->fail( "No ability named $name." );
 	}
 }
+
+// phpcs:enable

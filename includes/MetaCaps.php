@@ -143,15 +143,122 @@ final class MetaCaps {
 	private const CUSTOMIZER_MARKER = '_customize_changeset_uuid';
 
 	/**
-	 * Whether a post is a Customizer stub: it has at least one _customize_changeset_uuid row, whatever its value. This is the one
-	 * definition of the marker. It is read as the database holds it when the caller has just made the post fresh (FreshPost::refresh()
-	 * clears the post meta cache too), and a marker added after a check is honoured by the writer's own check.
+	 * How many unpublished changesets the list lookup reads. With more, every draft-like post counts as a stub (see listed_stub_ids()).
+	 */
+	public const MAX_CHANGESETS = 100;
+
+	/**
+	 * The setting that lists the posts a changeset may publish (core's nav_menus_created_posts, whose value is a list of post IDs).
+	 */
+	private const LISTED_SETTING = 'nav_menus_created_posts';
+
+	/**
+	 * Whether a post is a Customizer stub, which is the one definition of the rule. It is true when the post has at least one
+	 * _customize_changeset_uuid row, whatever its value (the marker), or when its ID is listed by an unpublished changeset (see
+	 * listed_stub_ids()). The marker is checked first, and the changeset list is read only when it is absent.
+	 *
+	 * The marker is read as the database holds it when the caller has just made the post fresh (FreshPost::refresh() clears the
+	 * post meta cache too), and a marker added after a check is honoured by the writer's own check.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return bool
 	 */
 	public static function is_customizer_stub( int $post_id ): bool {
-		return $post_id > 0 && metadata_exists( 'post', $post_id, self::CUSTOMIZER_MARKER );
+		if ( $post_id < 1 ) {
+			return false;
+		}
+
+		if ( metadata_exists( 'post', $post_id, self::CUSTOMIZER_MARKER ) ) {
+			return true;
+		}
+
+		return array() !== self::stubs_among( array( $post_id ), self::listed_stub_ids() );
+	}
+
+	/**
+	 * The IDs that an unpublished changeset lists for publishing, read from the database on each call (there is no cache). A changeset
+	 * counts when its status is neither publish nor trash. The list is its nav_menus_created_posts value, which WordPress reads from the
+	 * changeset's JSON post content, as core does (WP_Customize_Manager::get_changeset_post_data()). Malformed JSON, or a value that is
+	 * not a list, lists nothing. The read takes at most MAX_CHANGESETS + 1 changesets, newest first.
+	 *
+	 * @return int[]|null The listed IDs, or null when there are more than MAX_CHANGESETS such changesets or the read failed. Null means
+	 *                    every draft-like post is treated as a stub, which refuses in the safe direction.
+	 */
+	public static function listed_stub_ids(): ?array {
+		global $wpdb;
+
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A changeset's listed posts must be read from the table, uncached, at each check.
+			$wpdb->prepare(
+				"SELECT ID, post_content FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN (%s, %s) ORDER BY post_modified_gmt DESC, ID DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; every value goes through prepare().
+				'customize_changeset',
+				'publish',
+				'trash',
+				self::MAX_CHANGESETS + 1
+			),
+			ARRAY_A
+		);
+
+		if ( ! is_array( $rows ) || count( $rows ) > self::MAX_CHANGESETS ) {
+			return null;
+		}
+
+		$listed = array();
+		foreach ( $rows as $row ) {
+			$data = json_decode( (string) $row['post_content'], true );
+			if ( ! is_array( $data ) || ! isset( $data[ self::LISTED_SETTING ] ) || ! is_array( $data[ self::LISTED_SETTING ] ) ) {
+				continue;
+			}
+
+			$value = $data[ self::LISTED_SETTING ]['value'] ?? null;
+			if ( ! is_array( $value ) || ! array_is_list( $value ) ) {
+				continue;
+			}
+
+			foreach ( $value as $id ) {
+				if ( is_scalar( $id ) ) {
+					$listed[] = (int) $id;
+				}
+			}
+		}
+
+		return array_values( array_unique( $listed ) );
+	}
+
+	/**
+	 * Which of the given posts are Customizer stubs: each one that has the marker, or that is listed (see listed_stub_ids()). The
+	 * marker is read for all of them in one query. With $listed null, every given post is a stub, as listed_stub_ids() says.
+	 *
+	 * @param int[]      $post_ids The post IDs, at most a few hundred.
+	 * @param int[]|null $listed The listed IDs, or null for "every post".
+	 * @return int[] The IDs among $post_ids that are stubs.
+	 */
+	public static function stubs_among( array $post_ids, ?array $listed ): array {
+		global $wpdb;
+
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $post_ids ), static fn( int $id ): bool => $id > 0 ) ) );
+		if ( array() === $ids ) {
+			return array();
+		}
+
+		if ( null === $listed ) {
+			return $ids;
+		}
+
+		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		$marked       = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The marker is read from the table, uncached, for the posts a check is about.
+			$wpdb->prepare(
+				"SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per ID.
+				...array_merge( array( self::CUSTOMIZER_MARKER ), $ids )
+			)
+		);
+		$marked       = array_map( 'intval', is_array( $marked ) ? $marked : array() );
+
+		return array_values(
+			array_filter(
+				$ids,
+				static fn( int $id ): bool => in_array( $id, $marked, true ) || in_array( $id, $listed, true )
+			)
+		);
 	}
 
 	/**
@@ -178,8 +285,8 @@ final class MetaCaps {
 
 	/**
 	 * The Steadhand capability edit_post needs for this post, or null when no rule covers it. A draft, pending or auto-draft post that
-	 * is a Customizer stub (is_customizer_stub()) is treated as a live post: it needs steadhand_publish, because WordPress publishes it
-	 * when the Customizer changeset is published, with no person opening it. Any other post gets edit_capability() for its status.
+	 * is a Customizer stub (is_customizer_stub()) is treated as a live post: it needs steadhand_publish, because WordPress may publish it
+	 * with a Customizer changeset, with no person opening it. Any other post gets edit_capability() for its status.
 	 *
 	 * @param \WP_Post $post The post, as it is now.
 	 * @return string|null One of the Capabilities constants, or null.
