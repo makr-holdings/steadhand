@@ -158,8 +158,8 @@ final class MetaCaps {
 	 * listed_stub_ids()). The marker is checked first, and the changeset list is read only when it is absent. Each read is checked:
 	 * when a read fails, or there are more than MAX_CHANGESETS changesets, the post is a stub.
 	 *
-	 * The marker is read as the database holds it when the caller has just made the post fresh (FreshPost::refresh() clears the
-	 * post meta cache too), and a marker added after a check is honoured by the writer's own check.
+	 * The marker and the list are read from the table on every call, with no cache, so a marker or a listing added after a check
+	 * is honoured by the writer's own check.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return bool

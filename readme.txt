@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Security: a draft, pending or auto-draft post that WordPress may publish with a Customizer change needs steadhand_publish, not only steadhand_write_drafts, to be updated, trashed or restored. That covers a post that a Customizer changeset marks or lists for publishing, and, while more than 100 unpublished changesets exist, every such post. A draft, pending or auto-draft child page that is such a post counts as live for its parent's address, so changing the parent's slug, trashing it or restoring it needs steadhand_publish too. WordPress may publish such a post with the Customizer changeset, with no person opening it.
+* Security: a draft, pending or auto-draft post that WordPress may publish with a Customizer change needs steadhand_publish, not only steadhand_write_drafts, to be updated, trashed or restored. That covers a post that a Customizer changeset marks or lists for publishing, and, while more than 100 unpublished changesets exist, every draft, pending or auto-draft post. A draft, pending or auto-draft child page that is such a post counts as live for its parent's address, so changing the parent's slug, trashing it or restoring it needs steadhand_publish too. WordPress may publish such a post with the Customizer changeset, with no person opening it.
 
 = 0.5.8 =
 * Security: redaction now masks the values of sensitive keys in var_dump output, and a quoted value on the line after a sensitive key.

@@ -1156,7 +1156,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 	/**
 	 * The real path: update-post, with the marker written at the writer's own fresh read in PostWriter::update(), which is after
 	 * every check the ability makes and before the callback UpdatePost passes in. The callback is UpdatePost's object check, so the
-	 * refusal comes from the writer's check. The marker is written with $wpdb, so it is seen only because the check reads uncached.
+	 * refusal comes from the writer's check. The marker is written with $wpdb, right after core has cleared the post's caches.
 	 */
 	public function test_a_marker_written_after_the_ability_checks_is_refused_by_the_real_write_check(): void {
 		global $wpdb;
