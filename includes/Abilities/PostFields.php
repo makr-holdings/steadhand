@@ -294,8 +294,8 @@ final class PostFields {
 	 * The refusal for a post the caller can read but may not change because it is published, scheduled or private and the
 	 * caller does not hold steadhand_publish. Returns null in every other case, so the generic object refusal applies.
 	 *
-	 * Only a post that PostReader::readable_post() returns can get this text. The text for a Customizer stub says that the post was
-	 * created in the Customizer, which no read tool shows, so the claim is about the post. It never names the changeset.
+	 * Only a post that PostReader::readable_post() returns can get this text. The text for a Customizer stub says only that WordPress
+	 * may publish the post with a Customizer change. It never says where the post came from, and it never names the changeset.
 	 *
 	 * @param int  $post_id   The post the call targets.
 	 * @param bool $as_parent True when the post is the parent of an upload, which changes the wording only.
@@ -323,8 +323,8 @@ final class PostFields {
 			return new \WP_Error(
 				'steadhand_forbidden',
 				$as_parent
-					? __( 'The parent post was created in the Customizer, and WordPress may publish it with a Customizer change. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
-					: __( 'This post was created in the Customizer, and WordPress may publish it with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
+					? __( 'WordPress may publish the parent post with a Customizer change. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
+					: __( 'WordPress may publish this post with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
 				array( 'status' => 403 )
 			);
 		}

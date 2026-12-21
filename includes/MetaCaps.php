@@ -155,7 +155,8 @@ final class MetaCaps {
 	/**
 	 * Whether a post is a Customizer stub, which is the one definition of the rule. It is true when the post has at least one
 	 * _customize_changeset_uuid row, whatever its value (the marker), or when its ID is listed by an unpublished changeset (see
-	 * listed_stub_ids()). The marker is checked first, and the changeset list is read only when it is absent.
+	 * listed_stub_ids()). The marker is checked first, and the changeset list is read only when it is absent. Each read is checked:
+	 * when a read fails, or there are more than MAX_CHANGESETS changesets, the post is a stub.
 	 *
 	 * The marker is read as the database holds it when the caller has just made the post fresh (FreshPost::refresh() clears the
 	 * post meta cache too), and a marker added after a check is honoured by the writer's own check.
@@ -168,26 +169,33 @@ final class MetaCaps {
 			return false;
 		}
 
-		if ( metadata_exists( 'post', $post_id, self::CUSTOMIZER_MARKER ) ) {
+		$marked = self::marked_ids( array( $post_id ) );
+		if ( null === $marked || array() !== $marked ) {
 			return true;
 		}
 
-		return array() !== self::stubs_among( array( $post_id ), self::listed_stub_ids() );
+		$listed = self::listed_stub_ids();
+
+		return null === $listed || in_array( $post_id, $listed, true );
 	}
 
 	/**
 	 * The IDs that an unpublished changeset lists for publishing, read from the database on each call (there is no cache). A changeset
 	 * counts when its status is neither publish nor trash. The list is its nav_menus_created_posts value, which WordPress reads from the
-	 * changeset's JSON post content, as core does (WP_Customize_Manager::get_changeset_post_data()). Malformed JSON, or a value that is
-	 * not a list, lists nothing. The read takes at most MAX_CHANGESETS + 1 changesets, newest first.
+	 * changeset's JSON post content, as core does (WP_Customize_Manager::get_changeset_post_data()). The value is read with
+	 * wp_parse_id_list(), as core reads it, so a list, an object with any keys, a bare ID or a comma-separated string all count.
+	 * JSON that does not decode to an array lists nothing. When the setting is present but its entry, or the entry's value, is
+	 * of any other type, the read fails closed (null). The read takes at most MAX_CHANGESETS + 1 changesets, newest first.
 	 *
-	 * @return int[]|null The listed IDs, or null when there are more than MAX_CHANGESETS such changesets or the read failed. Null means
-	 *                    every draft-like post is treated as a stub, which refuses in the safe direction.
+	 * @return int[]|null The listed IDs, or null when there are more than MAX_CHANGESETS such changesets, the read failed, or a
+	 *                    listing could not be read. Null means every draft-like post is treated as a stub, which refuses in the
+	 *                    safe direction.
 	 */
 	public static function listed_stub_ids(): ?array {
 		global $wpdb;
 
-		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A changeset's listed posts must be read from the table, uncached, at each check.
+		$wpdb->last_error = '';
+		$rows             = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A changeset's listed posts must be read from the table, uncached, at each check.
 			$wpdb->prepare(
 				"SELECT ID, post_content FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN (%s, %s) ORDER BY post_modified_gmt DESC, ID DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; every value goes through prepare().
 				'customize_changeset',
@@ -198,26 +206,32 @@ final class MetaCaps {
 			ARRAY_A
 		);
 
-		if ( ! is_array( $rows ) || count( $rows ) > self::MAX_CHANGESETS ) {
+		// A failed query returns no rows, which would look like "nothing is listed". Only a clean read may say that.
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) || count( $rows ) > self::MAX_CHANGESETS ) {
 			return null;
 		}
 
 		$listed = array();
 		foreach ( $rows as $row ) {
 			$data = json_decode( (string) $row['post_content'], true );
-			if ( ! is_array( $data ) || ! isset( $data[ self::LISTED_SETTING ] ) || ! is_array( $data[ self::LISTED_SETTING ] ) ) {
+			if ( ! is_array( $data ) || ! array_key_exists( self::LISTED_SETTING, $data ) ) {
 				continue;
 			}
 
-			$value = $data[ self::LISTED_SETTING ]['value'] ?? null;
-			if ( ! is_array( $value ) || ! array_is_list( $value ) ) {
-				continue;
+			// Core reads the value with wp_parse_id_list(), so this does the same. An entry or value of any other type is not
+			// something core can read reliably, so it fails closed: every draft-like post is then a stub.
+			$entry = $data[ self::LISTED_SETTING ];
+			if ( ! is_array( $entry ) || ! array_key_exists( 'value', $entry ) ) {
+				return null;
 			}
 
-			foreach ( $value as $id ) {
-				if ( is_scalar( $id ) ) {
-					$listed[] = (int) $id;
-				}
+			$value = $entry['value'];
+			if ( ! is_array( $value ) && ! is_int( $value ) && ! is_string( $value ) ) {
+				return null;
+			}
+
+			foreach ( wp_parse_id_list( $value ) as $id ) {
+				$listed[] = (int) $id;
 			}
 		}
 
@@ -225,16 +239,42 @@ final class MetaCaps {
 	}
 
 	/**
+	 * Which of the given posts carry the Customizer marker, read in one checked query. Null when the query fails, so a caller
+	 * treats every given post as a stub.
+	 *
+	 * @param int[] $post_ids At least one positive ID.
+	 * @return int[]|null
+	 */
+	private static function marked_ids( array $post_ids ): ?array {
+		global $wpdb;
+
+		$placeholders = implode( ',', array_fill( 0, count( $post_ids ), '%d' ) );
+
+		$wpdb->last_error = '';
+		$marked           = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The marker is read from the table, uncached, for the posts a check is about.
+			$wpdb->prepare(
+				"SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per ID.
+				...array_merge( array( self::CUSTOMIZER_MARKER ), $post_ids )
+			)
+		);
+
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $marked ) ) {
+			return null;
+		}
+
+		return array_map( 'intval', $marked );
+	}
+
+	/**
 	 * Which of the given posts are Customizer stubs: each one that has the marker, or that is listed (see listed_stub_ids()). The
-	 * marker is read for all of them in one query. With $listed null, every given post is a stub, as listed_stub_ids() says.
+	 * marker is read for all of them in one query. With $listed null, every given post is a stub, as listed_stub_ids() says, and
+	 * so is every given post when the marker read fails.
 	 *
 	 * @param int[]      $post_ids The post IDs, at most a few hundred.
 	 * @param int[]|null $listed The listed IDs, or null for "every post".
 	 * @return int[] The IDs among $post_ids that are stubs.
 	 */
 	public static function stubs_among( array $post_ids, ?array $listed ): array {
-		global $wpdb;
-
 		$ids = array_values( array_unique( array_filter( array_map( 'intval', $post_ids ), static fn( int $id ): bool => $id > 0 ) ) );
 		if ( array() === $ids ) {
 			return array();
@@ -244,14 +284,10 @@ final class MetaCaps {
 			return $ids;
 		}
 
-		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-		$marked       = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The marker is read from the table, uncached, for the posts a check is about.
-			$wpdb->prepare(
-				"SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per ID.
-				...array_merge( array( self::CUSTOMIZER_MARKER ), $ids )
-			)
-		);
-		$marked       = array_map( 'intval', is_array( $marked ) ? $marked : array() );
+		$marked = self::marked_ids( $ids );
+		if ( null === $marked ) {
+			return $ids;
+		}
 
 		return array_values(
 			array_filter(

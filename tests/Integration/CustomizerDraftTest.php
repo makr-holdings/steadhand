@@ -33,17 +33,18 @@ final class CustomizerDraftTest extends TrashTestCase {
 
 	use ImageBytes;
 
-	private const MARKER     = '_customize_changeset_uuid';
-	private const UPDATE     = 'steadhand/update-post';
-	private const EDIT       = 'steadhand/edit-blocks';
-	private const TERMS      = 'steadhand/set-post-terms';
-	private const FEATURED   = 'steadhand/set-featured-image';
-	private const UPLOAD     = 'steadhand/upload-media';
-	private const UNDO       = 'steadhand/undo-change';
-	private const FORBIDDEN  = 'steadhand_forbidden';
-	private const PARAGRAPH  = "<!-- wp:paragraph -->\n<p>Old</p>\n<!-- /wp:paragraph -->";
-	private const NEW_BLOCK  = "<!-- wp:paragraph -->\n<p>Agent</p>\n<!-- /wp:paragraph -->";
-	private const PUBLISH_ON = 'This post was created in the Customizer, and WordPress may publish it with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.';
+	private const MARKER        = '_customize_changeset_uuid';
+	private const UPDATE        = 'steadhand/update-post';
+	private const EDIT          = 'steadhand/edit-blocks';
+	private const TERMS         = 'steadhand/set-post-terms';
+	private const FEATURED      = 'steadhand/set-featured-image';
+	private const UPLOAD        = 'steadhand/upload-media';
+	private const UNDO          = 'steadhand/undo-change';
+	private const FORBIDDEN     = 'steadhand_forbidden';
+	private const PARAGRAPH     = "<!-- wp:paragraph -->\n<p>Old</p>\n<!-- /wp:paragraph -->";
+	private const NEW_BLOCK     = "<!-- wp:paragraph -->\n<p>Agent</p>\n<!-- /wp:paragraph -->";
+	private const LIVE_CHILDREN = 'This page has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.';
+	private const PUBLISH_ON    = 'WordPress may publish this post with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.';
 
 	/**
 	 * An agent with steadhand_write_drafts (from its role), steadhand_media and steadhand_trash, but not steadhand_publish.
@@ -304,7 +305,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assert_refused(
 			$result,
 			self::FORBIDDEN,
-			'Restoring a draft that was created in the Customizer needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.'
+			'Restoring a draft that WordPress may publish with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.'
 		);
 		$this->assertSame( 'trash', get_post_status( $post ), 'The post stays in the trash.' );
 	}
@@ -558,16 +559,36 @@ final class CustomizerDraftTest extends TrashTestCase {
 	private function changeset( string $status, string $content ): int {
 		global $wpdb;
 
+		// Created with a valid body, then the stored content and status are set directly, so core's changeset filters do not
+		// reject the deliberately odd bodies that some tests store.
 		$id = (int) self::factory()->post->create(
 			array(
 				'post_type'    => 'customize_changeset',
 				'post_status'  => 'draft',
-				'post_content' => $content,
+				'post_content' => '{}',
 			)
 		);
-		$wpdb->update( $wpdb->posts, array( 'post_status' => $status ), array( 'ID' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test fixture: sets the stored status directly.
+		$wpdb->update(
+			$wpdb->posts,
+			array(
+				'post_status'  => $status,
+				'post_content' => $content,
+			),
+			array( 'ID' => $id )
+		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test fixture: stores the body and status directly.
 
 		return $id;
+	}
+
+	/**
+	 * Takes a changeset out of the unpublished set, so the next check reads no listing from it. The row stays, as a trashed changeset does.
+	 *
+	 * @param int $id Changeset ID.
+	 */
+	private function retire( int $id ): void {
+		global $wpdb;
+
+		$wpdb->update( $wpdb->posts, array( 'post_status' => 'trash' ), array( 'ID' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test fixture: sets the stored status directly.
 	}
 
 	/**
@@ -680,7 +701,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assertIsArray( $this->trash( $post ) );
 	}
 
-	public function test_a_changeset_with_malformed_or_non_list_content_lists_nothing(): void {
+	public function test_a_changeset_with_malformed_content_lists_nothing(): void {
 		$malformed = $this->admin_post(
 			array(
 				'post_status'  => 'draft',
@@ -688,13 +709,8 @@ final class CustomizerDraftTest extends TrashTestCase {
 			)
 		);
 		$this->changeset( 'draft', '{"nav_menus_created_posts":{"value":[' . $malformed );
-		$object = $this->admin_post(
-			array(
-				'post_status'  => 'draft',
-				'post_content' => self::PARAGRAPH,
-			)
-		);
-		$this->changeset( 'draft', '{"nav_menus_created_posts":{"value":{"a":' . $object . '}}}' );
+		$this->changeset( 'draft', '7' );
+		$this->changeset( 'draft', '[' . $malformed . ']' );
 
 		$this->draft_only();
 		$this->assertIsArray(
@@ -706,15 +722,63 @@ final class CustomizerDraftTest extends TrashTestCase {
 				)
 			)
 		);
-		$this->assertIsArray(
-			$this->execute_ability(
-				self::UPDATE,
+	}
+
+	/**
+	 * Each form core reads with wp_parse_id_list() lists the post, so a draft-only agent is refused on it.
+	 */
+	public function test_a_listing_value_in_any_form_core_reads_lists_the_post(): void {
+		$forms = array(
+			'an object with the key 1'   => '{"nav_menus_created_posts":{"value":{"1":%d}}}',
+			'an object with another key' => '{"nav_menus_created_posts":{"value":{"a":%d}}}',
+			'a list with a negative ID'  => '{"nav_menus_created_posts":{"value":[-%d]}}',
+			'a bare ID'                  => '{"nav_menus_created_posts":{"value":%d}}',
+			'a comma-separated string'   => '{"nav_menus_created_posts":{"value":"1,%d"}}',
+			'a list of strings'          => '{"nav_menus_created_posts":{"value":["%d"]}}',
+		);
+
+		foreach ( $forms as $label => $template ) {
+			$post = $this->admin_post(
 				array(
-					'id'    => $object,
-					'title' => 'Agent title',
+					'post_status'  => 'draft',
+					'post_content' => self::PARAGRAPH,
 				)
+			);
+			$id   = $this->changeset( 'draft', sprintf( $template, $post ) );
+
+			$this->assertContains( $post, (array) MetaCaps::listed_stub_ids(), "Core reads $label, so the post is listed." );
+			$this->assert_draft_only_refused( $post );
+
+			$this->retire( $id );
+		}
+	}
+
+	/**
+	 * A setting whose entry or value is of any other type fails closed: no draft can be told apart, so an unrelated draft is refused too.
+	 */
+	public function test_a_listing_of_an_unexpected_type_refuses_every_draft(): void {
+		$post  = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
 			)
 		);
+		$forms = array(
+			'a boolean value' => '{"nav_menus_created_posts":{"value":true}}',
+			'a null value'    => '{"nav_menus_created_posts":{"value":null}}',
+			'a float value'   => '{"nav_menus_created_posts":{"value":1.5}}',
+			'no value key'    => '{"nav_menus_created_posts":{"type":"x"}}',
+			'a scalar entry'  => '{"nav_menus_created_posts":"1"}',
+		);
+
+		foreach ( $forms as $label => $content ) {
+			$id = $this->changeset( 'draft', $content );
+
+			$this->assertNull( MetaCaps::listed_stub_ids(), "A listing with $label fails closed." );
+			$this->assert_draft_only_refused( $post );
+
+			$this->retire( $id );
+		}
 	}
 
 	public function test_a_changeset_list_over_the_bound_treats_every_draft_as_a_stub(): void {
@@ -818,7 +882,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 			)
 		);
 		add_post_meta( $child, self::MARKER, wp_generate_uuid4() );
-		$refused = 'This page has published child pages. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.';
+		$refused = 'This page has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.';
 
 		$this->draft_only();
 		$this->assert_refused(
@@ -835,6 +899,185 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assert_refused( $this->trash( $parent ), 'steadhand_refused_live_children', $refused );
 		$this->assertSame( 'parent-page', get_post( $parent )->post_name, 'The slug must not move.' );
 		$this->assertSame( 'draft', get_post_status( $parent ), 'The parent must not be trashed.' );
+	}
+
+	/**
+	 * A child that a changeset lists, and that carries no marker, is live for its parent's address.
+	 */
+	public function test_a_draft_parent_with_a_listed_unmarked_child_cannot_be_moved_by_a_draft_only_agent(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'parent-page',
+			)
+		);
+		$child  = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+		$this->changeset( 'draft', $this->listing( $child ) );
+
+		$this->draft_only();
+		$this->assert_refused(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'   => $parent,
+					'slug' => 'moved-page',
+				)
+			),
+			'steadhand_refused_live_children',
+			self::LIVE_CHILDREN
+		);
+		$this->assertSame( 'parent-page', get_post( $parent )->post_name, 'The slug must not move.' );
+	}
+
+	/**
+	 * The agent trashed its draft parent while the child was ordinary. The child then becomes a stub, so the restore is refused.
+	 */
+	public function test_a_draft_only_agent_cannot_restore_its_trashed_parent_once_a_child_is_a_stub(): void {
+		$this->draft_only();
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'parent-page',
+			)
+		);
+		$child  = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ), 'The agent may trash the parent while its child is ordinary.' );
+
+		add_post_meta( $child, self::MARKER, wp_generate_uuid4() );
+		$this->assert_refused( $this->restore( $parent ), 'steadhand_refused_live_children', self::LIVE_CHILDREN );
+		$this->assertSame( 'trash', get_post_status( $parent ), 'The parent stays in the trash.' );
+	}
+
+	/**
+	 * Runs $work with each query whose text contains $needle made to fail: the statement is rewritten into invalid SQL. Errors are
+	 * suppressed for the run. The previous last_error and the previous suppress state are put back afterwards.
+	 *
+	 * @param string   $needle The text that selects the query to fail.
+	 * @param callable $work   The code to run.
+	 */
+	private function with_failing_query( string $needle, callable $work ): void {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$rewrite           = static function ( $query ) use ( $needle ) {
+			return str_contains( (string) $query, $needle ) ? 'SELECT steadhand_missing_column FROM steadhand_missing_table' : $query;
+		};
+
+		add_filter( 'query', $rewrite );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+	}
+
+	/**
+	 * A failed changeset read must not look like "nothing is listed". The draft is ordinary, so the control passes with the read working.
+	 */
+	public function test_a_draft_is_refused_when_the_changeset_read_fails(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+
+		$this->draft_only();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Control',
+				)
+			),
+			'With the read working, the ordinary draft may be changed.'
+		);
+
+		$this->with_failing_query(
+			'ORDER BY post_modified_gmt DESC',
+			function () use ( $post ): void {
+				$this->assertNull( MetaCaps::listed_stub_ids(), 'A failed read returns null, not an empty list.' );
+				$this->assert_draft_only_refused( $post );
+			}
+		);
+	}
+
+	/**
+	 * A failed marker read refuses the post, which is then treated as a stub.
+	 */
+	public function test_a_draft_is_refused_when_the_marker_read_fails(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+
+		$this->with_failing_query(
+			'SELECT DISTINCT post_id FROM',
+			function () use ( $post ): void {
+				$this->assertTrue( MetaCaps::is_customizer_stub( $post ), 'A failed marker read makes the post a stub.' );
+				$this->assert_draft_only_refused( $post );
+			}
+		);
+	}
+
+	/**
+	 * The marker read for the child alone fails, so the child is a stub and its live parent is refused. The parent itself is an ordinary
+	 * draft, and its own marker read succeeds, so the refusal is the live-children one.
+	 */
+	public function test_a_parent_with_a_draft_child_is_refused_when_the_child_marker_read_fails(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'parent-page',
+			)
+		);
+		$child  = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $parent,
+			)
+		);
+
+		$this->draft_only();
+		$this->with_failing_query(
+			'post_id IN (' . $child . ')',
+			function () use ( $parent ): void {
+				$this->assert_refused(
+					$this->execute_ability(
+						self::UPDATE,
+						array(
+							'id'   => $parent,
+							'slug' => 'moved-page',
+						)
+					),
+					'steadhand_refused_live_children',
+					self::LIVE_CHILDREN
+				);
+			}
+		);
+		$this->assertSame( 'parent-page', get_post( $parent )->post_name, 'The slug must not move.' );
 	}
 
 	public function test_a_draft_parent_with_an_ordinary_draft_child_can_still_be_changed(): void {
@@ -866,10 +1109,12 @@ final class CustomizerDraftTest extends TrashTestCase {
 	}
 
 	/**
-	 * Core's own check order: a marker added after the ability's last own check is still seen by the writer's check. The writer is
-	 * PostWriter::update(), called directly inside a write, and the marker is written with $wpdb, so no cache is cleared for it.
+	 * The writer runs its callback on the post it reads fresh. This test supplies its own callback, which writes the marker
+	 * with $wpdb (so no cache is cleared for it) and then asks MetaCaps::edit_capability_for(). It shows that the check, run on
+	 * the fresh post, sees a marker written just before it. The callback is the test's own, so this does not show what
+	 * UpdatePost's callback does; test_a_marker_written_after_the_ability_checks_is_refused_by_the_real_write_check() does.
 	 */
-	public function test_a_marker_added_after_the_ability_checks_is_refused_by_the_writer_check(): void {
+	public function test_the_writer_read_refuses_a_marker_written_just_before_the_check_runs(): void {
 		global $wpdb;
 
 		$this->draft_only();
@@ -887,7 +1132,6 @@ final class CustomizerDraftTest extends TrashTestCase {
 					$post,
 					array( 'post_title' => 'Writer title' ),
 					static function ( \WP_Post $current ) use ( $post, $user, $wpdb ): bool {
-						// The writer has read the post fresh. The marker goes in after that, with a write that clears no cache.
 						$wpdb->insert(
 							$wpdb->postmeta,
 							array(
@@ -910,6 +1154,63 @@ final class CustomizerDraftTest extends TrashTestCase {
 	}
 
 	/**
+	 * The real path: update-post, with the marker written at the writer's own fresh read in PostWriter::update(), which is after
+	 * every check the ability makes and before the callback UpdatePost passes in. The callback is UpdatePost's object check, so the
+	 * refusal comes from the writer's check. The marker is written with $wpdb, so it is seen only because the check reads uncached.
+	 */
+	public function test_a_marker_written_after_the_ability_checks_is_refused_by_the_real_write_check(): void {
+		global $wpdb;
+
+		$this->draft_only();
+		$post  = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_title'   => 'Before',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+		$fired = false;
+		$hook  = static function ( int $id ) use ( $post, $wpdb, &$fired ): void {
+			if ( $id !== $post || $fired ) {
+				return;
+			}
+
+			foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 12 ) as $frame ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Test hook: finds the writer's own read.
+				if ( PostWriter::class === ( $frame['class'] ?? '' ) && 'update' === ( $frame['function'] ?? '' ) ) {
+					$fired = true;
+					$wpdb->insert(
+						$wpdb->postmeta,
+						array(
+							'post_id'    => $post,
+							'meta_key'   => self::MARKER,
+							'meta_value' => wp_generate_uuid4(),
+						)
+					); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test: a row written behind the cache.
+
+					return;
+				}
+			}
+		};
+
+		add_action( 'clean_post_cache', $hook, 10, 1 );
+		try {
+			$result = $this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			);
+		} finally {
+			remove_action( 'clean_post_cache', $hook, 10 );
+		}
+
+		$this->assertTrue( $fired, 'The marker must be written inside PostWriter::update(), after the ability checks.' );
+		$this->assert_refused( $result, self::FORBIDDEN );
+		$this->assertSame( 'Before', get_post( $post )->post_title, 'The writer must not write.' );
+	}
+
+	/**
 	 * PostWriter::untrash() decides the restore on the stored marker, with an always-true caller check.
 	 */
 	public function test_untrash_refuses_a_draft_stub_for_an_agent_without_publish_and_allows_it_with_publish(): void {
@@ -922,7 +1223,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 			static fn () => PostWriter::untrash( $post, 'draft', static fn (): bool => true ),
 			Capabilities::TRASH
 		);
-		$this->assert_refused( $refused, self::FORBIDDEN, 'Restoring a draft that was created in the Customizer needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.' );
+		$this->assert_refused( $refused, self::FORBIDDEN, 'Restoring a draft that WordPress may publish with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.' );
 		$this->assertSame( 'trash', get_post_status( $post ) );
 
 		// The restore is the trashing agent's own, so the publisher trashes its own stub and restores it.
@@ -1021,12 +1322,26 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assertSame( 'pending', get_post_status( $post ) );
 	}
 
-	public function test_a_draft_only_agent_cannot_trash_or_restore_a_pending_stub(): void {
+	public function test_a_draft_only_agent_cannot_trash_a_pending_stub(): void {
 		$this->draft_only();
 		$post = $this->stub( 'pending', wp_generate_uuid4() );
 
 		$this->assert_refused( $this->trash( $post ), self::FORBIDDEN );
 		$this->assertSame( 'pending', get_post_status( $post ) );
+	}
+
+	public function test_a_pending_stub_trashed_by_a_publisher_cannot_be_restored_once_the_publisher_lacks_publish(): void {
+		$this->publisher();
+		$post = $this->stub( 'pending', wp_generate_uuid4() );
+		$this->assertIsArray( $this->trash( $post ) );
+
+		wp_get_current_user()->remove_cap( Capabilities::PUBLISH );
+		$this->assert_refused(
+			$this->restore( $post ),
+			self::FORBIDDEN,
+			'Restoring a draft that WordPress may publish with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.'
+		);
+		$this->assertSame( 'trash', get_post_status( $post ), 'The pending stub stays in the trash.' );
 	}
 
 	public function test_a_stub_that_was_live_before_its_trash_is_restored_live_by_a_publisher(): void {
@@ -1057,7 +1372,11 @@ final class CustomizerDraftTest extends TrashTestCase {
 		$this->assert_refused( $this->trash( $post ), self::FORBIDDEN );
 
 		$this->assertSame( $revisions, count( wp_get_post_revisions( $post ) ), 'A refused call saves no revision.' );
-		foreach ( $this->log_rows_after( $agent, $last ) as $row ) {
+		$rows    = $this->log_rows_after( $agent, $last );
+		$blocked = array_filter( $rows, static fn( array $row ): bool => Entry::RESULT_BLOCKED === $row['result'] );
+		$this->assertCount( 2, $rows, 'Each of the two refused calls leaves one change-log row.' );
+		$this->assertCount( 2, $blocked, 'Both rows are blocked.' );
+		foreach ( $rows as $row ) {
 			$this->assertNotContains( $row['result'], array( Entry::RESULT_OK, Entry::RESULT_FIXED ), 'A refused call is never logged as a change.' );
 			$this->assertSame( 0, (int) $row['snapshot_id'], 'A refused call takes no snapshot.' );
 		}
