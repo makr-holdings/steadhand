@@ -571,6 +571,140 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$this->assertSame( $before, $this->state( $parent ) );
 	}
 
+	/**
+	 * A publisher agent trashes its own draft parent while a page is published under it, then restores it. The restore lock asks
+	 * steadhand_publish on the agent's own trash (PostWriter::restore_locked()), so the restore goes through: the slug comes back and
+	 * the child keeps its status, slug and parent. Before the fix the lock asked the native publish_post check, which MetaCaps refuses
+	 * for every trashed post, so this restore was always refused.
+	 */
+	public function test_a_publisher_restores_its_own_trashed_draft_parent_with_a_published_child(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$child_before = (array) get_post( $child );
+		$this->assertIsArray( $this->trash( $parent ), 'The publisher trashes its own draft parent.' );
+
+		$result = $this->restore( $parent );
+
+		$this->assertIsArray( $result, 'The publisher restores its own trash, so the restore is not refused.' );
+		$this->assertSame( 'draft', $this->status_of( $parent ) );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name, 'The slug comes back.' );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+
+		$child_after = (array) get_post( $child );
+		foreach ( array( 'post_status', 'post_name', 'post_parent', 'post_title', 'post_modified' ) as $field ) {
+			$this->assertSame( $child_before[ $field ], $child_after[ $field ], "The child's $field is unchanged." );
+		}
+	}
+
+	/**
+	 * A publisher agent trashes a published parent with a published child, then restores it: it comes back published, with its slug
+	 * and the child's address, and the child is unchanged.
+	 */
+	public function test_a_publisher_restores_its_own_trashed_published_parent_with_a_published_child(): void {
+		$parent = $this->page( 'publish', 'live-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ), 'The publisher trashes its own published parent.' );
+
+		$result = $this->restore( $parent );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertSame( 'publish', $this->status_of( $parent ) );
+		$this->assertSame( 'live-parent', (string) get_post( $parent )->post_name );
+		$this->assertSame( 'publish', $this->status_of( $child ) );
+		$this->assertSame( 'kid', (string) get_post( $child )->post_name );
+		$this->assertSame( $parent, (int) get_post( $child )->post_parent );
+		$this->assert_serves( '/live-parent/kid/', $child );
+	}
+
+	/**
+	 * An agent without steadhand_publish trashes its own childless draft page, then an administrator publishes a child under it. The
+	 * restore is still refused with the live-children code, over MCP and through the ability, and the page stays in the trash.
+	 */
+	public function test_a_non_publisher_is_still_refused_the_restore_of_its_own_trash_with_a_published_child(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$this->page( 'publish', 'kid', $parent );
+		$state = $this->state( $parent );
+
+		$this->assert_refused_over_mcp( $this->tool_result( self::RESTORE_TOOL, array( 'id' => $parent ) ) );
+		$this->assert_refused( $this->restore( $parent ), self::CODE, self::REFUSED );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ), 'The refused restores change nothing.' );
+	}
+
+	/**
+	 * A publisher trashes a draft parent with a published child, then loses steadhand_publish before the restore. The restore is refused
+	 * with the live-children code, and the page stays in the trash.
+	 */
+	public function test_losing_steadhand_publish_between_trash_and_restore_refuses_the_restore(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		$agent = $this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+
+		get_userdata( $agent )->add_cap( Capabilities::PUBLISH, false );
+		wp_set_current_user( 0 );
+		wp_set_current_user( $agent );
+		$state = $this->state( $parent );
+
+		$this->assert_refused( $this->restore( $parent ), self::CODE, self::REFUSED );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ) );
+	}
+
+	/**
+	 * A publisher cannot restore a page with a live child that someone else trashed. The own-trash check refuses it with the generic
+	 * refusal, and the page stays in the trash. The writer refuses it the same way.
+	 */
+	public function test_a_publisher_cannot_restore_a_page_with_a_live_child_that_someone_else_trashed(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		wp_set_current_user( $this->admin_id() );
+		wp_trash_post( $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$state = $this->state( $parent );
+
+		$this->assert_generic( $this->restore( $parent ) );
+		$this->assert_generic(
+			$this->in_write( static fn(): mixed => PostWriter::untrash( $parent, 'draft', static fn(): bool => true ), Capabilities::TRASH )
+		);
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ), 'Nothing changes.' );
+	}
+
+
 	// ----------------------------------------------------------------------------------------------------------------------
 	// the writer, directly
 	// ----------------------------------------------------------------------------------------------------------------------

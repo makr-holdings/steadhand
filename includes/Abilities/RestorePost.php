@@ -201,7 +201,7 @@ final class RestorePost extends Ability {
 	private function live_children_refusal( array $input ): ?\WP_Error {
 		$post = FreshPost::read( (int) $input['id'] );
 
-		return $post instanceof \WP_Post ? PostWriter::live_children_refusal( $post, true ) : null;
+		return $post instanceof \WP_Post ? PostWriter::live_children_refusal( $post, true, PostWriter::restore_locked( $post ) ) : null;
 	}
 
 	/**

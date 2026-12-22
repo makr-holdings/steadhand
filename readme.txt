@@ -135,6 +135,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 * Security: the live-children check refuses when the database read of a page's children fails or does not run. Before, a failed read was taken as "no children". The two Customizer reads above refuse in the same cases.
 * Security: a draft, pending or auto-draft post's slug now holds when the database read behind the slug rule fails. Before, a failed read was taken as "the slug is free", so a draft could keep a slug a published post uses. A save of a live status is not changed.
 * Changed: the slug warning for a taken slug now also says that Steadhand could not check it.
+* Fixed: restore-post no longer refuses an agent that holds steadhand_publish when the restored page has a live child. It is refused, as before, without steadhand_publish.
 
 = 0.5.8 =
 * Security: redaction now masks the values of sensitive keys in var_dump output, and a quoted value on the line after a sensitive key.

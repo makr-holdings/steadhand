@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - The slug warning for a taken slug now also says that Steadhand could not check it: `The slug was saved as "…", not "…", because another post uses "…", WordPress reserves it, or Steadhand could not check it.`
 - GitHub Releases carry the dev zip only. The WordPress.org zip is still built and checked on every code change and every release, but it is not attached to a release until the `steadhand` slug is registered on WordPress.org, because it has no `Update URI` header to stop WordPress.org offering an update for that slug.
 
+### Fixed
+- `steadhand/restore-post` no longer refuses an agent that holds `steadhand_publish` when the page it restores has a live child. The refusal (`steadhand_refused_live_children`) was always given, because the native publish check it asked cannot pass for a trashed post. A restore of the agent's own trash now asks `steadhand_publish` alone; an agent without it is refused as before.
+
 ## [0.5.8] - 2026-12-18
 
 ### Security
