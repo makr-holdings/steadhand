@@ -257,7 +257,7 @@ final class AgentsConnectHelpTest extends TestCase {
 		$this->assertStringContainsString( esc_html( 'HTTP Basic: the agent\'s username and one of its Application Passwords' ), $html );
 		$this->assertStringContainsString( '<code>help-facts</code>', $html, 'The username.' );
 		$this->assertStringContainsString( '<pre><code>' . $this->escaped_command( 'BASE64_OF_USERNAME_AND_PASSWORD' ) . '</code></pre>', $html );
-		$this->assertStringContainsString( esc_html( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.' ), $html );
+		$this->assertStringContainsString( esc_html( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name. If Claude Code says the name already exists, remove that connector first with "claude mcp remove" and the name, or use another name.' ), $html );
 		$this->assertStringNotContainsString( 'mcp add --transport http steadhand "', $html, 'The fixed name is gone.' );
 		$this->assertStringContainsString( esc_html( 'Ask the client to call the tool' ), $html );
 		$this->assertStringContainsString( '<code>steadhand-get-site-info</code>', $html );
@@ -310,7 +310,7 @@ final class AgentsConnectHelpTest extends TestCase {
 		$this->assertStringContainsString( '<pre><code>' . $this->escaped_command( $expected ) . '</code></pre>', $html );
 		$this->assertStringContainsString( esc_html( 'mcp add --transport http ' . $this->connector() . ' "' ), $html, 'The name comes from this site\'s home URL.' );
 		$this->assertStringNotContainsString( 'mcp add --transport http steadhand "', $html );
-		$this->assertStringContainsString( esc_html( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.' ), $html );
+		$this->assertStringContainsString( esc_html( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name. If Claude Code says the name already exists, remove that connector first with "claude mcp remove" and the name, or use another name.' ), $html );
 		$this->assertStringContainsString( 'Authorization: Basic ' . $expected, $html, 'The header line under Other MCP clients.' );
 		$this->assertStringContainsString( 'This command and this header are shown once, with the password. They cannot be shown again.', $html );
 
@@ -423,6 +423,8 @@ final class AgentsConnectHelpTest extends TestCase {
 			'https://example.com'           => 'steadhand-example-com',
 			'https://www.Example.com/'      => 'steadhand-example-com',
 			'https://example.com/blog/'     => 'steadhand-example-com-blog',
+			'https://example.com/Blog'      => 'steadhand-example-com-blog',
+			'http://[::1]:8080'             => 'steadhand-1-8080',
 			'http://localhost:8888'         => 'steadhand-localhost-8888',
 			'https://xn--bcher-kva.example' => 'steadhand-xn-bcher-kva-example',
 			"https://b\u{00fc}cher.example" => 'steadhand-b-cher-example', // The two bytes of ü are one run outside a-z0-9, so one "-".

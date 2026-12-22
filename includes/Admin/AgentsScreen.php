@@ -395,7 +395,7 @@ final class AgentsScreen {
 		echo '<h3>' . esc_html__( 'Connect Claude Code', 'steadhand' ) . '</h3>';
 		if ( self::command_is_safe( $secret['username'], $endpoint ) ) {
 			printf( '<pre><code>%s</code></pre>', esc_html( self::command( self::connector_name( home_url() ), $endpoint, $value ) ) );
-			printf( '<p>%s</p>', esc_html__( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.', 'steadhand' ) );
+			printf( '<p>%s</p>', esc_html__( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name. If Claude Code says the name already exists, remove that connector first with "claude mcp remove" and the name, or use another name.', 'steadhand' ) );
 		} else {
 			printf( '<p>%s</p>', esc_html__( 'The command cannot be shown safely for this username or address, so only the endpoint and the header value are shown here.', 'steadhand' ) );
 		}
@@ -450,13 +450,15 @@ final class AgentsScreen {
 	}
 
 	/**
-	 * The connector name of a site in Claude Code, built from the site's address, so that two sites give two connectors and neither hides
-	 * the other. The rule: the host (without one leading "www."), then ":port" if the URL has an explicit port, then the path; lowercased;
+	 * The connector name of a site in Claude Code, built from the site's address, so that two sites give two connectors with two names.
+	 * With one name, Claude Code refuses the second in the same scope, and uses only one of the two across scopes. The rule: the host (without one leading "www."), then ":port" if the URL has an explicit port, then the path; lowercased;
 	 * every run of characters outside a-z and 0-9 becomes one "-"; the ends are trimmed of "-". The name is "steadhand-" and that part,
 	 * capped at 64 characters with any trailing "-" removed. A URL with no host, or no part left after the rule, gives "steadhand".
 	 *
 	 * The result always matches /\A[a-z0-9-]+\z/, so it is safe to print inside the shell command. This is a pure function: it makes no
 	 * WordPress call. The caller passes the site's home URL.
+	 *
+	 * @internal Public for the tests. Not an extension point.
 	 *
 	 * @param string $home The site's home URL.
 	 * @return string
@@ -558,7 +560,7 @@ final class AgentsScreen {
 		echo '<h4>' . esc_html__( 'Claude Code', 'steadhand' ) . '</h4>';
 		if ( self::command_is_safe( $agent->user_login, $endpoint ) ) {
 			printf( '<pre><code>%s</code></pre>', esc_html( self::command( self::connector_name( home_url() ), $endpoint, 'BASE64_OF_USERNAME_AND_PASSWORD' ) ) );
-			printf( '<p>%s</p>', esc_html__( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.', 'steadhand' ) );
+			printf( '<p>%s</p>', esc_html__( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name. If Claude Code says the name already exists, remove that connector first with "claude mcp remove" and the name, or use another name.', 'steadhand' ) );
 			printf( '<p>%s</p>', esc_html__( 'The value is the Base64 encoding of username:application-password: the username, a colon, and the Application Password. The one-time panel shown when a connection is added gives the finished command.', 'steadhand' ) );
 		} else {
 			printf( '<p>%s</p>', esc_html__( 'The command cannot be shown safely for this username or address, so it is not printed here. Connect the client with the endpoint and the header described below.', 'steadhand' ) );

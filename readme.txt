@@ -130,7 +130,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 == Changelog ==
 
 = Unreleased =
-* Changed: the Agents screen's Claude Code command names the connector after the site's address (for example steadhand-example-com), so two sites connected to one client get two connectors. The local bin/create-agent.sh prints the name steadhand-local.
+* Changed: the Agents screen's Claude Code command names the connector after the site's address (for example steadhand-example-com), so two sites connected to one client get two connectors. The local bin/create-agent.sh prints the name steadhand-local. A connector already added as steadhand keeps working; one added with the new command has the new name in its tool names.
 * Security: a draft, pending or auto-draft post that WordPress may publish with a Customizer change needs steadhand_publish, not only steadhand_write_drafts, to be updated, trashed or restored. That covers a post that a Customizer changeset marks or lists for publishing, and, while more than 100 unpublished changesets exist, every draft, pending or auto-draft post. A draft, pending or auto-draft child page that is such a post counts as live for its parent's address, so changing the parent's slug, trashing it or restoring it needs steadhand_publish too. WordPress may publish such a post with the Customizer changeset, with no person opening it.
 * Security: the live-children check refuses when the database read of a page's children fails or does not run. Before, a failed read was taken as "no children". The two Customizer reads above refuse in the same cases.
 
