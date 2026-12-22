@@ -1147,6 +1147,30 @@ final class AdminUndoTest extends PostWriteTestCase {
 		$this->assert_nothing_changed( $before, $post, $entry );
 	}
 
+	public function test_an_undo_is_refused_when_the_edit_lock_cannot_be_read(): void {
+		global $wpdb;
+
+		$post   = $this->text_fixture();
+		$entry  = $this->agent_text_change( $post, array( 'title' => 'Agent title' ) );
+		$before = $this->text_of_post( $post );
+
+		// The checked read of the lock is made to fail; nothing else is touched.
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$rewrite           = static function ( $query ) {
+			return str_contains( (string) $query, 'steadhand:edit_lock' ) ? 'SELECT steadhand_missing_column FROM steadhand_missing_table' : $query;
+		};
+
+		wp_set_current_user( $this->admin_id() );
+		add_filter( 'query', $rewrite );
+		try {
+			$this->assertSame( 'locked', $this->code_of( $this->submit_undo( $entry ) ) );
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+		}
+		$this->assert_nothing_changed( $before, $post, $entry );
+	}
+
 	public function test_an_undo_is_allowed_when_the_edit_lock_has_expired(): void {
 		$post  = $this->text_fixture();
 		$entry = $this->agent_text_change( $post, array( 'title' => 'Agent title' ) );
