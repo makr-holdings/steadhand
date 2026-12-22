@@ -571,6 +571,504 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$this->assertSame( $before, $this->state( $parent ) );
 	}
 
+	/**
+	 * A publisher agent trashes its own draft parent while a page is published under it, then restores it. The restore lock asks
+	 * steadhand_publish on the agent's own trash (PostWriter::restore_locked()), so the restore goes through: the slug comes back and
+	 * the child keeps its status, slug and parent. Before the fix the lock asked the native publish_post check, which MetaCaps refuses
+	 * for every trashed post, so this restore was always refused.
+	 */
+	public function test_a_publisher_restores_its_own_trashed_draft_parent_with_a_published_child(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$child_before = (array) get_post( $child );
+		$this->assertIsArray( $this->trash( $parent ), 'The publisher trashes its own draft parent.' );
+
+		$result = $this->restore( $parent );
+
+		$this->assertIsArray( $result, 'The publisher restores its own trash, so the restore is not refused.' );
+		$this->assertSame( 'draft', $this->status_of( $parent ) );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name, 'The slug comes back.' );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+
+		$child_after = (array) get_post( $child );
+		foreach ( array( 'post_status', 'post_name', 'post_parent', 'post_title', 'post_modified' ) as $field ) {
+			$this->assertSame( $child_before[ $field ], $child_after[ $field ], "The child's $field is unchanged." );
+		}
+	}
+
+	/**
+	 * A publisher agent trashes a published parent with a published child, then restores it: it comes back published, with its slug
+	 * and the child's address, and the child is unchanged.
+	 */
+	public function test_a_publisher_restores_its_own_trashed_published_parent_with_a_published_child(): void {
+		$parent = $this->page( 'publish', 'live-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ), 'The publisher trashes its own published parent.' );
+
+		$result = $this->restore( $parent );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertSame( 'publish', $this->status_of( $parent ) );
+		$this->assertSame( 'live-parent', (string) get_post( $parent )->post_name );
+		$this->assertSame( 'publish', $this->status_of( $child ) );
+		$this->assertSame( 'kid', (string) get_post( $child )->post_name );
+		$this->assertSame( $parent, (int) get_post( $child )->post_parent );
+		$this->assert_serves( '/live-parent/kid/', $child );
+	}
+
+	/**
+	 * An agent without steadhand_publish trashes its own childless draft page, then an administrator publishes a child under it. The
+	 * restore is still refused with the live-children code, over MCP and through the ability, and the page stays in the trash.
+	 */
+	public function test_a_non_publisher_is_still_refused_the_restore_of_its_own_trash_with_a_published_child(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$agent  = $this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$this->page( 'publish', 'kid', $parent );
+		$state = $this->state( $parent );
+
+		$this->assert_refused_over_mcp( $this->tool_result( self::RESTORE_TOOL, array( 'id' => $parent ) ) );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'], 'The MCP refusal is logged as blocked.' );
+		$this->assert_refused( $this->restore( $parent ), self::CODE, self::REFUSED );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'], 'The ability refusal is logged as blocked.' );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ), 'The refused restores change nothing.' );
+	}
+
+	/**
+	 * A publisher trashes a draft parent with a published child, then loses steadhand_publish before the restore. The restore is refused
+	 * with the live-children code, and the page stays in the trash.
+	 */
+	public function test_losing_steadhand_publish_between_trash_and_restore_refuses_the_restore(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		$agent = $this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+
+		get_userdata( $agent )->add_cap( Capabilities::PUBLISH, false );
+		wp_set_current_user( 0 );
+		wp_set_current_user( $agent );
+		$state = $this->state( $parent );
+
+		$this->assert_refused( $this->restore( $parent ), self::CODE, self::REFUSED );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ) );
+	}
+
+	/**
+	 * Makes Steadhand's slug check unable to verify a slug, for every call until the filter is removed: each wp_unique_post_slug() call
+	 * removes every filter on that hook, which takes Steadhand's recorder of core's answers with it, so the answer is unverified. That is
+	 * a plugin that strips the slug filters, and it is the same outcome as a failed read of the posts table for the check. The filter
+	 * puts itself back, so the strip lasts across the pre-write check and the write. Call remove_all_filters( 'wp_unique_post_slug' ) to end it.
+	 */
+	private function strip_slug_checks(): void {
+		$strip = static function ( string $slug ) use ( &$strip ): string {
+			remove_all_filters( 'wp_unique_post_slug' );
+			add_filter( 'wp_unique_post_slug', $strip, 1, 4 );
+
+			return $slug;
+		};
+		$this->on( 'wp_unique_post_slug', $strip, 1, 4 );
+	}
+
+	/**
+	 * A publisher restores a draft parent with a published child while the slug check cannot be verified. Keeping the slug would need
+	 * that check, so the restore would leave the page with no slug and break the child's address. It is refused before anything is
+	 * written: the page stays in the trash with its markers, the child's address is unchanged, and a second restore with working reads
+	 * succeeds.
+	 */
+	public function test_a_publisher_restore_with_a_live_child_whose_slug_cannot_be_checked_is_refused_and_nothing_is_written(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$agent  = $this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$state  = $this->state( $parent );
+		$before = get_permalink( $child );
+
+		$this->strip_slug_checks();
+		$this->assert_refused( $this->restore( $parent ), 'steadhand_update_failed' );
+		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The pre-check refusal is logged as error.' );
+
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ), 'The refused restore changes no field and keeps the trash markers.' );
+		$this->assertSame( $before, get_permalink( $child ), 'The child keeps its address.' );
+
+		remove_all_filters( 'wp_unique_post_slug' );
+		$result = $this->restore( $parent );
+		$this->assertIsArray( $result, 'With the check working again, the same restore succeeds.' );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * Control: the same unverifiable slug on a page with no live child keeps the existing behaviour. The restore goes through, the
+	 * page comes back with no slug, and the warning says so.
+	 */
+	public function test_a_publisher_restore_with_no_live_child_and_an_unverifiable_slug_keeps_the_existing_empty_slug_warning(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+
+		$this->strip_slug_checks();
+		$result = $this->restore( $parent );
+		remove_all_filters( 'wp_unique_post_slug' );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( '', $result['slug'] );
+		clean_post_cache( $parent );
+		$this->assertSame( '', (string) get_post( $parent )->post_name );
+		$this->assertCount( 1, $result['warnings'] );
+		$this->assertStringContainsString( 'was not kept, so the post has no slug', $result['warnings'][0] );
+	}
+
+	/**
+	 * A publisher restores a draft parent with a published child after another page has taken its slug. The restore keeps the rule for a
+	 * taken slug: the parent comes back as a draft with the suffixed slug, the call succeeds, and the warning says the slug was saved as
+	 * the suffixed one. The child's address follows the parent's new slug; this is the behaviour as it is, not a change to it.
+	 */
+	public function test_a_publisher_restore_with_a_live_child_whose_slug_was_taken_meanwhile_gets_the_suffixed_slug(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$this->page( 'publish', 'draft-parent' );
+
+		$result = $this->restore( $parent );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'draft', $result['status'] );
+		$this->assertSame( 'draft-parent-2', $result['slug'] );
+		$this->assertSame( 'draft-parent-2', (string) get_post( $parent )->post_name );
+		$this->assertCount( 1, $result['warnings'] );
+		$this->assertStringContainsString( 'The slug was saved as', $result['warnings'][0] );
+		$this->assertSame( 'publish', $this->status_of( $child ) );
+		$this->assertSame( 'kid', (string) get_post( $child )->post_name, 'The child itself is unchanged.' );
+	}
+
+	/**
+	 * A publisher cannot restore a page with a live child that someone else trashed. The own-trash check refuses it with the generic
+	 * refusal, and the page stays in the trash. The writer refuses it the same way.
+	 */
+	public function test_a_publisher_cannot_restore_a_page_with_a_live_child_that_someone_else_trashed(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		wp_set_current_user( $this->admin_id() );
+		wp_trash_post( $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$state = $this->state( $parent );
+
+		$this->assert_generic( $this->restore( $parent ) );
+		$this->assert_generic(
+			$this->in_write( static fn(): mixed => PostWriter::untrash( $parent, 'draft', static fn(): bool => true ), Capabilities::TRASH )
+		);
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$this->assertSame( $state, $this->state( $parent ), 'Nothing changes.' );
+	}
+
+	/** The marker of Steadhand's verifying read of the held slug (PostWriter::slug_taken()). */
+	private const HELD_READ = '/* steadhand:held_slug */';
+
+	/**
+	 * Runs $work and returns how many held-slug reads it made. The reads whose 1-based number is in $blank are blanked by the query
+	 * filter: query() returns false at once, with no error, as for an empty statement. Error suppression and $wpdb->last_error are
+	 * restored afterwards.
+	 *
+	 * @param int[]    $blank Numbers of the reads to blank.
+	 * @param callable $work  The code to run.
+	 * @return int
+	 */
+	private function count_held_reads( array $blank, callable $work ): int {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$seen              = 0;
+		$rewrite           = static function ( $query ) use ( $blank, &$seen ) {
+			if ( ! str_contains( (string) $query, self::HELD_READ ) ) {
+				return $query;
+			}
+
+			++$seen;
+
+			return in_array( $seen, $blank, true ) ? '' : $query;
+		};
+
+		add_filter( 'query', $rewrite );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+
+		return $seen;
+	}
+
+	/**
+	 * The number of held-slug reads one restore makes: the pre-check makes as many as the write does, so the count of a restore that
+	 * is not blanked is twice that. A childless control page is restored for the count.
+	 *
+	 * @return int
+	 */
+	private function held_reads_per_restore(): int {
+		$control = $this->page( 'draft', 'restore-count' );
+		$this->assertIsArray( $this->trash( $control ), 'The control is trashed.' );
+
+		$total = $this->count_held_reads( array(), fn() => $this->restore( $control ) );
+		$this->assertGreaterThan( 0, $total, 'The restore makes held-slug reads, or the test checks nothing.' );
+		$this->assertSame( 0, $total % 2, 'The pre-check and the write make the same number of reads.' );
+
+		return intdiv( $total, 2 );
+	}
+
+	/**
+	 * Stores an option value in the options table only, so the object cache keeps the value it had (as TrashOptionsFreshTest does).
+	 *
+	 * @param string $name  Option name.
+	 * @param string $value Value.
+	 */
+	private function stored_behind_cache( string $name, string $value ): void {
+		global $wpdb;
+
+		$wpdb->replace( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A change made behind the cache, on purpose.
+			$wpdb->options,
+			array(
+				'option_name'  => $name,
+				'option_value' => $value,
+				'autoload'     => 'yes',
+			)
+		);
+	}
+
+	/**
+	 * A publisher restores a draft parent with a published child, and the slug the write stores is lost: the first held-slug read of the
+	 * write is blanked, after the pre-check has passed. The backstop reports steadhand_update_partial. The page is restored as a draft with
+	 * no slug, its child is unchanged, and the call is logged with the result the change log gives a partial error.
+	 */
+	public function test_a_slug_lost_during_the_write_with_a_live_child_is_a_partial_error_and_the_page_stays_restored(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$agent  = $this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$per_restore = $this->held_reads_per_restore();
+
+		$out   = null;
+		$count = $this->count_held_reads(
+			array( $per_restore + 1 ),
+			function () use ( &$out, $parent ): void {
+				$out = $this->restore( $parent );
+			}
+		);
+
+		$this->assertSame( 2 * $per_restore, $count, 'The pre-check and the write both ran.' );
+		$this->assert_refused( $out, 'steadhand_update_partial' );
+		$this->assertSame( 'draft', $this->status_of( $parent ), 'The page is restored, not put back in the trash.' );
+		clean_post_cache( $parent );
+		$this->assertSame( '', (string) get_post( $parent )->post_name, 'The page has no slug.' );
+		$this->assertSame( 'publish', $this->status_of( $child ) );
+		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The partial error is logged as error.' );
+	}
+
+	/**
+	 * A publisher restores a live parent with a published child. A plugin lowers the restore to pending, so the pre-check, which covers
+	 * only the draft-like statuses, is not made. The write's slug is then lost (its first held-slug read is blanked), and the backstop
+	 * reports steadhand_update_partial, with the page left pending and without a slug.
+	 */
+	public function test_a_live_restore_lowered_to_pending_whose_slug_is_lost_is_a_partial_error(): void {
+		$parent = $this->page( 'publish', 'live-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( $parent ): array {
+				if ( (int) ( $postarr['ID'] ?? 0 ) === $parent && 'publish' === ( $data['post_status'] ?? '' ) ) {
+					$data['post_status'] = 'pending';
+				}
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$out = null;
+		$this->count_held_reads(
+			array( 1 ),
+			function () use ( &$out, $parent ): void {
+				$out = $this->restore( $parent );
+			}
+		);
+
+		$this->assert_refused( $out, 'steadhand_update_partial' );
+		$this->assertSame( 'pending', $this->status_of( $parent ) );
+		clean_post_cache( $parent );
+		$this->assertSame( '', (string) get_post( $parent )->post_name, 'The page has no slug.' );
+		$this->assertSame( 'publish', $this->status_of( $child ) );
+	}
+
+	/**
+	 * Control for the backstop: a publisher restores a draft page with no child, and the same slug loss happens. Nothing is refused and
+	 * nothing is partial: the restore succeeds with no slug, and the warning says so, as it did before the backstop.
+	 */
+	public function test_a_slug_lost_during_the_write_with_no_live_child_still_succeeds_with_the_warning(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$per_restore = $this->held_reads_per_restore();
+
+		$out = null;
+		$this->count_held_reads(
+			array( $per_restore + 1 ),
+			function () use ( &$out, $parent ): void {
+				$out = $this->restore( $parent );
+			}
+		);
+
+		$this->assertIsArray( $out, 'Without a live child the restore is not partial.' );
+		$this->assertSame( '', $out['slug'] );
+		$this->assertCount( 1, $out['warnings'] );
+		$this->assertStringContainsString( 'was not kept, so the post has no slug', $out['warnings'][0] );
+	}
+
+	/**
+	 * A publisher's live restore of a published parent with a published child keeps its desired slug and the child's address, even when
+	 * the slug check cannot be verified. The slug guard holds only draft-like statuses, so the live restore is not checked by the
+	 * pre-check. This pins that condition: without it the live restore would be refused.
+	 */
+	public function test_a_live_restore_with_a_live_child_keeps_its_slug_even_when_the_slug_check_cannot_verify_it(): void {
+		$parent = $this->page( 'publish', 'live-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+
+		$this->strip_slug_checks();
+		$result = $this->restore( $parent );
+		remove_all_filters( 'wp_unique_post_slug' );
+
+		$this->assertIsArray( $result, 'A live restore is not refused by the slug check.' );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertSame( 'live-parent', (string) get_post( $parent )->post_name );
+		$this->assertSame( array(), $result['warnings'] );
+		$this->assert_serves( '/live-parent/kid/', $child );
+	}
+
+	/**
+	 * The pre-check reloads the trash-rule options before its walk. The attachment-pages setting is changed behind the cache: the cache
+	 * says it is off, the table says it is on. With it on, the attachment child is live, so the walk refuses the restore. The check is
+	 * reached only because the first held-slug read is blanked. Without the reload, the stale value would let the restore through.
+	 */
+	public function test_the_pre_check_reloads_the_options_before_it_walks(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		wp_insert_attachment(
+			array(
+				'post_type'      => 'attachment',
+				'post_status'    => 'inherit',
+				'post_mime_type' => 'application/pdf',
+				'post_title'     => 'Spec',
+				'post_author'    => $this->admin_id(),
+				'post_parent'    => $parent,
+			),
+			false,
+			$parent
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		update_option( 'wp_attachment_pages_enabled', '0' );
+		$this->assertIsArray( $this->trash( $parent ), 'With attachment pages off the attachment is not live, so the trash goes through.' );
+		get_option( 'wp_attachment_pages_enabled' );
+		$this->stored_behind_cache( 'wp_attachment_pages_enabled', '1' );
+		$state = $this->state( $parent );
+
+		$out = null;
+		$this->count_held_reads(
+			array( 1 ),
+			function () use ( &$out, $parent ): void {
+				$out = $this->restore( $parent );
+			}
+		);
+
+		$this->assert_refused( $out, 'steadhand_update_failed' );
+		$this->assertSame( $state, $this->state( $parent ), 'The refused restore changes nothing.' );
+	}
+
 	// ----------------------------------------------------------------------------------------------------------------------
 	// the writer, directly
 	// ----------------------------------------------------------------------------------------------------------------------
