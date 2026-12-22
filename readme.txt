@@ -136,6 +136,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 * Security: a draft, pending or auto-draft post's slug now holds when the database read behind the slug rule fails. Before, a failed read was taken as "the slug is free", so a draft could keep a slug a published post uses. A save of a live status is not changed.
 * Security: the edit lock refuses a write when Steadhand cannot read the lock from the database. Before, a failed read was taken as no lock, so a write could go through over a post someone was editing. The lock is now also read directly from the database, and a lock held by another user in either read blocks. A lock hidden by a get_post_metadata filter or a stale cache is now seen, so a plugin that hides the lock meta no longer exempts agents. The administrator's undo refuses in the same cases.
 * Changed: the slug warning for a taken slug now also says that Steadhand could not check it.
+* Fixed: restore-post no longer refuses an agent that holds steadhand_publish when the restored page has a live child. It is refused, as before, without steadhand_publish. A restore to draft or pending that cannot check the page's slug while it has a published child is refused before the write and the page stays in the trash; if the slug is lost during the write, the call says an administrator should set it.
 
 = 0.5.8 =
 * Security: redaction now masks the values of sensitive keys in var_dump output, and a quoted value on the line after a sensitive key.
