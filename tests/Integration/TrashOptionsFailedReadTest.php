@@ -960,6 +960,8 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 			array( $post, null ),
 			array( $post, -3 ),
 			array( $post, array( 1 ) ),
+			array( array( 1 ), $post ),
+			array( '', $post ),
 		);
 		foreach ( $lists as $list ) {
 			$this->with_stored_sticky_hidden(
@@ -969,6 +971,14 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 				}
 			);
 		}
+
+		// A stored value with a space before it is decoded as core decodes it: trimmed first.
+		$this->with_stored_sticky_hidden(
+			' ' . serialize( array( $post ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture.
+			function () use ( $post ): void {
+				$this->assertSame( 'sticky', TrashRules::blocker( $post ), 'A leading space does not hide the list.' );
+			}
+		);
 
 		$this->with_stored_sticky_hidden(
 			serialize( array( $post, '' ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture.
@@ -1031,7 +1041,7 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 		$this->assertSame( 0, TrashOptionsWakeupProbe::$wakeups, 'The stored object is not instantiated, so __wakeup() does not run.' );
 	}
 
-	public function test_an_attachment_row_with_a_trailing_space_name_is_read_under_the_canonical_name(): void {
+	public function test_an_option_row_with_a_trailing_space_name_is_read_under_the_canonical_name(): void {
 		$page = $this->draft_page();
 
 		$this->with_stored_rows(

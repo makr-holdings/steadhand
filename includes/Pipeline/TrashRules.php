@@ -467,7 +467,7 @@ final class TrashRules {
 	 * list of values its rows hold, one string per row in row order (a NULL value is read as ''). An option with no row is absent from the
 	 * map, which is not a failure: get_option() gives its default for it.
 	 *
-	 * Option names compare case-insensitively, as MySQL's IN does and as core's own read does, so a row whose name differs only in case is
+	 * Option names are trimmed and compare case-insensitively, as MySQL's IN does and as core's own read does, so a row whose name differs only in case is
 	 * read under the canonical name. More than one row for a name is not a failure: every row is kept, and each one counts (see blocker()).
 	 *
 	 * Null when the read did not run cleanly, or when a row does not have the shape of an option row: both columns, an option_name that is
@@ -591,15 +591,15 @@ final class TrashRules {
 
 	/**
 	 * Whether any stored wp_attachment_pages_enabled row turns attachment pages on, read as core reads it: the decoded value's truth.
-	 * Off are '', '0', 'i:0;', 'b:0;', 'd:0;', 'a:0:{}', 'N;' and 's:1:"0";' (and NULL, which is read as ''). An object is on, because it
-	 * is not a value core can turn into a plain off. A missing row is off from that source.
+	 * Off are '', '0', 'i:0;', 'b:0;', 'd:0;', 'a:0:{}', 'N;' and 's:1:"0";' (and NULL, which is read as ''). An object is on, as
+	 * every object is true. A missing row is off from that source.
 	 *
 	 * @param array<string, string[]> $stored Rows from stored_options().
 	 */
 	private static function attachments_on_stored( array $stored ): bool {
 		foreach ( $stored['wp_attachment_pages_enabled'] ?? array() as $raw ) {
 			$value = self::decode_stored( $raw );
-			if ( is_object( $value ) || (bool) $value ) {
+			if ( (bool) $value ) {
 				return true;
 			}
 		}
