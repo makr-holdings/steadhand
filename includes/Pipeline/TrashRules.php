@@ -234,12 +234,17 @@ final class TrashRules {
 	 * A direct query is used, not WP_Query, so no filter of another plugin can hide a row. The walk stops at the first live node. A walk that
 	 * would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. Reads only.
 	 *
+	 * When a read of a level's children fails, the walk returns true: a failed read is treated as a live child, and the caller refuses.
+	 * A read fails when query() returns false or sets an error, not only on an SQL error: query() also returns false, with no error
+	 * set, when a filter blanks the statement or the connection is not ready, and get_results() would then return an earlier query's
+	 * rows or an empty list (see checked_rows() and children_rows()).
+	 *
 	 * A draft, pending or auto-draft child that is a Customizer stub counts as live too (MetaCaps::is_customizer_stub()). The
 	 * unpublished changesets' list is read once per call, and the markers of each level's draft-like children in one query, so
 	 * the walk does not query per descendant.
 	 *
 	 * @param \WP_Post $post The post.
-	 * @return bool True when a live descendant exists, or when the tree is too large to check.
+	 * @return bool True when a live descendant exists, when the tree is too large to check, or when a read failed.
 	 */
 	public static function has_live_children( \WP_Post $post ): bool {
 		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
@@ -314,6 +319,9 @@ final class TrashRules {
 	 * The children of the given parents, of any type except revisions: ID, post type and status, at most $limit rows, in ID order. Read
 	 * from the table itself, uncached, so a post cached by an earlier call is not used.
 	 *
+	 * A failed read returns null, never an empty list: the read goes through checked_rows(), which checks query()'s return value and
+	 * last_error, because get_results() would return an earlier query's rows, or an empty list, on a failure that sets no error.
+	 *
 	 * @param int[] $parents The parent IDs, at most CHUNK of them.
 	 * @param int   $limit   The most rows to return. At least 1.
 	 * @return array<int, array{ID: string, post_type: string, post_status: string}>|null The rows, or null when the query failed.
@@ -324,12 +332,36 @@ final class TrashRules {
 		$placeholders = implode( ',', array_fill( 0, count( $parents ), '%d' ) );
 		$sql          = "SELECT ID, post_type, post_status FROM {$wpdb->posts} WHERE post_parent IN ($placeholders) AND post_type <> %s ORDER BY ID LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per parent ID.
 
-		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The walk reads the table itself, so no filter or cache can hide a child; only three columns are read.
-			$wpdb->prepare( $sql, ...array_merge( array_map( 'intval', $parents ), array( 'revision', $limit ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and one %d placeholder per parent ID; every value goes through prepare().
-			ARRAY_A
+		// The walk reads the table itself, so no filter or cache can hide a child; only three columns are read.
+		return self::checked_rows(
+			$wpdb->prepare( $sql, ...array_merge( array_map( 'intval', $parents ), array( 'revision', $limit ) ) ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and one %d placeholder per parent ID; every value goes through prepare().
 		);
+	}
 
-		return is_array( $rows ) ? $rows : null;
+	/**
+	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
+	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
+	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
+	 * cannot be re-opened. On those paths get_results() returns the rows of an earlier query, or an empty list, and would read as "no
+	 * children". So a read is clean only when query() did not return false, last_error is empty, and last_result is an array.
+	 *
+	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
+	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
+	 */
+	private static function checked_rows( mixed $prepared ): ?array {
+		global $wpdb;
+
+		if ( ! is_string( $prepared ) || '' === $prepared ) {
+			return null;
+		}
+
+		$wpdb->last_error = '';
+		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
+		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
+			return null;
+		}
+
+		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**

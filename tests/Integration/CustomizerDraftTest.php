@@ -989,6 +989,79 @@ final class CustomizerDraftTest extends TrashTestCase {
 	}
 
 	/**
+	 * Runs $work while every query that contains $needle is blanked by the query filter: query() then returns false at once, with no
+	 * error set. Error suppression and $wpdb->last_error are restored afterwards.
+	 *
+	 * @param string   $needle The text a blanked query contains.
+	 * @param callable $work   The code to run.
+	 */
+	private function with_blanked_query( string $needle, callable $work ): void {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$blank             = static function ( $query ) use ( $needle ) {
+			return str_contains( (string) $query, $needle ) ? '' : $query;
+		};
+
+		add_filter( 'query', $blank );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $blank );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+	}
+
+	/**
+	 * A blanked changeset read, with no error set, must not look like "nothing is listed": the list is null and the draft-only agent is
+	 * refused.
+	 */
+	public function test_a_draft_is_refused_when_the_changeset_read_is_blanked(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+
+		$this->draft_only();
+		$this->assertSame( array(), MetaCaps::listed_stub_ids(), 'Control: with the read working, nothing is listed.' );
+
+		$this->with_blanked_query(
+			'ORDER BY post_modified_gmt DESC',
+			function () use ( $post ): void {
+				$this->assertNull( MetaCaps::listed_stub_ids(), 'A blanked read returns null, not the rows of an earlier query.' );
+				$this->assert_draft_only_refused( $post );
+			}
+		);
+	}
+
+	/**
+	 * A blanked marker read, with no error set, makes the post a stub, and the draft-only agent is refused.
+	 */
+	public function test_a_draft_is_refused_when_the_marker_read_is_blanked(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::PARAGRAPH,
+			)
+		);
+
+		$this->draft_only();
+		$this->assertFalse( MetaCaps::is_customizer_stub( $post ), 'Control: with the read working, an ordinary draft is not a stub.' );
+
+		$this->with_blanked_query(
+			'SELECT DISTINCT post_id FROM',
+			function () use ( $post ): void {
+				$this->assertTrue( MetaCaps::is_customizer_stub( $post ), 'A blanked marker read makes the post a stub.' );
+				$this->assert_draft_only_refused( $post );
+			}
+		);
+	}
+
+	/**
 	 * A failed changeset read must not look like "nothing is listed". The draft is ordinary, so the control passes with the read working.
 	 */
 	public function test_a_draft_is_refused_when_the_changeset_read_fails(): void {

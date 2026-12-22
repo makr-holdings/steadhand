@@ -194,20 +194,19 @@ final class MetaCaps {
 	public static function listed_stub_ids(): ?array {
 		global $wpdb;
 
-		$wpdb->last_error = '';
-		$rows             = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A changeset's listed posts must be read from the table, uncached, at each check.
+		// A changeset's listed posts must be read from the table, uncached, at each check.
+		$rows = self::checked_rows(
 			$wpdb->prepare(
 				"SELECT ID, post_content FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN (%s, %s) ORDER BY post_modified_gmt DESC, ID DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; every value goes through prepare().
 				'customize_changeset',
 				'publish',
 				'trash',
 				self::MAX_CHANGESETS + 1
-			),
-			ARRAY_A
+			)
 		);
 
-		// A failed query returns no rows, which would look like "nothing is listed". Only a clean read may say that.
-		if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) || count( $rows ) > self::MAX_CHANGESETS ) {
+		// A failed read returns null, which would otherwise look like "nothing is listed". Only a clean read may say that.
+		if ( null === $rows || count( $rows ) > self::MAX_CHANGESETS ) {
 			return null;
 		}
 
@@ -239,8 +238,9 @@ final class MetaCaps {
 	}
 
 	/**
-	 * Which of the given posts carry the Customizer marker, read in one checked query. Null when the query fails, so a caller
-	 * treats every given post as a stub.
+	 * Which of the given posts carry the Customizer marker, read in one query through checked_rows(), so a read that does not run
+	 * cleanly (a failed query, or one that query() returns false for with no error set) gives null. A caller then treats every
+	 * given post as a stub.
 	 *
 	 * @param int[] $post_ids At least one positive ID.
 	 * @return int[]|null
@@ -250,19 +250,46 @@ final class MetaCaps {
 
 		$placeholders = implode( ',', array_fill( 0, count( $post_ids ), '%d' ) );
 
-		$wpdb->last_error = '';
-		$marked           = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The marker is read from the table, uncached, for the posts a check is about.
+		// The marker is read from the table, uncached, for the posts a check is about. Its first column is the post ID.
+		$rows = self::checked_rows(
 			$wpdb->prepare(
 				"SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per ID.
 				...array_merge( array( self::CUSTOMIZER_MARKER ), $post_ids )
 			)
 		);
 
-		if ( '' !== (string) $wpdb->last_error || ! is_array( $marked ) ) {
+		if ( null === $rows ) {
 			return null;
 		}
 
-		return array_map( 'intval', $marked );
+		return array_map( static fn( array $row ): int => (int) reset( $row ), $rows );
+	}
+
+	/**
+	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
+	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
+	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
+	 * cannot be re-opened. On those paths get_results() and get_col() return the rows of an earlier query, or an empty list, and would
+	 * read as "nothing listed" or "no marker". So a read is clean only when query() did not return false, last_error is empty, and
+	 * last_result is an array.
+	 *
+	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
+	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
+	 */
+	private static function checked_rows( mixed $prepared ): ?array {
+		global $wpdb;
+
+		if ( ! is_string( $prepared ) || '' === $prepared ) {
+			return null;
+		}
+
+		$wpdb->last_error = '';
+		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
+		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
+			return null;
+		}
+
+		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**
