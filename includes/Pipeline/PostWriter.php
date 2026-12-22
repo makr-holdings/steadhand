@@ -2125,17 +2125,21 @@ final class PostWriter {
 	 * may have none, and WordPress gives a slug when it is published).
 	 *
 	 * Core's reads can fail. wp_unique_post_slug() reads with get_var(), and a failed read is null, which core takes as "the slug is
-	 * free". So the answer core computed for each call of the settling pass is verified with Steadhand's own read (slug_taken()). The
-	 * answer is the one core's own call computed, matched to that call's arguments (core_unique_slug()), so a callback that calls
-	 * wp_unique_post_slug() itself, and other plugins' slug filters, cannot make Steadhand verify the wrong answer. Those filters still
-	 * apply as before. A call with no answer recorded is verified only when pre_wp_unique_post_slug returned an override, so core did no
-	 * read. Any other call with no answer is unverified, and the candidate is refused. When the verifying read fails, or finds a post
-	 * that core's answer makes taken, or a call is unverified, the candidate is not stored: the post keeps the slug it has in the database
-	 * (unchanged_slug()), and a new post is stored with no slug. Otherwise the candidate is returned as it was before this check existed.
+	 * free". So each answer core computed for this call is verified with Steadhand's own read (slug_taken()). The answers are the ones
+	 * recorded for this call's own arguments (core_unique_slug()): every matching answer is verified, so a nested call from another
+	 * plugin's callback with different arguments is not verified in this call's place. Other plugins' slug filters still apply as before.
+	 * A call with no answer recorded is verified only when pre_wp_unique_post_slug returned an override, so core did no read. Any other
+	 * call with no answer, and any call during which a recorder was removed, is unverified, and the candidate is refused. When the
+	 * verifying read fails, or finds a post that core's answer makes taken, or a call is unverified, the candidate is not stored: the post
+	 * keeps the slug it has in the database (unchanged_slug()), and a new post is stored with no slug. Otherwise the candidate is returned
+	 * as it was before this check existed.
 	 *
-	 * Known limit: a callback that another plugin registered on wp_unique_post_slug at PHP_INT_MIN, before Steadhand's recorder, runs
-	 * before core's answer is recorded. Steadhand then verifies that plugin's value, not core's. If that value is a taken slug, the draft
-	 * keeps its stored slug (or has none). This fails safe. It differs from before this check only on such a site.
+	 * Known limits, both fail-safe in the way described:
+	 * - On a site where another plugin's callback is registered on wp_unique_post_slug at PHP_INT_MIN, before Steadhand's recorder, and
+	 *   changes the slug, Steadhand verifies that plugin's value, not core's. The draft may keep its stored slug where it would have taken
+	 *   the held one, and a failed read may go undetected there. It differs from before this check only on such a site.
+	 * - If a callback removes Steadhand's recorder during the call (for example by removing all wp_unique_post_slug filters), the call is
+	 *   unverified and the slug is not changed, even though the reads worked.
 	 *
 	 * One gap remains inside core, which Steadhand cannot reach. For a flat type, core calls get_post() between its first check and
 	 * its suffix loop, so a blanked read at that point can still make core's loop run without end. Steadhand flushes the result
@@ -2174,39 +2178,43 @@ final class PostWriter {
 	}
 
 	/**
-	 * Runs core's wp_unique_post_slug() for one call, and records core's own answer for that call before any other plugin's filter
-	 * changes it.
+	 * Runs core's wp_unique_post_slug() for one call, and records core's own answers for that call before any other plugin's filter
+	 * changes them.
 	 *
 	 * Two recorders are added for the call and removed in finally:
 	 * - on pre_wp_unique_post_slug, at PHP_INT_MAX, so that it sees the override that is final for the call. Core returns a non-null
 	 *   override without reading;
 	 * - on wp_unique_post_slug, at PHP_INT_MIN, so that it sees the slug core computed from its reads before any other callback changes
-	 *   it. Core runs this filter once, at the end of its function, with that slug as the first value.
-	 * A value is recorded only from a call whose arguments are this call's own: the slug asked for, the post's ID, the status (publish),
-	 * the type and the parent. Core can call wp_unique_post_slug() again from a callback that runs before its final filter (for example
-	 * on wp_unique_post_slug_is_bad_flat_slug), and such a nested call's answer must not be taken for this one. The first match is kept.
+	 *   it. Core runs this filter once per call, at the end of its function, with that slug as the first value.
+	 * Both match a call by its arguments: the slug asked for, the post's ID, the status (publish), the type and the parent. A callback
+	 * that another plugin registered on a wp_unique_post_slug_* filter can call wp_unique_post_slug() itself, before this call's final
+	 * filter runs. Such a nested call's answer does not match this call's answer, so it is not taken for it. A nested call with identical
+	 * arguments does match, so every matching answer is kept and each distinct non-empty one is verified. The recorders take their
+	 * arguments with defaults, so a caller that passes fewer arguments to the filter does not match and does not raise an error.
 	 *
-	 * Then the call is one of three cases:
-	 * - an answer was recorded: it is verified (slug_taken()). An empty answer has nothing to verify and is not recorded;
+	 * Then the call is one of these cases:
+	 * - a recorder was removed during the call (a callback removed the filters, for example with remove_all_filters()): the call is
+	 *   unverified, even if answers were recorded before the removal;
+	 * - answers were recorded: each distinct non-empty one is a check to verify (slug_taken()). An empty answer has nothing to verify;
 	 * - no answer, and the final pre_wp_unique_post_slug override was not null: core returned it without a read, so nothing to verify;
-	 * - no answer and no such override, because the recorders were removed or did not run: core read, but nothing can be verified for
-	 *   it. The call is recorded as unverified, and slug_taken() then refuses the held slug.
+	 * - no answer and no such override: core read, but nothing can be verified for the call. The call is recorded as unverified, and
+	 *   slug_taken() then refuses the held slug.
 	 *
 	 * The flush() before the call keeps a row left by an earlier read out of core's get_var() (see slug_taken()).
 	 *
-	 * @param string   $slug         The slug to make unique.
-	 * @param int      $target_id    The post's ID, or 0 for an insert.
-	 * @param string   $type         The post type core checks.
-	 * @param int      $checked_parent The parent core checks against.
-	 * @param int|null $own_parent   The post's parent for the own type of a hierarchical post (its check compares parents), or null.
-	 * @param array    $checks       The checks, a list of arrays with the keys slug (null when unverified), post_type and post_parent; this call's is appended.
+	 * @param string   $slug            The slug to make unique.
+	 * @param int      $target_id       The post's ID, or 0 for an insert.
+	 * @param string   $type            The post type core checks.
+	 * @param int      $checked_parent  The parent core checks against.
+	 * @param int|null $own_parent      The post's parent for the own type of a hierarchical post (its check compares parents), or null.
+	 * @param array    $checks          The checks, a list of arrays with the keys slug (null when unverified), post_type and post_parent; this call's are appended.
 	 * @return string What wp_unique_post_slug() returned, after the other filters.
 	 */
 	private static function core_unique_slug( string $slug, int $target_id, string $type, int $checked_parent, ?int $own_parent, array &$checks ): string {
 		global $wpdb;
 
 		$status   = 'publish';
-		$computed = null;
+		$answers  = array();
 		$override = null;
 		$pre_seen = false;
 
@@ -2215,7 +2223,7 @@ final class PostWriter {
 			return $asked === $slug && (int) $id === $target_id && $post_status === $status && $post_type === $type && (int) $parent_id === $checked_parent;
 		};
 
-		$pre_record = static function ( mixed $value, mixed $asked, mixed $id, mixed $post_status, mixed $post_type, mixed $parent_id ) use ( &$override, &$pre_seen, $asked_here ): mixed {
+		$pre_record = static function ( mixed $value, mixed $asked = null, mixed $id = null, mixed $post_status = null, mixed $post_type = null, mixed $parent_id = null ) use ( &$override, &$pre_seen, $asked_here ): mixed {
 			if ( ! $pre_seen && $asked_here( $asked, $id, $post_status, $post_type, $parent_id ) ) {
 				$pre_seen = true;
 				$override = $value;
@@ -2225,9 +2233,9 @@ final class PostWriter {
 		};
 
 		// Core's arguments to wp_unique_post_slug: the computed slug, then the post's ID, status, type and parent, then the slug asked for.
-		$record = static function ( mixed $value, mixed $id, mixed $post_status, mixed $post_type, mixed $parent_id, mixed $asked ) use ( &$computed, $asked_here ): mixed {
-			if ( null === $computed && $asked_here( $asked, $id, $post_status, $post_type, $parent_id ) ) {
-				$computed = (string) $value;
+		$record = static function ( mixed $value, mixed $id = null, mixed $post_status = null, mixed $post_type = null, mixed $parent_id = null, mixed $asked = null ) use ( &$answers, $asked_here ): mixed {
+			if ( $asked_here( $asked, $id, $post_status, $post_type, $parent_id ) ) {
+				$answers[] = (string) $value;
 			}
 
 			return $value;
@@ -2238,25 +2246,30 @@ final class PostWriter {
 		$wpdb->flush();
 		try {
 			$result = wp_unique_post_slug( $slug, $target_id, $status, $type, $checked_parent );
+			$intact = false !== has_filter( 'pre_wp_unique_post_slug', $pre_record ) && false !== has_filter( 'wp_unique_post_slug', $record );
 		} finally {
 			remove_filter( 'pre_wp_unique_post_slug', $pre_record, PHP_INT_MAX );
 			remove_filter( 'wp_unique_post_slug', $record, PHP_INT_MIN );
 		}
 
-		if ( null !== $computed ) {
-			if ( '' !== $computed ) {
-				$checks[] = array(
-					'slug'        => $computed,
-					'post_type'   => $type,
-					'post_parent' => $own_parent,
-				);
-			}
-		} elseif ( ! $pre_seen || null === $override ) {
+		if ( ! $intact || ( array() === $answers && ( ! $pre_seen || null === $override ) ) ) {
 			$checks[] = array(
 				'slug'        => null,
 				'post_type'   => $type,
 				'post_parent' => $own_parent,
 			);
+
+			return $result;
+		}
+
+		foreach ( array_values( array_unique( $answers ) ) as $answer ) {
+			if ( '' !== $answer ) {
+				$checks[] = array(
+					'slug'        => $answer,
+					'post_type'   => $type,
+					'post_parent' => $own_parent,
+				);
+			}
 		}
 
 		return $result;

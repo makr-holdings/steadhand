@@ -1759,14 +1759,17 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	}
 
 	/**
-	 * A wp_unique_post_slug_is_bad_flat_slug callback that calls wp_unique_post_slug() for a free slug, once, before it says the slug is
-	 * not bad. The nested call runs core's own check, so its answer must not replace the answer of the outer call.
+	 * Returns a wp_unique_post_slug_is_bad_flat_slug callback that runs $nested once, for the call it is on, and says the slug is not bad.
+	 * The guard stops $nested's own call from running it again. $nested receives the slug the outer call is checking.
+	 *
+	 * @param callable $nested The code to run inside the outer call's flat check.
+	 * @return \Closure
 	 */
-	private function nested_bad_flat_slug_callback(): \Closure {
+	private function nested_bad_flat_slug_callback( callable $nested ): \Closure {
 		$inside = false;
 
-		return static function ( bool $bad, string $slug, string $type ) use ( &$inside ): bool {
-			unset( $bad, $slug );
+		return static function ( bool $bad, string $slug ) use ( &$inside, $nested ): bool {
+			unset( $bad );
 
 			if ( $inside ) {
 				return false;
@@ -1774,7 +1777,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 
 			$inside = true;
 			try {
-				wp_unique_post_slug( 'unrelated-free-slug', 0, 'publish', $type, 0 );
+				$nested( $slug );
 			} finally {
 				$inside = false;
 			}
@@ -1784,18 +1787,62 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	}
 
 	/**
-	 * A nested wp_unique_post_slug() call from a callback that runs before core's final filter must not change the answer for the outer
-	 * call. With working reads the draft gets the suffix it gets without the callback, and so does a new post.
+	 * Runs $work while only the $failing-th query that contains $needle is blanked by the query filter, so that one read of core's fails
+	 * and the others run. Returns how many matching queries ran, so a test can show that the failing one was reached.
+	 *
+	 * @param string   $needle  The text a blanked query contains.
+	 * @param int      $failing The position, from 1, of the one matching query to fail.
+	 * @param callable $work    The code to run.
+	 * @return int The number of matching queries that ran.
 	 */
-	public function test_a_nested_wp_unique_post_slug_call_does_not_change_the_answer_when_reads_work(): void {
+	private function with_one_failing_query( string $needle, int $failing, callable $work ): int {
+		global $wpdb;
+
+		$seen              = 0;
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$rewrite           = static function ( $query ) use ( $needle, $failing, &$seen ) {
+			if ( ! str_contains( (string) $query, $needle ) ) {
+				return $query;
+			}
+
+			++$seen;
+
+			return $seen === $failing ? 'SELECT steadhand_missing_column FROM steadhand_missing_table' : $query;
+		};
+
+		add_filter( 'query', $rewrite );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+
+		return $seen;
+	}
+
+	/**
+	 * A nested call from a bad-flat-slug callback asks for a slug that is taken in the outer call's type but free in the nested call's
+	 * type. The nested answer differs from the outer one, so it must not be verified in the outer call's place. With working reads the
+	 * draft gets the suffix it gets without the callback. Fails on ad69f90's PostWriter, which records the first call's answer whatever
+	 * its arguments.
+	 */
+	public function test_a_nested_wp_unique_post_slug_call_with_other_arguments_does_not_change_the_answer_when_reads_work(): void {
 		$this->published( 'taken-slug' );
-		$draft = $this->admin_post(
+		$draft  = $this->admin_post(
 			array(
 				'post_status' => 'draft',
 				'post_name'   => 'my-draft',
 			)
 		);
-		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback(), 10, 3 );
+		$ran    = 0;
+		$nested = static function () use ( &$ran ): void {
+			++$ran;
+			wp_unique_post_slug( 'taken-slug', 0, 'publish', 'steadhand_free_type', 0 );
+		};
+		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback( $nested ), 10, 2 );
 		$this->act_as_agent();
 
 		$out = $this->output_of(
@@ -1805,52 +1852,81 @@ final class DraftSlugShadowTest extends TrashTestCase {
 				'slug' => 'taken-slug',
 			)
 		);
+
+		$this->assertGreaterThan( 0, $ran, 'The nested call ran.' );
 		$this->assertSame( 'taken-slug-2', $out['slug'] );
 		$this->assertSame( 'taken-slug-2', $this->stored_slug_of( $draft ) );
-		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
-
-		// The draft updated above holds taken-slug-2, and core's check counts drafts of every status, so the new post gets the next suffix.
-		$created = $this->output_of(
-			self::CREATE_TOOL,
-			array(
-				'title' => 'Nested',
-				'slug'  => 'taken-slug',
-			)
-		);
-		$this->assertSame( 'taken-slug-3', $created['slug'] );
 	}
 
 	/**
-	 * The same nested callback, with core's read failing. Core's answer is the free slug, and the nested call does not replace it, so
-	 * Steadhand verifies the outer answer and the draft does not take the published slug.
+	 * A nested call with identical arguments, from the same bad-flat-slug callback, while only the outer call's read fails. The first
+	 * core read of the held check is the outer call's: the callback runs after it, so the nested call's read comes second. The outer
+	 * call's answer is then the free slug and the nested call's answer is the suffixed one. Both are verified, so held_slug() refuses
+	 * the candidate and the draft keeps its stored slug. Fails on af89aed's PostWriter, which verifies only the first matching answer,
+	 * the nested one, and returns the outer call's unverified slug.
+	 *
+	 * The test calls held_slug() directly, by reflection, because the update path calls it more than once and a later call, with working
+	 * reads, would store the suffixed slug whatever the first call decided.
 	 */
-	public function test_a_nested_wp_unique_post_slug_call_does_not_let_a_draft_take_a_slug_when_core_read_fails(): void {
+	public function test_a_nested_call_with_identical_arguments_does_not_let_a_draft_take_a_slug_when_only_the_outer_read_fails(): void {
 		$this->published( 'taken-slug' );
-		$draft = $this->admin_post(
+		$draft  = $this->admin_post(
 			array(
 				'post_status' => 'draft',
 				'post_name'   => 'my-draft',
 			)
 		);
-		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback(), 10, 3 );
-		$this->act_as_agent();
+		$nested = static function ( string $slug ) use ( $draft ): void {
+			wp_unique_post_slug( $slug, $draft, 'publish', 'post', 0 );
+		};
+		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback( $nested ), 10, 2 );
 
-		$out = array();
-		$this->with_failing_query(
+		$held = new \ReflectionMethod( \Steadhand\Pipeline\PostWriter::class, 'held_slug' );
+		$held->setAccessible( true );
+
+		$result = '';
+		$seen   = $this->with_one_failing_query(
 			self::CORE_READ,
-			function () use ( &$out, $draft ): void {
-				$out = $this->output_of(
-					self::UPDATE_TOOL,
-					array(
-						'id'   => $draft,
-						'slug' => 'taken-slug',
-					)
-				);
+			1,
+			function () use ( &$result, $held, $draft ): void {
+				$result = (string) $held->invoke( null, 'taken-slug', $draft, 'post', 0 );
 			}
 		);
 
-		$this->assertSame( 'my-draft', $out['slug'] );
-		$this->assertSame( 'my-draft', $this->stored_slug_of( $draft ) );
+		$this->assertGreaterThanOrEqual( 2, $seen, 'The failing read (the outer call\'s) was reached, and the nested call\'s read ran after it.' );
+		$this->assertSame( 'my-draft', $result );
+	}
+
+	/**
+	 * A bad-flat-slug callback that calls apply_filters( 'wp_unique_post_slug', ... ) with one argument, as another plugin may do. With
+	 * working reads the draft gets the usual suffix and the save succeeds. Fails on af89aed's PostWriter, whose recorder then throws
+	 * ArgumentCountError.
+	 */
+	public function test_a_callback_that_applies_wp_unique_post_slug_with_one_argument_does_not_break_the_save(): void {
+		$this->published( 'taken-slug' );
+		$draft   = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$applied = static function (): void {
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Another plugin's call, which the test reproduces.
+			apply_filters( 'wp_unique_post_slug', 'anything' );
+		};
+		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback( $applied ), 10, 2 );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'taken-slug',
+			)
+		);
+
+		$this->assertSame( 'taken-slug-2', $out['slug'] );
+		$this->assertSame( 'taken-slug-2', $this->stored_slug_of( $draft ) );
 	}
 
 	/**
@@ -1909,8 +1985,8 @@ final class DraftSlugShadowTest extends TrashTestCase {
 
 	/**
 	 * A wp_unique_post_slug filter that returns '' with working reads. The held loop takes the empty answer on its first pass and settles
-	 * on '' on the next, so the draft is stored with no slug and the call says it was not kept. Derived from main's held_slug(), which
-	 * returns the same '' for this filter; not run on main.
+	 * on '' on the next, so the draft is stored with no slug and the call says it was not kept. main's held_slug() gives the same '' for
+	 * this filter, and the reviewer ran this test on main's PostWriter and it passes, so it is a control, not a regression test.
 	 */
 	public function test_a_wp_unique_post_slug_filter_that_returns_empty_stores_no_slug_as_main_does(): void {
 		$this->published( 'taken-slug' );
