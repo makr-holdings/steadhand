@@ -85,11 +85,13 @@ final class TrashRules {
 	 *
 	 * The reload is from the database, unless a persistent object cache is in use and another request has refilled 'alloptions' first.
 	 * In that case the value is a value another request read from the database, possibly just before this request's delete.
-	 * Cost: each call reloads the autoloaded options once, with a persistent object cache site-wide. Only the writer calls it: the
-	 * live-children walk, when PostWriter::locked() or PostWriter::restore_locked() is asked with $fresh, the restore's slug check
-	 * (PostWriter::restore_would_leave_no_slug()), and PostWriter::move_to_trash(), which calls it twice (before
-	 * its protected-page and sticky checks, and right before the write). The permission checks before a writer read the cached value,
-	 * and the writer's own check decides. A write that does not reach the walk or a trash check reloads nothing.
+	 * Cost: each call reloads the autoloaded options once, with a persistent object cache site-wide. Only the writer calls it, once per
+	 * walk that asks for it: the live-children walk, when PostWriter::locked() or PostWriter::restore_locked() is asked with $fresh,
+	 * the restore's slug check (PostWriter::restore_would_leave_no_slug()) when it gets '', the restore's backstop
+	 * (PostWriter::restored_without_slug()) when the slug was lost, and PostWriter::move_to_trash(), which calls it twice (before its
+	 * protected-page and sticky checks, and right before the write). So one restore can reload twice (the lock, then the slug check),
+	 * and a restore whose slug was lost reloads a third time. The permission checks before a writer read the cached value, and the
+	 * writer's own check decides. A write that does not reach a walk or a trash check reloads nothing.
 	 *
 	 * Reads stay on get_option(), so filters on these options still apply. Nothing is written. wp_cache_delete() is not affected by
 	 * wp_suspend_cache_invalidation(), which only stops clean_post_cache() and the other clean_*_cache() functions.

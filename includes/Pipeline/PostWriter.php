@@ -919,7 +919,7 @@ final class PostWriter {
 		if ( self::restore_would_leave_no_slug( $post, $status, $desired ) ) {
 			return new \WP_Error(
 				'steadhand_update_failed',
-				__( 'This page has child pages that are published, scheduled or private. Steadhand could not check the slug the page has to come back with, so restoring it now would leave it with no slug and move their addresses. Nothing was changed. Try again.', 'steadhand' ),
+				__( 'This page has, or may have, child pages that are published, scheduled or private. Steadhand could not check the slug the page has to come back with, so restoring it now would leave it with no slug and move their addresses. Nothing was changed. Try again. If it keeps failing, an administrator can restore the page in WordPress.', 'steadhand' ),
 				array( 'status' => 500 )
 			);
 		}
@@ -975,12 +975,46 @@ final class PostWriter {
 
 		$stored = self::stored_slug( $post_id );
 
+		// The backstop for a slug lost during the write itself (after the pre-check, which is made before it): the page is not put back in
+		// the trash, because the trash cannot be rebuilt exactly. An administrator sets the slug.
+		if ( self::restored_without_slug( $post_id, $desired, $stored ) ) {
+			return new \WP_Error(
+				'steadhand_update_partial',
+				__( 'The page was restored, but it has no slug, so the addresses of its child pages have moved. Steadhand could not check the slug the page has to come back with. An administrator should set the page\'s slug.', 'steadhand' ),
+				array( 'status' => 500 )
+			);
+		}
+
 		return array(
 			'status'      => $now,
 			'restored_as' => $restored_as,
 			'slug'        => $stored,
 			'slug_asked'  => self::slug_asked( $stored, $desired, $now ),
 		);
+	}
+
+	/**
+	 * Whether a restore left the post with no slug while it has a live descendant, after the write (the backstop of untrash()). The
+	 * pre-check (restore_would_leave_no_slug()) is made before the write; this one sees what the write stored. Nothing is written.
+	 *
+	 * @param int    $post_id Post ID.
+	 * @param string $desired The slug WordPress kept for the trashed post, read before the restore.
+	 * @param string $stored  The slug stored after the restore.
+	 * @return bool
+	 */
+	private static function restored_without_slug( int $post_id, string $desired, string $stored ): bool {
+		if ( '' !== $stored || '' === $desired ) {
+			return false;
+		}
+
+		$post = self::read_row( $post_id );
+		if ( null === $post || ! is_post_type_hierarchical( (string) $post->post_type ) ) {
+			return false;
+		}
+
+		TrashRules::refresh_options();
+
+		return TrashRules::has_live_children( $post );
 	}
 
 	/**
@@ -1398,10 +1432,11 @@ final class PostWriter {
 	 * The native publish_post check is not asked here. Steadhand's own capability mapping (MetaCaps) refuses publish_post for every
 	 * trashed post, so the native check cannot pass for a restore, and the lock could never be lifted. The restore is limited to the
 	 * caller's own trash (TrashRules::own_trash()), and it comes back live only with steadhand_publish (RestorePost), so steadhand_publish
-	 * decides here, as it does for the status a restore gets. One extra requirement that core or another plugin puts on publish_post
+	 * decides here, as it does for the status a restore gets. An extra requirement that core or another plugin puts on publish_post
 	 * for the page is honoured by update-post and trash-post, but not by this lock.
 	 *
-	 * $fresh works as it does for locked(): the options are reloaded before the walk, once per write.
+	 * $fresh works as it does for locked(): the options are reloaded before the walk. A restore can reload more than once (this lock, then
+	 * the slug check when it gets '', then the backstop), one reload per walk that asks for it.
 	 *
 	 * @param \WP_Post $post  The post as read for the restore.
 	 * @param bool     $fresh Whether to reload the trash-rule options before the walk.
