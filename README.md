@@ -202,15 +202,15 @@ The defaults are `steadhand-agent` for the username and `Local agent` for the la
 
 The password is printed once. The script does not save it.
 
-> **Warning:** the connect command below stores the credential in plaintext, in your shell history and in the MCP client's config file. Base64 is an encoding, not encryption. Anyone who can read either file has the password. Use it only with this local development site. When you are done, remove the MCP server with `claude mcp remove steadhand`, and revoke the Application Password on the agent user's profile page in wp-admin, in the Application Passwords section.
+> **Warning:** the connect command below stores the credential in plaintext, in your shell history and in the MCP client's config file. Base64 is an encoding, not encryption. Anyone who can read either file has the password. Use it only with this local development site. When you are done, remove the MCP server with `claude mcp remove steadhand-local`, and revoke the Application Password on the agent user's profile page in wp-admin, in the Application Passwords section.
 
 To connect Claude Code, run the command the script prints. Its form is:
 
 ```
-claude mcp add --transport http steadhand <endpoint> --header "Authorization: Basic <base64 of username:application-password>"
+claude mcp add --transport http steadhand-local <endpoint> --header "Authorization: Basic <base64 of username:application-password>"
 ```
 
-Replace the placeholders with the values the script printed. Do not add `--scope project`. That scope writes `.mcp.json` into the working tree, where it can be committed. The script refuses to run against any address other than a local `http://localhost` or `http://127.0.0.1` site.
+Replace the placeholders with the values the script printed. The script names the connector `steadhand-local`, so it does not collide with a live site's connector. The Agents screen gives each site its own connector name, built from the site's address: for example, `https://example.com` gets `steadhand-example-com`, so a client can connect to several sites at once. Do not add `--scope project`. That scope writes `.mcp.json` into the working tree, where it can be committed. The script refuses to run against any address other than a local `http://localhost` or `http://127.0.0.1` site.
 
 Any other MCP client needs the same two things:
 

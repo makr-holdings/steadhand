@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - A draft, pending or auto-draft post's slug now holds when the database read behind the slug rule fails. Before, a failed read was taken as "the slug is free", so a draft could keep a slug a published post uses. A save of a live status is not changed.
 
 ### Changed
+- The Agents screen's Claude Code command names the connector after the site's address (for example `steadhand-example-com`), so two sites connected to one client get two connectors. The local `bin/create-agent.sh` prints the name `steadhand-local`. A connector already added as `steadhand` keeps working; a connector added with the new command has the new name in its tool names (`mcp__steadhand-example-com__…`), so permission rules written for `mcp__steadhand__…` do not cover it.
 - The slug warning for a taken slug now also says that Steadhand could not check it: `The slug was saved as "…", not "…", because another post uses "…", WordPress reserves it, or Steadhand could not check it.`
 - GitHub Releases carry the dev zip only. The WordPress.org zip is still built and checked on every code change and every release, but it is not attached to a release until the `steadhand` slug is registered on WordPress.org, because it has no `Update URI` header to stop WordPress.org offering an update for that slug.
 
