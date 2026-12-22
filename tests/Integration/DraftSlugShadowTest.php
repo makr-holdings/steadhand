@@ -1485,7 +1485,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	}
 
 	/**
-	 * A draft page with a published child, updated by a draft-only agent to a slug another page uses, with core's read blanked. Core's
+	 * A draft page with a published child, updated by a draft-only agent to a slug another page uses, with core's read blanked. Steadhand's
 	 * children read (locked()) leaves a row in $wpdb->last_result, and core's blanked get_var() would read that row as "taken" on every
 	 * pass of its suffix loop. The call must return, and the page keeps its slug. The query filter counts core's blanked reads and
 	 * throws after 200, so a regression fails fast instead of looping.
@@ -1756,5 +1756,190 @@ final class DraftSlugShadowTest extends TrashTestCase {
 		$this->assertSame( 'taken-slug-2', $out['slug'] );
 		$this->assertSame( 'taken-slug-2', $this->stored_slug_of( $draft ) );
 		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+	}
+
+	/**
+	 * A wp_unique_post_slug_is_bad_flat_slug callback that calls wp_unique_post_slug() for a free slug, once, before it says the slug is
+	 * not bad. The nested call runs core's own check, so its answer must not replace the answer of the outer call.
+	 */
+	private function nested_bad_flat_slug_callback(): \Closure {
+		$inside = false;
+
+		return static function ( bool $bad, string $slug, string $type ) use ( &$inside ): bool {
+			unset( $bad, $slug );
+
+			if ( $inside ) {
+				return false;
+			}
+
+			$inside = true;
+			try {
+				wp_unique_post_slug( 'unrelated-free-slug', 0, 'publish', $type, 0 );
+			} finally {
+				$inside = false;
+			}
+
+			return false;
+		};
+	}
+
+	/**
+	 * A nested wp_unique_post_slug() call from a callback that runs before core's final filter must not change the answer for the outer
+	 * call. With working reads the draft gets the suffix it gets without the callback, and so does a new post.
+	 */
+	public function test_a_nested_wp_unique_post_slug_call_does_not_change_the_answer_when_reads_work(): void {
+		$this->published( 'taken-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback(), 10, 3 );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'taken-slug',
+			)
+		);
+		$this->assertSame( 'taken-slug-2', $out['slug'] );
+		$this->assertSame( 'taken-slug-2', $this->stored_slug_of( $draft ) );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
+
+		// The draft updated above holds taken-slug-2, and core's check counts drafts of every status, so the new post gets the next suffix.
+		$created = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title' => 'Nested',
+				'slug'  => 'taken-slug',
+			)
+		);
+		$this->assertSame( 'taken-slug-3', $created['slug'] );
+	}
+
+	/**
+	 * The same nested callback, with core's read failing. Core's answer is the free slug, and the nested call does not replace it, so
+	 * Steadhand verifies the outer answer and the draft does not take the published slug.
+	 */
+	public function test_a_nested_wp_unique_post_slug_call_does_not_let_a_draft_take_a_slug_when_core_read_fails(): void {
+		$this->published( 'taken-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->on( 'wp_unique_post_slug_is_bad_flat_slug', $this->nested_bad_flat_slug_callback(), 10, 3 );
+		$this->act_as_agent();
+
+		$out = array();
+		$this->with_failing_query(
+			self::CORE_READ,
+			function () use ( &$out, $draft ): void {
+				$out = $this->output_of(
+					self::UPDATE_TOOL,
+					array(
+						'id'   => $draft,
+						'slug' => 'taken-slug',
+					)
+				);
+			}
+		);
+
+		$this->assertSame( 'my-draft', $out['slug'] );
+		$this->assertSame( 'my-draft', $this->stored_slug_of( $draft ) );
+	}
+
+	/**
+	 * A pre_wp_unique_post_slug callback removes every wp_unique_post_slug filter, so no answer is recorded, and returns null, so core
+	 * reads. With core's read failing, nothing is verified, and the draft must not take the published slug. The hook is restored
+	 * afterwards, so later tests see the filters they had before.
+	 */
+	public function test_a_pre_callback_that_removes_the_slug_filters_does_not_let_a_draft_take_a_slug_when_core_read_fails(): void {
+		$this->published( 'taken-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$hook  = $GLOBALS['wp_filter']['wp_unique_post_slug'] ?? null;
+		$saved = $hook instanceof \WP_Hook ? $hook->callbacks : array();
+		$this->on(
+			'pre_wp_unique_post_slug',
+			static function ( mixed $override ): mixed {
+				unset( $override );
+				remove_all_filters( 'wp_unique_post_slug' );
+
+				return null;
+			},
+			10,
+			6
+		);
+		$this->act_as_agent();
+
+		$out = array();
+		try {
+			$this->with_failing_query(
+				self::CORE_READ,
+				function () use ( &$out, $draft ): void {
+					$out = $this->output_of(
+						self::UPDATE_TOOL,
+						array(
+							'id'   => $draft,
+							'slug' => 'taken-slug',
+						)
+					);
+				}
+			);
+		} finally {
+			foreach ( $saved as $priority => $callbacks ) {
+				foreach ( $callbacks as $callback ) {
+					add_filter( 'wp_unique_post_slug', $callback['function'], $priority, $callback['accepted_args'] );
+				}
+			}
+		}
+
+		$this->assertSame( 'my-draft', $out['slug'] );
+		$this->assertSame( 'my-draft', $this->stored_slug_of( $draft ) );
+	}
+
+	/**
+	 * A wp_unique_post_slug filter that returns '' with working reads. The held loop takes the empty answer on its first pass and settles
+	 * on '' on the next, so the draft is stored with no slug and the call says it was not kept. Derived from main's held_slug(), which
+	 * returns the same '' for this filter; not run on main.
+	 */
+	public function test_a_wp_unique_post_slug_filter_that_returns_empty_stores_no_slug_as_main_does(): void {
+		$this->published( 'taken-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->on(
+			'wp_unique_post_slug',
+			static fn(): string => '',
+			10,
+			6
+		);
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'taken-slug',
+			)
+		);
+
+		$this->assertSame( '', $out['slug'] );
+		$this->assertSame( '', $this->stored_slug_of( $draft ) );
+		$warnings = $this->slug_warnings( $out['warnings'] );
+		$this->assertCount( 1, $warnings );
+		$this->assertStringContainsString( 'was not kept, so the post has no slug', $warnings[0] );
 	}
 }
