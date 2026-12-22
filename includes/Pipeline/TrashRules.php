@@ -65,8 +65,8 @@ final class TrashRules {
 	}
 
 	/**
-	 * The options the trash rules read with get_option(): the front page, the posts page, the privacy policy page, the sticky posts
-	 * and the attachment pages setting.
+	 * The options the trash rules read: the front page, the posts page, the privacy policy page, the sticky posts and the attachment
+	 * pages setting. Each is read through get_option() (refreshed by refresh_options()) and from its stored row (stored_options()).
 	 *
 	 * @var string[]
 	 */
@@ -77,6 +77,12 @@ final class TrashRules {
 		'sticky_posts',
 		'wp_attachment_pages_enabled',
 	);
+
+	/**
+	 * The reason blocker() returns when the stored option rows cannot be read. The writer refuses such a post, so a failed read is never
+	 * taken as "not a protected page", "not sticky" or "attachment pages off". The permission layer's reads do not use it.
+	 */
+	public const UNREADABLE = 'unreadable';
 
 	/**
 	 * Makes the options the trash rules read fresh, so the next get_option() of each one reloads it. get_option() serves an option
@@ -93,7 +99,8 @@ final class TrashRules {
 	 * and a restore whose slug was lost reloads a third time. The permission checks before a writer read the cached value, and the
 	 * writer's own check decides. A write that does not reach a walk or a trash check reloads nothing.
 	 *
-	 * Reads stay on get_option(), so filters on these options still apply. Nothing is written. wp_cache_delete() is not affected by
+	 * Reads stay on get_option(), so filters on these options still apply, and the stored rows are read directly by stored_options(),
+	 * which does not use the cache at all. Nothing is written. wp_cache_delete() is not affected by
 	 * wp_suspend_cache_invalidation(), which only stops clean_post_cache() and the other clean_*_cache() functions.
 	 */
 	public static function refresh_options(): void {
@@ -172,9 +179,59 @@ final class TrashRules {
 	}
 
 	/**
+	 * The writer's check: the reason a trash refuses a post, read once. It is the one check that decides a trash, and it is called only
+	 * by PostWriter (move_to_trash(), before the write and again right before it). UNREADABLE when the stored option rows cannot be read, otherwise
+	 * 'front', 'posts' or 'privacy' for a protected page, 'sticky' for a sticky post, or null when neither applies. The order is the
+	 * order of the refusals: unreadable first, then the protected pages, then sticky.
+	 *
+	 * Each of the five options is read two ways, and a post counts when either source names it: get_option() (so a filter on the
+	 * option applies) and the stored row, read directly by stored_options(). An unreadable direct read refuses every post, so a
+	 * database fault cannot read as "not the front page", "not sticky" or "attachment pages off".
+	 *
+	 * @param int $post_id Post ID.
+	 * @return string|null
+	 */
+	public static function blocker( int $post_id ): ?string {
+		if ( $post_id < 1 ) {
+			return null;
+		}
+
+		$stored = self::stored_options();
+		if ( null === $stored ) {
+			return self::UNREADABLE;
+		}
+
+		$pages = array(
+			'front'   => 'page_on_front',
+			'posts'   => 'page_for_posts',
+			'privacy' => 'wp_page_for_privacy_policy',
+		);
+		foreach ( $pages as $reason => $name ) {
+			if ( (int) get_option( $name ) === $post_id || self::stored_id( $stored, $name ) === $post_id ) {
+				return $reason;
+			}
+		}
+
+		$stickies = get_option( 'sticky_posts', array() );
+		if ( is_array( $stickies ) && in_array( $post_id, array_map( 'intval', $stickies ), true ) ) {
+			return 'sticky';
+		}
+
+		if ( in_array( $post_id, array_map( 'intval', self::stored_list( $stored, 'sticky_posts' ) ), true ) ) {
+			return 'sticky';
+		}
+
+		return null;
+	}
+
+	/**
 	 * The reason a post is one of the site's protected pages, or null. The front page is protected whenever the page_on_front option
 	 * holds a positive ID, whatever show_on_front says: core resets page_on_front to 0 when that page is trashed, so the saved
 	 * selection would be lost. The posts page and the privacy policy page are protected by their own options.
+	 *
+	 * This is the permission layer's read: it uses get_option() only, so it is served from the options cache and costs no query. The
+	 * writer's check, blocker(), reads the stored rows as well and refuses when they cannot be read, and it is the check that decides
+	 * a trash (PostWriter::move_to_trash()). A permission check that passes here is not the last word.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return string|null 'front', 'posts' or 'privacy', or null.
@@ -237,7 +294,11 @@ final class TrashRules {
 	 * A direct query is used, not WP_Query, so no filter of another plugin can hide a row. The walk stops at the first live node. A walk that
 	 * would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. Reads only.
 	 *
-	 * When a read of a level's children fails, the walk returns true: a failed read is treated as a live child, and the caller refuses.
+	 * The second argument, $checked, is true only for the writer's walks (PostWriter passes its $fresh, and move_to_trash() passes true).
+	 * Then the attachment setting is read two ways (get_option() and the stored row, see stored_options()), and an unreadable stored row
+	 * returns true at once. With $checked false (the permission layer) the setting is read through get_option() only, as on HEAD, with no
+	 * direct read. An unreadable read therefore refuses with the live-children refusal, the same as a failed children read: the message
+	 * says the page has live children, and it can be given when Steadhand could not check, not only when a live child exists. When a read of a level's children fails, the walk returns true: a failed read is treated as a live child, and the caller refuses.
 	 * A read fails when query() returns false or sets an error, not only on an SQL error: query() also returns false, with no error
 	 * set, when a filter blanks the statement or the connection is not ready, and get_results() would then return an earlier query's
 	 * rows or an empty list (see checked_rows() and children_rows()).
@@ -246,11 +307,22 @@ final class TrashRules {
 	 * unpublished changesets' list is read once per call, and the markers of each level's draft-like children in one query, so
 	 * the walk does not query per descendant.
 	 *
-	 * @param \WP_Post $post The post.
+	 * @param \WP_Post $post    The post.
+	 * @param bool     $checked Whether the stored option rows are read too (the writer's walks). False reads get_option() only.
 	 * @return bool True when a live descendant exists, when the tree is too large to check, or when a read failed.
 	 */
-	public static function has_live_children( \WP_Post $post ): bool {
+	public static function has_live_children( \WP_Post $post, bool $checked = false ): bool {
 		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
+		if ( $checked ) {
+			$stored = self::stored_options();
+			if ( null === $stored ) {
+				return true; // The option rows cannot be read, so whether attachment pages are on is not known.
+			}
+
+			// Attachment pages are on when either source says so: get_option() (so a filter applies) or the stored row.
+			$attachments = $attachments || (bool) self::stored_value( $stored, 'wp_attachment_pages_enabled' );
+		}
+
 		$frontier    = array( (int) $post->ID );
 		$visited     = 0;
 		$listed      = null;
@@ -371,6 +443,9 @@ final class TrashRules {
 	 * Whether the post is in the sticky_posts option. Core removes a post from it when the post is trashed, and does not put it back
 	 * on a restore, so Steadhand refuses to trash a sticky post.
 	 *
+	 * This is the permission layer's read: get_option() only, served from the options cache. The writer's check, blocker(), also reads
+	 * the stored row and refuses when it cannot be read (PostWriter::move_to_trash()).
+	 *
 	 * @param int $post_id Post ID.
 	 * @return bool
 	 */
@@ -382,5 +457,90 @@ final class TrashRules {
 		$stickies = get_option( 'sticky_posts', array() );
 
 		return is_array( $stickies ) && in_array( $post_id, array_map( 'intval', $stickies ), true );
+	}
+
+	/**
+	 * The stored rows of the five FRESH_OPTIONS, read straight from the options table with a checked read: each stored value as the
+	 * string the row holds (NULL is read as ''), keyed by option name. An option with no row is absent from the map, which is not a
+	 * failure: get_option() gives its default for it.
+	 *
+	 * Null when the read did not run cleanly, or when a row does not have the shape of an option row: both columns, option_name a
+	 * string and one of FRESH_OPTIONS, option_value a string or NULL, and no name twice. A query filter that swaps the statement for
+	 * another one, with other columns or other names, is therefore a failure. Reads only; uncached.
+	 *
+	 * @return array<string, string>|null
+	 */
+	private static function stored_options(): ?array {
+		global $wpdb;
+
+		$names        = self::FRESH_OPTIONS;
+		$placeholders = implode( ',', array_fill( 0, count( $names ), '%s' ) );
+		$sql          = "SELECT /* steadhand:trash_options */ option_name, option_value FROM {$wpdb->options} WHERE option_name IN ( $placeholders )"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %s placeholder per option name.
+
+		$rows = self::checked_rows( $wpdb->prepare( $sql, ...$names ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and one %s placeholder per option name; every name goes through prepare().
+		$wpdb->flush();
+
+		if ( null === $rows ) {
+			return null;
+		}
+
+		$stored = array();
+		foreach ( $rows as $row ) {
+			if ( ! array_key_exists( 'option_name', $row ) || ! array_key_exists( 'option_value', $row ) ) {
+				return null;
+			}
+
+			$name  = $row['option_name'];
+			$value = $row['option_value'];
+			if ( ! is_string( $name ) || ! in_array( $name, $names, true ) || isset( $stored[ $name ] ) ) {
+				return null;
+			}
+
+			if ( null === $value ) {
+				$value = '';
+			} elseif ( ! is_string( $value ) ) {
+				return null;
+			}
+
+			$stored[ $name ] = $value;
+		}
+
+		return $stored;
+	}
+
+	/**
+	 * The value of a stored option as get_option() would return it: the stored string, unserialized as core does it. Null when the
+	 * option has no row.
+	 *
+	 * @param array<string, string> $stored Rows from stored_options().
+	 * @param string                $name   Option name.
+	 * @return mixed
+	 */
+	private static function stored_value( array $stored, string $name ): mixed {
+		return array_key_exists( $name, $stored ) ? maybe_unserialize( $stored[ $name ] ) : null;
+	}
+
+	/**
+	 * A stored option that holds one post ID, as an int: 0 when the option has no row.
+	 *
+	 * @param array<string, string> $stored Rows from stored_options().
+	 * @param string                $name   Option name.
+	 */
+	private static function stored_id( array $stored, string $name ): int {
+		return (int) self::stored_value( $stored, $name );
+	}
+
+	/**
+	 * A stored option that holds a list, as an array: the empty list when the option has no row or the value is not an array, the
+	 * same as the existing rule read it through get_option().
+	 *
+	 * @param array<string, string> $stored Rows from stored_options().
+	 * @param string                $name   Option name.
+	 * @return array<mixed>
+	 */
+	private static function stored_list( array $stored, string $name ): array {
+		$value = self::stored_value( $stored, $name );
+
+		return is_array( $value ) ? $value : array();
 	}
 }

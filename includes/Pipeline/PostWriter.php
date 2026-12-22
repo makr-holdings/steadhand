@@ -718,9 +718,10 @@ final class PostWriter {
 
 		$previous_status = (string) $post->post_status;
 
-		// The trash rules read five options, and get_option() can serve them from a cache loaded before another request changed them.
-		// They are made fresh before the first check here. The live-children walk below takes many queries, so the options are
-		// made fresh again, and checked again, right before the write.
+		// The trash rules read five options two ways: get_option(), which can serve them from a cache loaded before another request
+		// changed them, and the stored rows, read directly (TrashRules::blocker()). The get_option() reads are made fresh before the
+		// first check here. The live-children walk below takes many queries, so the options are made fresh again, and checked again,
+		// right before the write.
 		TrashRules::refresh_options();
 
 		$rule = self::trash_rule_refusal( $post_id );
@@ -731,7 +732,7 @@ final class PostWriter {
 		// Trashing renames the slug (__trashed), which moves the address of a live child (live_children_refusal()). The walk reads
 		// the options that the refresh above made fresh. Only protected-page and sticky reads (no writes) come between that refresh
 		// and this walk, so the walk does not reload them again.
-		$child = self::live_children_refusal( $post, true );
+		$child = self::live_children_refusal( $post, true, self::locked_checked( $post ) );
 		if ( null !== $child ) {
 			return $child;
 		}
@@ -1014,7 +1015,7 @@ final class PostWriter {
 
 		TrashRules::refresh_options();
 
-		return TrashRules::has_live_children( $post );
+		return TrashRules::has_live_children( $post, true );
 	}
 
 	/**
@@ -1255,32 +1256,76 @@ final class PostWriter {
 	}
 
 	/**
-	 * The refusal for a protected page, then for a sticky post, or null when neither applies. The options are read as get_option()
-	 * serves them, so the caller refreshes them first (TrashRules::refresh_options()).
+	 * The writer's refusal for the trash rules: the stored options unreadable, a protected page, or a sticky post, in that order, or null
+	 * when none applies. One read (TrashRules::blocker(), the union of get_option() and the stored rows) decides it. This is the check
+	 * that decides a trash. The get_option() reads are made fresh by the caller (TrashRules::refresh_options()).
 	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Error|null
 	 */
 	private static function trash_rule_refusal( int $post_id ): ?\WP_Error {
-		return self::protected_page_refusal( $post_id ) ?? self::sticky_refusal( $post_id );
+		return self::refusal_for( TrashRules::blocker( $post_id ) );
+	}
+
+	/**
+	 * The refusal for the reason TrashRules::blocker() gave, or null for no reason.
+	 *
+	 * @param string|null $reason 'unreadable', 'front', 'posts', 'privacy', 'sticky', or null.
+	 * @return \WP_Error|null
+	 */
+	private static function refusal_for( ?string $reason ): ?\WP_Error {
+		if ( null === $reason ) {
+			return null;
+		}
+
+		if ( TrashRules::UNREADABLE === $reason ) {
+			return self::trash_rules_unreadable();
+		}
+
+		if ( 'sticky' === $reason ) {
+			return self::sticky_error();
+		}
+
+		return self::protected_page_error();
 	}
 
 	/**
 	 * The refusal for a sticky post: trashing it removes it from the sticky posts, and a restore does not put it back. Null when
-	 * the post is not sticky.
+	 * the post is not sticky, by the permission layer's cached read (TrashRules::is_sticky()). The writer's check (blocker()) is the
+	 * one that also reads the stored row and refuses when it cannot be read.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Error|null
 	 */
 	public static function sticky_refusal( int $post_id ): ?\WP_Error {
-		if ( ! TrashRules::is_sticky( $post_id ) ) {
-			return null;
-		}
+		return TrashRules::is_sticky( $post_id ) ? self::sticky_error() : null;
+	}
 
+	/**
+	 * The refusal for a sticky post, with its text.
+	 *
+	 * @return \WP_Error
+	 */
+	private static function sticky_error(): \WP_Error {
 		return new \WP_Error(
 			'steadhand_refused_sticky_post',
 			__( 'This post is sticky. Trashing it would remove it from the sticky posts, and restoring it would not put it back. Unstick it in WordPress first. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
+		);
+	}
+
+	/**
+	 * The refusal the writer gives when the stored options cannot be read, so it cannot tell whether the post is the front page, the
+	 * posts page, the privacy policy page or a sticky post. It is a 500, as the other "could not check, nothing was changed" refusals
+	 * are, and says nothing about the post. It is given only by move_to_trash(), before any write.
+	 *
+	 * @return \WP_Error
+	 */
+	private static function trash_rules_unreadable(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_update_failed',
+			__( 'Steadhand could not check whether this is the site\'s front page, posts page or privacy policy page, or a sticky post. Nothing was changed. Try again.', 'steadhand' ),
+			array( 'status' => 500 )
 		);
 	}
 
@@ -1376,9 +1421,10 @@ final class PostWriter {
 	 * and the walk stops at the first live descendant. A restore is not decided here: it asks restore_locked(), which asks steadhand_publish
 	 * alone, so no restore calls this.
 	 *
-	 * The walk reads wp_attachment_pages_enabled. With $fresh set, the options are reloaded first, so the walk sees the value in the
-	 * database. Only the writer passes $fresh, once per write that reaches the walk. The permission checks call this with the default,
-	 * and read the cached value; the writer's own check, made with $fresh, decides.
+	 * The walk reads wp_attachment_pages_enabled, through get_option() and the stored row. With $fresh set, the options are reloaded
+	 * first, so the get_option() read sees the value in the database. Only the writer passes $fresh, once per write that reaches the
+	 * walk. The permission checks call this with the default, and read the cached value; the writer's own check, made with $fresh,
+	 * decides.
 	 *
 	 * @param \WP_Post $post  The post as read for the write.
 	 * @param bool     $fresh Whether to reload the trash-rule options before the walk.
@@ -1393,7 +1439,7 @@ final class PostWriter {
 			TrashRules::refresh_options();
 		}
 
-		return TrashRules::has_live_children( $post );
+		return TrashRules::has_live_children( $post, $fresh );
 	}
 
 	/**
@@ -1422,7 +1468,22 @@ final class PostWriter {
 
 		TrashRules::refresh_options();
 
-		return TrashRules::has_live_children( $post );
+		return TrashRules::has_live_children( $post, true );
+	}
+
+	/**
+	 * Whether a post is locked for the writer's own walk in move_to_trash(): locked() with $fresh true, but with no refresh, because
+	 * move_to_trash() refreshed the options just before its checks. The walk reads the stored option rows as well (checked).
+	 *
+	 * @param \WP_Post $post The post as read for the write.
+	 * @return bool
+	 */
+	private static function locked_checked( \WP_Post $post ): bool {
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
+			return false;
+		}
+
+		return TrashRules::has_live_children( $post, true );
 	}
 
 	/**
@@ -1451,7 +1512,7 @@ final class PostWriter {
 			TrashRules::refresh_options();
 		}
 
-		return TrashRules::has_live_children( $post );
+		return TrashRules::has_live_children( $post, $fresh );
 	}
 
 	/**
@@ -1485,16 +1546,23 @@ final class PostWriter {
 	}
 
 	/**
-	 * The refusal for a protected page, or null when the post is not one (see TrashRules::protected_page()).
+	 * The refusal for a protected page, or null when the post is not one, by the permission layer's cached read
+	 * (TrashRules::protected_page()). The writer's check (blocker()) is the one that also reads the stored row and refuses when it
+	 * cannot be read.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Error|null
 	 */
 	public static function protected_page_refusal( int $post_id ): ?\WP_Error {
-		if ( null === TrashRules::protected_page( $post_id ) ) {
-			return null;
-		}
+		return null === TrashRules::protected_page( $post_id ) ? null : self::protected_page_error();
+	}
 
+	/**
+	 * The refusal for a protected page, with its text.
+	 *
+	 * @return \WP_Error
+	 */
+	private static function protected_page_error(): \WP_Error {
 		return new \WP_Error(
 			'steadhand_refused_protected_page',
 			__( 'This page is the site\'s front page, posts page or privacy policy page, and Steadhand does not trash it. Nothing was changed.', 'steadhand' ),
