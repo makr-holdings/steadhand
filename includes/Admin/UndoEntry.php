@@ -719,7 +719,7 @@ final class UndoEntry extends Ability implements AdminAction {
 	private function locked(): \WP_Error {
 		return new \WP_Error(
 			'steadhand_refused_locked',
-			__( 'This post is open in the editor right now. Close the editor, wait a few minutes, and try again. Nothing was changed.', 'steadhand' ),
+			__( 'This post is open in the editor right now, or Steadhand could not check whether it is. If it is open, close it, wait a few minutes, and try again. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
 	}
