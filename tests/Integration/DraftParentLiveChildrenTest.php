@@ -1325,4 +1325,127 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 			}
 		);
 	}
+
+	/**
+	 * Runs $work while every query that contains $needle is blanked by the query filter. query() then returns false at once, with no
+	 * error set, as it does for an empty statement. Error suppression and $wpdb->last_error are restored afterwards.
+	 *
+	 * @param string   $needle The text a blanked query contains.
+	 * @param callable $work   The code to run.
+	 */
+	private function with_blanked_query( string $needle, callable $work ): void {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$blank             = static function ( $query ) use ( $needle ) {
+			return str_contains( (string) $query, $needle ) ? '' : $query;
+		};
+
+		add_filter( 'query', $blank );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $blank );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+	}
+
+	/**
+	 * Runs an unrelated read before the test's own, so that $wpdb->last_result holds that read's rows. A later read that query() does
+	 * not run would then hand these rows back.
+	 *
+	 * @param string $sql The statement.
+	 */
+	private function earlier_read( string $sql ): void {
+		global $wpdb;
+
+		$wpdb->get_results( $sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- A fixed test statement, run only to set the rows that a later read would wrongly reuse.
+	}
+
+	/**
+	 * A blanked children read, after an earlier read that returned no rows, is a failed read: the page with a published child is
+	 * treated as having a live child, not as having none. get_option() is read first, so its own query does not replace the rows.
+	 */
+	public function test_a_blanked_children_read_after_an_empty_read_is_treated_as_a_live_child(): void {
+		$parent = $this->page( 'draft', 'blank-parent' );
+		$this->page( 'publish', 'blank-kid', $parent );
+		$post = get_post( $parent );
+		get_option( 'wp_attachment_pages_enabled' );
+
+		$this->earlier_read( "SELECT ID FROM {$GLOBALS['wpdb']->posts} WHERE 1 = 0" );
+		$this->with_blanked_query(
+			self::CHILDREN_QUERY,
+			function () use ( $post ): void {
+				$this->assertTrue( TrashRules::has_live_children( $post ), 'A blanked children read is a failed read, so the page has a live child.' );
+			}
+		);
+	}
+
+	/**
+	 * With the rows of an earlier read still in $wpdb->last_result, a blanked children read must not hand those rows back. The result is
+	 * a failed read, so the page is treated as having a live child, and no PHP warning is raised about the rows' missing columns.
+	 */
+	public function test_a_blanked_children_read_after_a_read_with_rows_is_a_failed_read_without_a_warning(): void {
+		$parent = $this->page( 'draft', 'stale-parent' );
+		$this->page( 'trash', 'stale-kid', $parent );
+		$post = get_post( $parent );
+		get_option( 'wp_attachment_pages_enabled' );
+
+		$this->earlier_read( "SELECT ID FROM {$GLOBALS['wpdb']->posts} WHERE ID = $parent" );
+		$this->with_blanked_query(
+			self::CHILDREN_QUERY,
+			function () use ( $post ): void {
+				$this->assertTrue( TrashRules::has_live_children( $post ), 'A blanked children read must not reuse an earlier read\'s rows.' );
+			}
+		);
+	}
+
+	/**
+	 * An agent without steadhand_publish trashes its own childless draft page and restores it. With the children read failing, the
+	 * restore is refused by the writer and the page stays in the trash. The control restores a separate, identical page.
+	 */
+	public function test_restore_of_a_childless_trashed_draft_is_refused_while_the_children_read_fails(): void {
+		$control = $this->page( 'draft', 'restore-control' );
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		$this->assertIsArray( $this->trash( $control ), 'The agent trashes the childless control page.' );
+		$this->assertIsArray( $this->restore( $control ), 'Control: with the read working, the childless page is restored.' );
+		$this->assertSame( 'draft', $this->status_of( $control ) );
+
+		$parent = $this->page( 'draft', 'restore-parent' );
+		$this->assertIsArray( $this->trash( $parent ), 'The agent trashes the childless page.' );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		$before = $this->state( $parent );
+
+		$this->with_failing_query(
+			self::CHILDREN_QUERY,
+			function () use ( $parent ): void {
+				$this->assert_refused( $this->restore( $parent ), self::CODE, self::REFUSED );
+			}
+		);
+
+		$this->assertSame( 'trash', $this->status_of( $parent ), 'The page stays in the trash.' );
+		$this->assertSame( $before, $this->state( $parent ), 'The refused restore changes nothing in the database.' );
+	}
+
+	/**
+	 * With the connection not ready, query() returns false before it runs anything and sets no error, so get_results() would return the
+	 * rows of an earlier query. The walk treats that failed read as a live child. $wpdb->ready is restored in finally.
+	 */
+	public function test_a_children_read_on_a_connection_that_is_not_ready_is_treated_as_a_live_child(): void {
+		global $wpdb;
+
+		$parent = $this->page( 'draft', 'not-ready-parent' );
+		$post   = get_post( $parent );
+		$this->assertFalse( TrashRules::has_live_children( $post ), 'Control: a childless draft page has no live child.' );
+
+		$previous_ready = $wpdb->ready;
+		$wpdb->ready    = false;
+		try {
+			$this->assertTrue( TrashRules::has_live_children( $post ), 'A read on a connection that is not ready is a failed read, so the page has a live child.' );
+		} finally {
+			$wpdb->ready = $previous_ready;
+		}
+	}
 }
