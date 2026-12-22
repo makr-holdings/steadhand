@@ -86,7 +86,8 @@ final class TrashRules {
 	 * The reload is from the database, unless a persistent object cache is in use and another request has refilled 'alloptions' first.
 	 * In that case the value is a value another request read from the database, possibly just before this request's delete.
 	 * Cost: each call reloads the autoloaded options once, with a persistent object cache site-wide. Only the writer calls it: the
-	 * live-children walk, when PostWriter::locked() is asked with $fresh, and PostWriter::move_to_trash(), which calls it twice (before
+	 * live-children walk, when PostWriter::locked() or PostWriter::restore_locked() is asked with $fresh, the restore's slug check
+	 * (PostWriter::restore_would_leave_no_slug()), and PostWriter::move_to_trash(), which calls it twice (before
 	 * its protected-page and sticky checks, and right before the write). The permission checks before a writer read the cached value,
 	 * and the writer's own check decides. A write that does not reach the walk or a trash check reloads nothing.
 	 *
