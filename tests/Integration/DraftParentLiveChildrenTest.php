@@ -20,6 +20,7 @@ use Steadhand\Log\DbLogger;
 use Steadhand\Log\Entry;
 use Steadhand\Pipeline\Pipeline;
 use Steadhand\Pipeline\PostWriter;
+use Steadhand\Pipeline\TrashRules;
 
 /**
  * Covers update-post, trash-post, restore-post and the writer, with pretty permalinks and pages. The negative cases come first.
@@ -36,6 +37,9 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 
 	/** The number of posts the descendant walk visits before it refuses (TrashRules::MAX_DESCENDANTS). */
 	private const CAP = 1000;
+
+	/** The start of the children query the walk runs (TrashRules::children_rows()). */
+	private const CHILDREN_QUERY = 'SELECT ID, post_type, post_status FROM';
 
 	protected function setUp(): void {
 		parent::setUp();
@@ -1145,5 +1149,180 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$this->assertWPError( $result );
 		$this->assertSame( $count, $this->post_row_count() );
 		$this->assertSame( 0, (int) get_post( $parent )->post_parent );
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------------------
+	// A failed children read (TrashRules::children_rows())
+	// ----------------------------------------------------------------------------------------------------------------------------
+
+	/**
+	 * Runs $work while every query that contains $needle fails, as a read the database refuses does. Error suppression and
+	 * $wpdb->last_error are restored afterwards.
+	 *
+	 * @param string   $needle The text a failing query contains.
+	 * @param callable $work   The code to run.
+	 */
+	private function with_failing_query( string $needle, callable $work ): void {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$rewrite           = static function ( $query ) use ( $needle ) {
+			return str_contains( (string) $query, $needle ) ? 'SELECT steadhand_missing_column FROM steadhand_missing_table' : $query;
+		};
+
+		add_filter( 'query', $rewrite );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+	}
+
+	/**
+	 * Runs $work while only the $nth query that contains $needle fails; the others run as normal. Asserts that exactly $nth such
+	 * queries ran, so the failing one was really reached. Error suppression and $wpdb->last_error are restored afterwards.
+	 *
+	 * @param string   $needle The text a query contains to be counted.
+	 * @param int      $nth    Which matching query fails, counted from 1.
+	 * @param callable $work   The code to run.
+	 */
+	private function with_nth_query_failing( string $needle, int $nth, callable $work ): void {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$seen              = 0;
+		$rewrite           = static function ( $query ) use ( $needle, $nth, &$seen ) {
+			if ( ! str_contains( (string) $query, $needle ) ) {
+				return $query;
+			}
+
+			++$seen;
+
+			return $seen === $nth ? 'SELECT steadhand_missing_column FROM steadhand_missing_table' : $query;
+		};
+
+		add_filter( 'query', $rewrite );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+
+		$this->assertSame( $nth, $seen, "The walk must reach query $nth of the children reads, or the failure tested is not the one meant." );
+	}
+
+	/**
+	 * A draft page with no children has no live child. While the children query fails, the walk must say it has one, so the caller
+	 * refuses. The control runs first, with the read working.
+	 */
+	public function test_has_live_children_is_true_while_the_children_query_fails(): void {
+		$parent = $this->page( 'draft', 'lonely-parent' );
+		$post   = get_post( $parent );
+
+		$this->assertFalse( TrashRules::has_live_children( $post ), 'Control: a draft page with no children has no live child.' );
+
+		$this->with_failing_query(
+			self::CHILDREN_QUERY,
+			function () use ( $post ): void {
+				$this->assertTrue( TrashRules::has_live_children( $post ), 'A failed children read is treated as a live child, not as no children.' );
+			}
+		);
+	}
+
+	/**
+	 * A draft-only agent may change the slug of a draft parent whose only child is a draft, because that child is not live. With the
+	 * children query failing, the same change is refused, and nothing is written. The control is a separate, identical fixture.
+	 */
+	public function test_a_slug_change_of_a_draft_parent_with_only_a_draft_child_is_refused_while_the_children_query_fails(): void {
+		$control = $this->page( 'draft', 'control-parent' );
+		$this->page( 'draft', 'control-kid', $control );
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'draft', 'draft-kid', $parent );
+		$this->act_as_agent();
+
+		$this->assertSame(
+			'moved-control',
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $control,
+					'slug' => 'moved-control',
+				)
+			)['slug'],
+			'Control: with the read working, a draft-only child does not block the slug change.'
+		);
+
+		$before = $this->state( $parent );
+		$this->with_failing_query(
+			self::CHILDREN_QUERY,
+			function () use ( $parent ): void {
+				$result = $this->tool_result(
+					self::UPDATE_TOOL,
+					array(
+						'id'   => $parent,
+						'slug' => 'moved-parent',
+					)
+				);
+
+				$this->assertTrue( $result['isError'], 'While the children read fails, the slug change must be refused.' );
+				$this->assert_refused_over_mcp( $result );
+			}
+		);
+
+		$this->assertSame( $before, $this->state( $parent ), 'The refused call changes nothing in the database.' );
+		$this->assertSame( 'draft-parent', $this->state( $parent )['name'], 'The parent keeps its slug.' );
+	}
+
+	/**
+	 * A draft-only agent that may trash (TRASH granted, no publish permission) cannot trash a draft parent with no live children while
+	 * the children query fails. The writer refuses on its own. The control, with the read working, trashes the page.
+	 */
+	public function test_trash_of_a_draft_parent_with_no_live_children_is_refused_while_the_children_query_fails(): void {
+		$control = $this->page( 'draft', 'control-trash-parent' );
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+
+		$control_result = $this->in_write( static fn(): mixed => PostWriter::trash( $control, static fn(): bool => true ), Capabilities::TRASH );
+		$this->assertNotInstanceOf( \WP_Error::class, $control_result, 'Control: with the read working, a draft parent with no children can be trashed.' );
+		$this->assertSame( 'trash', $this->status_of( $control ) );
+
+		$parent = $this->page( 'draft', 'draft-trash-parent' );
+		$before = $this->state( $parent );
+		$this->with_failing_query(
+			self::CHILDREN_QUERY,
+			function () use ( $parent ): void {
+				$result = $this->in_write( static fn(): mixed => PostWriter::trash( $parent, static fn(): bool => true ), Capabilities::TRASH );
+
+				$this->assert_refused( $result, self::CODE, self::REFUSED );
+			}
+		);
+
+		$this->assertSame( $before, $this->state( $parent ), 'The refused trash changes nothing in the database.' );
+		$this->assertSame( 'draft', $this->status_of( $parent ) );
+	}
+
+	/**
+	 * A draft parent with a trashed child that has no children of its own has no live descendant. Only the second level's query fails,
+	 * so the failure is found one level below the parent, and the walk still says it has a live child.
+	 */
+	public function test_a_failed_read_of_the_second_level_is_treated_as_a_live_child(): void {
+		$parent = $this->page( 'draft', 'two-level-parent' );
+		$this->page( 'trash', 'trashed-kid', $parent );
+		$post = get_post( $parent );
+
+		$this->assertFalse( TrashRules::has_live_children( $post ), 'Control: a trashed child with no children of its own is not live.' );
+
+		$this->with_nth_query_failing(
+			self::CHILDREN_QUERY,
+			2,
+			function () use ( $post ): void {
+				$this->assertTrue( TrashRules::has_live_children( $post ), 'A failed read of the second level is treated as a live child.' );
+			}
+		);
 	}
 }

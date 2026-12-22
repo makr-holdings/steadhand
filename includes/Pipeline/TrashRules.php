@@ -234,6 +234,10 @@ final class TrashRules {
 	 * A direct query is used, not WP_Query, so no filter of another plugin can hide a row. The walk stops at the first live node. A walk that
 	 * would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. Reads only.
 	 *
+	 * When a read of a level's children fails, the walk returns true: a failed read is treated as a live child, and the caller refuses.
+	 * The error field is checked because get_results() returns an empty array on a failed query, which would otherwise read as "no
+	 * children" (see children_rows()).
+	 *
 	 * A draft, pending or auto-draft child that is a Customizer stub counts as live too (MetaCaps::is_customizer_stub()). The
 	 * unpublished changesets' list is read once per call, and the markers of each level's draft-like children in one query, so
 	 * the walk does not query per descendant.
@@ -314,6 +318,9 @@ final class TrashRules {
 	 * The children of the given parents, of any type except revisions: ID, post type and status, at most $limit rows, in ID order. Read
 	 * from the table itself, uncached, so a post cached by an earlier call is not used.
 	 *
+	 * A failed query returns null, not an empty list: get_results() returns an empty array on a failed query, so the error field
+	 * is checked as well, and an empty array from a failure would otherwise read as "no children".
+	 *
 	 * @param int[] $parents The parent IDs, at most CHUNK of them.
 	 * @param int   $limit   The most rows to return. At least 1.
 	 * @return array<int, array{ID: string, post_type: string, post_status: string}>|null The rows, or null when the query failed.
@@ -324,12 +331,18 @@ final class TrashRules {
 		$placeholders = implode( ',', array_fill( 0, count( $parents ), '%d' ) );
 		$sql          = "SELECT ID, post_type, post_status FROM {$wpdb->posts} WHERE post_parent IN ($placeholders) AND post_type <> %s ORDER BY ID LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per parent ID.
 
-		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The walk reads the table itself, so no filter or cache can hide a child; only three columns are read.
+		$wpdb->last_error = '';
+		$rows             = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The walk reads the table itself, so no filter or cache can hide a child; only three columns are read.
 			$wpdb->prepare( $sql, ...array_merge( array_map( 'intval', $parents ), array( 'revision', $limit ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and one %d placeholder per parent ID; every value goes through prepare().
 			ARRAY_A
 		);
 
-		return is_array( $rows ) ? $rows : null;
+		// A failed query returns no rows, which would look like "no children". Only a clean read may say that.
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) ) {
+			return null;
+		}
+
+		return $rows;
 	}
 
 	/**
