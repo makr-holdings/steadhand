@@ -10,6 +10,8 @@ declare( strict_types=1 );
 
 namespace Steadhand\Pipeline;
 
+use Steadhand\MetaCaps;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -209,6 +211,14 @@ final class TrashRules {
 	private const NOT_LIVE_STATUSES = array( 'draft', 'pending', 'auto-draft', 'inherit', 'trash' );
 
 	/**
+	 * The draft-like statuses. A child in one of them is live when it is a Customizer stub (MetaCaps::is_customizer_stub()), because
+	 * WordPress may publish a stub with a changeset, and then its address is live.
+	 *
+	 * @var string[]
+	 */
+	private const DRAFT_LIKE_STATUSES = array( 'draft', 'pending', 'auto-draft' );
+
+	/**
 	 * How many parent IDs one query takes, so the placeholders stay few.
 	 */
 	private const CHUNK = 500;
@@ -224,6 +234,10 @@ final class TrashRules {
 	 * A direct query is used, not WP_Query, so no filter of another plugin can hide a row. The walk stops at the first live node. A walk that
 	 * would visit more than MAX_DESCENDANTS posts returns true, so the caller refuses. Reads only.
 	 *
+	 * A draft, pending or auto-draft child that is a Customizer stub counts as live too (MetaCaps::is_customizer_stub()). The
+	 * unpublished changesets' list is read once per call, and the markers of each level's draft-like children in one query, so
+	 * the walk does not query per descendant.
+	 *
 	 * @param \WP_Post $post The post.
 	 * @return bool True when a live descendant exists, or when the tree is too large to check.
 	 */
@@ -231,6 +245,8 @@ final class TrashRules {
 		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
 		$frontier    = array( (int) $post->ID );
 		$visited     = 0;
+		$listed      = null;
+		$listed_read = false;
 
 		while ( array() !== $frontier ) {
 			$next = array();
@@ -247,12 +263,28 @@ final class TrashRules {
 					return true;
 				}
 
+				$drafts = array();
 				foreach ( $rows as $row ) {
 					if ( self::is_live( $row['post_type'], $row['post_status'], $attachments ) ) {
 						return true;
 					}
 
+					if ( in_array( $row['post_status'], self::DRAFT_LIKE_STATUSES, true ) ) {
+						$drafts[] = (int) $row['ID'];
+					}
+
 					$next[] = (int) $row['ID'];
+				}
+
+				if ( array() !== $drafts ) {
+					if ( ! $listed_read ) {
+						$listed      = MetaCaps::listed_stub_ids();
+						$listed_read = true;
+					}
+
+					if ( array() !== MetaCaps::stubs_among( $drafts, $listed ) ) {
+						return true;
+					}
 				}
 			}
 

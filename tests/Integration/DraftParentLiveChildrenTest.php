@@ -32,7 +32,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 
 	/** The code and text of the refusal (PostWriter::live_children_refusal()). */
 	private const CODE    = 'steadhand_refused_live_children';
-	private const REFUSED = 'This page has published child pages. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.';
+	private const REFUSED = 'This page has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.';
 
 	/** The number of posts the descendant walk visits before it refuses (TrashRules::MAX_DESCENDANTS). */
 	private const CAP = 1000;

@@ -294,8 +294,8 @@ final class PostFields {
 	 * The refusal for a post the caller can read but may not change because it is published, scheduled or private and the
 	 * caller does not hold steadhand_publish. Returns null in every other case, so the generic object refusal applies.
 	 *
-	 * Only a post that PostReader::readable_post() returns can get this text, so it reveals nothing a read tool would
-	 * not already show.
+	 * Only a post that PostReader::readable_post() returns can get this text. The text for a Customizer stub says only that WordPress
+	 * may publish the post with a Customizer change. It never says where the post came from, and it never names the changeset.
 	 *
 	 * @param int  $post_id   The post the call targets.
 	 * @param bool $as_parent True when the post is the parent of an upload, which changes the wording only.
@@ -307,12 +307,26 @@ final class PostFields {
 			return null;
 		}
 
-		if ( Capabilities::PUBLISH !== MetaCaps::edit_capability( (string) $post->post_status ) ) {
+		if ( Capabilities::PUBLISH !== MetaCaps::edit_capability_for( $post ) ) {
 			return null;
 		}
 
 		if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return null;
+		}
+
+		// A draft-like post that is a Customizer stub gets its own wording. Only draft-like posts ask about the stub, so a live post
+		// never reads the changesets.
+		$customizer = in_array( (string) $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) && MetaCaps::is_customizer_stub( (int) $post->ID );
+
+		if ( $customizer ) {
+			return new \WP_Error(
+				'steadhand_forbidden',
+				$as_parent
+					? __( 'WordPress may publish the parent post with a Customizer change. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
+					: __( 'WordPress may publish this post with a Customizer change. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
+				array( 'status' => 403 )
+			);
 		}
 
 		return new \WP_Error(

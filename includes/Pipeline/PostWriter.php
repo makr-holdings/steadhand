@@ -11,6 +11,7 @@ namespace Steadhand\Pipeline;
 
 use Steadhand\Abilities\BlockEditor;
 use Steadhand\Capabilities;
+use Steadhand\MetaCaps;
 use Steadhand\PostTypes;
 
 defined( 'ABSPATH' ) || exit;
@@ -902,9 +903,16 @@ final class PostWriter {
 			$status = 'draft';
 		}
 
-		// A draft or pending post is written back as a draft, so the agent needs steadhand_write_drafts as well (SPEC section 5).
-		if ( in_array( $status, array( 'draft', 'pending' ), true ) && ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
-			return self::restore_draft_refusal();
+		// A draft or pending post is written back as a draft, so the agent needs steadhand_write_drafts as well (SPEC section 5). A
+		// Customizer stub that comes back as a draft needs steadhand_publish instead (MetaCaps::edit_capability_for()).
+		if ( in_array( $status, array( 'draft', 'pending' ), true ) ) {
+			if ( MetaCaps::is_customizer_stub( $post_id ) ) {
+				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+					return self::restore_publish_refusal();
+				}
+			} elseif ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
+				return self::restore_draft_refusal();
+			}
 		}
 
 		$desired = self::desired_slug( $post_id );
@@ -1178,6 +1186,20 @@ final class PostWriter {
 	}
 
 	/**
+	 * The refusal for restoring a draft that WordPress may publish with a Customizer change, without steadhand_publish. The same
+	 * object check and writer check give it, so the text is the same wherever it is asked. It names no changeset.
+	 *
+	 * @return \WP_Error
+	 */
+	public static function restore_publish_refusal(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_forbidden',
+			__( 'Restoring a draft that WordPress may publish with a Customizer change needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
 	 * Whether WordPress holds no _wp_trash_meta_time row for the post, read uncached. Core removes that row before it updates a
 	 * restored post, so a post still in the trash without it had its restore fail part-way.
 	 *
@@ -1330,8 +1352,8 @@ final class PostWriter {
 	/**
 	 * The refusal for a write that would change the address of a live child page, or null when the write may go on.
 	 *
-	 * A child's URL contains the slugs of all its ancestors whatever their status, so a draft or pending parent with a published child
-	 * must not change: changing its slug, trashing it or restoring it would move the child's address. The write is refused when it
+	 * A child's URL contains the slugs of all its ancestors whatever their status, so a draft or pending parent with a live child
+	 * (published, scheduled or private, or a draft that is a Customizer stub) must not change: changing its slug, trashing it or restoring it would move the child's address. The write is refused when it
 	 * changes the slug, trashes the post or restores it, the post is of a hierarchical type, the caller may not write live posts,
 	 * and the post has a live descendant (TrashRules::has_live_children()). Nothing is written when it refuses.
 	 *
@@ -1352,7 +1374,7 @@ final class PostWriter {
 
 		return new \WP_Error(
 			'steadhand_refused_live_children',
-			__( 'This page has published child pages. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.', 'steadhand' ),
+			__( 'This page has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
 	}
@@ -1498,7 +1520,7 @@ final class PostWriter {
 			if ( null === $after || (string) $after->post_name !== (string) $post->post_name ) {
 				return new \WP_Error(
 					'steadhand_update_partial',
-					__( 'WordPress changed the slug of a page that has published child pages during the save, so the change was at least partly applied. Check the page before you continue.', 'steadhand' ),
+					__( 'WordPress changed the slug of a page that has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change, during the save, so the change was at least partly applied. Check the page before you continue.', 'steadhand' ),
 					array( 'status' => 500 )
 				);
 			}

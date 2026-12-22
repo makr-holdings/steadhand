@@ -38,12 +38,13 @@ defined( 'ABSPATH' ) || exit;
  *
  * - read_post: steadhand_read.
  * - edit_post: steadhand_write_drafts for a draft, pending or auto-draft; steadhand_publish for a published, scheduled
- *   or private post; refused for any other status (see edit_capability()).
+ *   or private post; refused for any other status (see edit_capability()). A draft, pending or auto-draft post that carries the
+ *   Customizer marker needs steadhand_publish instead (edit_capability_for(); the rule is in SPEC §14.1).
  * - publish_post: steadhand_publish, whatever the status.
  * - delete_post: mapped only inside a write call of steadhand/trash-post or steadhand/restore-post (SPEC §5, §14.1). Everywhere
  *   else core's answer stands, and the agent role holds nothing that grants it, so it is refused.
  *   - trash-post, for a post that is not missing, not an attachment, of an allowed type, uses meta caps, is not in the trash
- *     and is not auto-draft: steadhand_trash AND the edit capability for its status (edit_capability()), both required. For
+ *     and is not auto-draft: steadhand_trash AND the edit capability for the post (edit_capability_for()), both required. For
  *     a post core asks more of (a protected page, for one), or an auto-draft, or a status with no rule: refused. A protected
  *     page (the front page, the posts page, or the privacy policy page, TrashRules::protected_page()) is refused too, so the
  *     mapping refuses it even where core would not. A post in the trash is refused (do_not_allow), as for every other mapped
@@ -136,8 +137,172 @@ final class MetaCaps {
 	private const COMMENT_CAPS = array( 'edit_comment', 'edit_comment_meta', 'add_comment_meta', 'delete_comment_meta' );
 
 	/**
+	 * The meta key WordPress's Customizer puts on the auto-draft stub of a menu's new page (and on the post it later saves as a draft).
+	 * Its publish is driven by the changeset's list of stubs, not by this value, so the key alone is the marker.
+	 */
+	private const CUSTOMIZER_MARKER = '_customize_changeset_uuid';
+
+	/**
+	 * How many unpublished changesets the list lookup reads. With more, every draft-like post counts as a stub (see listed_stub_ids()).
+	 */
+	public const MAX_CHANGESETS = 100;
+
+	/**
+	 * The setting that lists the posts a changeset may publish (core's nav_menus_created_posts, whose value is a list of post IDs).
+	 */
+	private const LISTED_SETTING = 'nav_menus_created_posts';
+
+	/**
+	 * Whether a post is a Customizer stub, which is the one definition of the rule. It is true when the post has at least one
+	 * _customize_changeset_uuid row, whatever its value (the marker), or when its ID is listed by an unpublished changeset (see
+	 * listed_stub_ids()). The marker is checked first, and the changeset list is read only when it is absent. Each read is checked:
+	 * when a read fails, or there are more than MAX_CHANGESETS changesets, the post is a stub.
+	 *
+	 * The marker and the list are read from the table on every call, with no cache, so a marker or a listing added after a check
+	 * is honoured by the writer's own check.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	public static function is_customizer_stub( int $post_id ): bool {
+		if ( $post_id < 1 ) {
+			return false;
+		}
+
+		$marked = self::marked_ids( array( $post_id ) );
+		if ( null === $marked || array() !== $marked ) {
+			return true;
+		}
+
+		$listed = self::listed_stub_ids();
+
+		return null === $listed || in_array( $post_id, $listed, true );
+	}
+
+	/**
+	 * The IDs that an unpublished changeset lists for publishing, read from the database on each call (there is no cache). A changeset
+	 * counts when its status is neither publish nor trash. The list is its nav_menus_created_posts value, which WordPress reads from the
+	 * changeset's JSON post content, as core does (WP_Customize_Manager::get_changeset_post_data()). The value is read with
+	 * wp_parse_id_list(), as core reads it, so a list, an object with any keys, a bare ID or a comma-separated string all count.
+	 * JSON that does not decode to an array lists nothing. When the setting is present but its entry, or the entry's value, is
+	 * of any other type, the read fails closed (null). The read takes at most MAX_CHANGESETS + 1 changesets, newest first.
+	 *
+	 * @return int[]|null The listed IDs, or null when there are more than MAX_CHANGESETS such changesets, the read failed, or a
+	 *                    listing could not be read. Null means every draft-like post is treated as a stub, which refuses in the
+	 *                    safe direction.
+	 */
+	public static function listed_stub_ids(): ?array {
+		global $wpdb;
+
+		$wpdb->last_error = '';
+		$rows             = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A changeset's listed posts must be read from the table, uncached, at each check.
+			$wpdb->prepare(
+				"SELECT ID, post_content FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN (%s, %s) ORDER BY post_modified_gmt DESC, ID DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; every value goes through prepare().
+				'customize_changeset',
+				'publish',
+				'trash',
+				self::MAX_CHANGESETS + 1
+			),
+			ARRAY_A
+		);
+
+		// A failed query returns no rows, which would look like "nothing is listed". Only a clean read may say that.
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $rows ) || count( $rows ) > self::MAX_CHANGESETS ) {
+			return null;
+		}
+
+		$listed = array();
+		foreach ( $rows as $row ) {
+			$data = json_decode( (string) $row['post_content'], true );
+			if ( ! is_array( $data ) || ! array_key_exists( self::LISTED_SETTING, $data ) ) {
+				continue;
+			}
+
+			// Core reads the value with wp_parse_id_list(), so this does the same. An entry or value of any other type is not
+			// something core can read reliably, so it fails closed: every draft-like post is then a stub.
+			$entry = $data[ self::LISTED_SETTING ];
+			if ( ! is_array( $entry ) || ! array_key_exists( 'value', $entry ) ) {
+				return null;
+			}
+
+			$value = $entry['value'];
+			if ( ! is_array( $value ) && ! is_int( $value ) && ! is_string( $value ) ) {
+				return null;
+			}
+
+			foreach ( wp_parse_id_list( $value ) as $id ) {
+				$listed[] = (int) $id;
+			}
+		}
+
+		return array_values( array_unique( $listed ) );
+	}
+
+	/**
+	 * Which of the given posts carry the Customizer marker, read in one checked query. Null when the query fails, so a caller
+	 * treats every given post as a stub.
+	 *
+	 * @param int[] $post_ids At least one positive ID.
+	 * @return int[]|null
+	 */
+	private static function marked_ids( array $post_ids ): ?array {
+		global $wpdb;
+
+		$placeholders = implode( ',', array_fill( 0, count( $post_ids ), '%d' ) );
+
+		$wpdb->last_error = '';
+		$marked           = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The marker is read from the table, uncached, for the posts a check is about.
+			$wpdb->prepare(
+				"SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per ID.
+				...array_merge( array( self::CUSTOMIZER_MARKER ), $post_ids )
+			)
+		);
+
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $marked ) ) {
+			return null;
+		}
+
+		return array_map( 'intval', $marked );
+	}
+
+	/**
+	 * Which of the given posts are Customizer stubs: each one that has the marker, or that is listed (see listed_stub_ids()). The
+	 * marker is read for all of them in one query. With $listed null, every given post is a stub, as listed_stub_ids() says, and
+	 * so is every given post when the marker read fails.
+	 *
+	 * @param int[]      $post_ids The post IDs, at most a few hundred.
+	 * @param int[]|null $listed The listed IDs, or null for "every post".
+	 * @return int[] The IDs among $post_ids that are stubs.
+	 */
+	public static function stubs_among( array $post_ids, ?array $listed ): array {
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $post_ids ), static fn( int $id ): bool => $id > 0 ) ) );
+		if ( array() === $ids ) {
+			return array();
+		}
+
+		if ( null === $listed ) {
+			return $ids;
+		}
+
+		$marked = self::marked_ids( $ids );
+		if ( null === $marked ) {
+			return $ids;
+		}
+
+		return array_values(
+			array_filter(
+				$ids,
+				static fn( int $id ): bool => in_array( $id, $marked, true ) || in_array( $id, $listed, true )
+			)
+		);
+	}
+
+	/**
 	 * The Steadhand capability edit_post needs for a post in this status, or null when no status rule covers it. This is the
 	 * one place where the status decision is made. UpdatePost uses it too, so the object check and the mapping cannot drift.
+	 *
+	 * This is the status rule alone. A caller that has the post must use edit_capability_for(), which also applies the Customizer
+	 * stub rule.
 	 *
 	 * @param string $status The post's status.
 	 * @return string|null One of the Capabilities constants, or null.
@@ -152,6 +317,22 @@ final class MetaCaps {
 		}
 
 		return null;
+	}
+
+	/**
+	 * The Steadhand capability edit_post needs for this post, or null when no rule covers it. A draft, pending or auto-draft post that
+	 * is a Customizer stub (is_customizer_stub()) is treated as a live post: it needs steadhand_publish, because WordPress may publish it
+	 * with a Customizer changeset, with no person opening it. Any other post gets edit_capability() for its status.
+	 *
+	 * @param \WP_Post $post The post, as it is now.
+	 * @return string|null One of the Capabilities constants, or null.
+	 */
+	public static function edit_capability_for( \WP_Post $post ): ?string {
+		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_customizer_stub( (int) $post->ID ) ) {
+			return Capabilities::PUBLISH;
+		}
+
+		return self::edit_capability( (string) $post->post_status );
 	}
 
 	/**
@@ -452,7 +633,7 @@ final class MetaCaps {
 			return array( self::NO_GRANT );
 		}
 
-		$needed = self::edit_capability( (string) $post->post_status );
+		$needed = self::edit_capability_for( $post );
 		if ( 'auto-draft' === $post->post_status || null === $needed ) {
 			return array( self::NO_GRANT );
 		}
@@ -540,7 +721,7 @@ final class MetaCaps {
 				return array( Capabilities::READ );
 
 			case 'edit_post':
-				$needed = self::edit_capability( (string) $post->post_status );
+				$needed = self::edit_capability_for( $post );
 
 				return null === $needed || self::has_extra_requirement( $post, $caps ) ? array( self::NO_GRANT ) : array( $needed );
 
