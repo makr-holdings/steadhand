@@ -117,7 +117,8 @@ final class EditLock implements Rule {
 	}
 
 	/**
-	 * The lock meta of the post as the two sources see it, or null when the checked read failed.
+	 * The lock meta of the post as the two sources see it, or null when the checked read failed. Each _edit_lock value is read on its
+	 * own: with several rows, any live one held by another user blocks.
 	 *
 	 * The get_post_meta() calls run first. Their cache load runs a query that leaves rows in $wpdb->last_result, and lock_rows() flushes them
 	 * after its own read, so nothing is left behind for a later blanked read of core's.
@@ -153,6 +154,10 @@ final class EditLock implements Rule {
 	 * Reads the post's _edit_lock and _edit_last rows from the postmeta table in one checked query. The rows are flushed afterwards,
 	 * so a later blanked read of core's does not take them.
 	 *
+	 * A row that does not have a string meta_key and a string meta_value means the statement was swapped for another one (a query
+	 * filter can do that), so the read is a failure. A statement rewritten to return no rows cannot be told from a clean read with
+	 * no lock; that is a known limit.
+	 *
 	 * @param int $post_id Post ID.
 	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the read failed.
 	 */
@@ -166,6 +171,16 @@ final class EditLock implements Rule {
 
 		$rows = self::checked_rows( $prepared );
 		$wpdb->flush();
+
+		if ( null === $rows ) {
+			return null;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( ! isset( $row['meta_key'], $row['meta_value'] ) || ! is_string( $row['meta_key'] ) || ! is_string( $row['meta_value'] ) ) {
+				return null;
+			}
+		}
 
 		return $rows;
 	}

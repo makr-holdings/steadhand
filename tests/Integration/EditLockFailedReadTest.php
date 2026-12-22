@@ -58,6 +58,53 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * Runs $work while every query that contains $needle is replaced by $replacement, a statement that runs and returns rows of
+	 * another shape. Error suppression and last_error are restored.
+	 *
+	 * @param string   $needle      The text a replaced query contains.
+	 * @param string   $replacement The statement to run instead.
+	 * @param callable $work        The code to run.
+	 */
+	private function with_statement_replaced( string $needle, string $replacement, callable $work ): void {
+		global $wpdb;
+
+		$previous_error    = $wpdb->last_error;
+		$previous_suppress = $wpdb->suppress_errors( true );
+		$rewrite           = static function ( $query ) use ( $needle, $replacement ) {
+			return str_contains( (string) $query, $needle ) ? $replacement : $query;
+		};
+
+		add_filter( 'query', $rewrite );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'query', $rewrite );
+			$wpdb->suppress_errors( $previous_suppress );
+			$wpdb->last_error = $previous_error;
+		}
+	}
+
+	/**
+	 * Runs $work with a get_post_metadata filter that gives $value for the single-value read of $meta_key, and leaves every other read alone.
+	 *
+	 * @param string   $meta_key The meta key the filter answers for.
+	 * @param string   $value    The value the filter returns.
+	 * @param callable $work     The code to run.
+	 */
+	private function with_meta_filter( string $meta_key, string $value, callable $work ): void {
+		$hook = static function ( $check, $object_id, $key, $single ) use ( $meta_key, $value ) {
+			return $meta_key === $key && $single ? $value : $check;
+		};
+
+		add_filter( 'get_post_metadata', $hook, 10, 4 );
+		try {
+			$work();
+		} finally {
+			remove_filter( 'get_post_metadata', $hook, 10 );
+		}
+	}
+
+	/**
 	 * Another user, who can hold a lock.
 	 */
 	private function other_user(): int {
@@ -137,7 +184,7 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 	}
 
 
-	public function test_a_lock_held_by_another_user_is_control_passes_only_when_the_read_works_and_blocks_when_it_is_held(): void {
+	public function test_a_readable_lock_held_by_another_user_blocks(): void {
 		$agent = $this->make_agent();
 		$post  = $this->post_with_lock( time() . ':' . $this->other_user() );
 
@@ -168,7 +215,10 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 		$this->with_blanked_query(
 			self::MARKER,
 			function () use ( $post, $agent ): void {
-				$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() );
+				$result = $this->evaluate( $post, $agent );
+
+				$this->assertSame( Result::MODE_BLOCK, $result->mode() );
+				$this->assertSame( self::UNREADABLE, $result->message() );
 			}
 		);
 	}
@@ -179,7 +229,10 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 
 		$this->with_wpdb_not_ready(
 			function () use ( $post, $agent ): void {
-				$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() );
+				$result = $this->evaluate( $post, $agent );
+
+				$this->assertSame( Result::MODE_BLOCK, $result->mode() );
+				$this->assertSame( self::UNREADABLE, $result->message() );
 			}
 		);
 	}
@@ -229,7 +282,10 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 
 		$this->with_wpdb_not_ready(
 			function () use ( $post, $agent ): void {
-				$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() );
+				$result = $this->evaluate( $post, $agent );
+
+				$this->assertSame( Result::MODE_BLOCK, $result->mode() );
+				$this->assertSame( self::UNREADABLE, $result->message() );
 			}
 		);
 	}
@@ -424,5 +480,135 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 		);
 
 		$this->assertSame( array(), $wpdb->last_result, 'A failed read must not leave the earlier rows behind.' );
+	}
+
+	public function test_two_lock_rows_with_another_users_live_lock_second_block(): void {
+		$agent = $this->make_agent();
+		$human = $this->other_user();
+		$post  = $this->post_with_lock( null );
+		add_post_meta( $post, '_edit_lock', time() . ':' . $agent );
+		add_post_meta( $post, '_edit_lock', time() . ':' . $human );
+		clean_post_cache( $post );
+
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode(), 'Any live row held by another user blocks.' );
+	}
+
+	public function test_a_timestamp_only_lock_with_two_edit_last_rows_naming_the_agent_then_another_user_blocks(): void {
+		$agent = $this->make_agent();
+		$human = $this->other_user();
+		$post  = $this->post_with_lock( (string) time() );
+		add_post_meta( $post, '_edit_last', (string) $agent );
+		add_post_meta( $post, '_edit_last', (string) $human );
+		clean_post_cache( $post );
+
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode(), 'Every _edit_last value must name the agent.' );
+	}
+
+	public function test_an_edit_last_filter_naming_the_agent_does_not_hide_another_users_edit_last_in_the_table(): void {
+		$agent = $this->make_agent();
+		$human = $this->other_user();
+		$post  = $this->post_with_lock( (string) time() );
+		update_post_meta( $post, '_edit_last', (string) $human );
+		clean_post_cache( $post );
+
+		$this->with_meta_filter(
+			'_edit_last',
+			(string) $agent,
+			fn () => $this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() )
+		);
+	}
+
+	public function test_an_edit_last_filter_naming_another_user_blocks_when_the_table_names_the_agent(): void {
+		$agent = $this->make_agent();
+		$human = $this->other_user();
+		$post  = $this->post_with_lock( (string) time() );
+		update_post_meta( $post, '_edit_last', (string) $agent );
+		clean_post_cache( $post );
+
+		$this->with_meta_filter(
+			'_edit_last',
+			(string) $human,
+			fn () => $this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() )
+		);
+	}
+
+	public function test_an_edit_lock_filter_that_hides_the_lock_does_not_exempt_the_write(): void {
+		$agent = $this->make_agent();
+		$post  = $this->post_with_lock( time() . ':' . $this->other_user() );
+
+		$this->with_meta_filter(
+			'_edit_lock',
+			'',
+			fn () => $this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() )
+		);
+	}
+
+	public function test_a_stale_cached_empty_lock_does_not_hide_a_lock_in_the_table(): void {
+		global $wpdb;
+
+		$agent = $this->make_agent();
+		$human = $this->other_user();
+		$post  = $this->post_with_lock( null );
+		$this->assertSame( '', get_post_meta( $post, '_edit_lock', true ), 'Premise: the object cache now holds "no lock".' );
+
+		// Written straight to the table, so the cached "no lock" is not refreshed.
+		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: a lock the object cache does not know about.
+			$wpdb->postmeta,
+			array(
+				'post_id'    => $post,
+				'meta_key'   => '_edit_lock', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Core's lock key.
+				'meta_value' => time() . ':' . $human, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Core's lock value.
+			)
+		);
+		$this->assertSame( '', get_post_meta( $post, '_edit_lock', true ), 'Premise: the cache still hides the lock.' );
+
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode() );
+	}
+
+	public function test_a_statement_swapped_for_one_returning_no_lock_columns_is_unreadable_even_with_core_blinded(): void {
+		$agent = $this->make_agent();
+		$post  = $this->post_with_lock( time() . ':' . $this->other_user() );
+
+		$this->with_failing_query(
+			self::CORE_META_LOAD,
+			function () use ( $post, $agent ): void {
+				$this->assertSame( '', get_post_meta( $post, '_edit_lock', true ), 'Premise: core\'s read gives no lock.' );
+
+				$this->with_statement_replaced(
+					self::MARKER,
+					'SELECT 1 AS x',
+					function () use ( $post, $agent ): void {
+						$result = $this->evaluate( $post, $agent );
+
+						$this->assertSame( Result::MODE_BLOCK, $result->mode() );
+						$this->assertSame( self::UNREADABLE, $result->message() );
+					}
+				);
+			}
+		);
+	}
+
+	public function test_a_statement_swapped_for_one_returning_meta_id_only_is_unreadable_even_with_core_blinded(): void {
+		global $wpdb;
+
+		$agent     = $this->make_agent();
+		$post      = $this->post_with_lock( time() . ':' . $this->other_user() );
+		$statement = "SELECT meta_id FROM {$wpdb->postmeta} LIMIT 1"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, in a test fixture.
+
+		$this->with_failing_query(
+			self::CORE_META_LOAD,
+			function () use ( $post, $agent, $statement ): void {
+				$this->with_statement_replaced(
+					self::MARKER,
+					$statement,
+					function () use ( $post, $agent ): void {
+						$result = $this->evaluate( $post, $agent );
+
+						$this->assertSame( Result::MODE_BLOCK, $result->mode() );
+						$this->assertSame( self::UNREADABLE, $result->message() );
+					}
+				);
+			}
+		);
 	}
 }
