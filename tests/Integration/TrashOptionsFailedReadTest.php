@@ -751,6 +751,13 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 		);
 
 		$this->with_stored_rows(
+			array( array( 'page_on_front', (string) $page ), array( 'page_on_front', '0' ) ),
+			function () use ( $page ): void {
+				$this->assertSame( 'front', TrashRules::blocker( $page ), 'The first row names the page.' );
+			}
+		);
+
+		$this->with_stored_rows(
 			array( array( 'sticky_posts', 'a:0:{}' ), array( 'sticky_posts', 'a:1:{i:0;i:' . $page . ';}' ) ),
 			function () use ( $page ): void {
 				$this->assertSame( 'sticky', TrashRules::blocker( $page ), 'The second sticky row names the page.' );
@@ -763,7 +770,7 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 		$this->attachment_child_of( $page );
 		$parent = get_post( $page );
 
-		foreach ( array( '', '0', 'i:0;', 'b:0;', 's:1:"0";', 's:0:"";', 'N;' ) as $off ) {
+		foreach ( array( '', '0', 'i:0;', 'b:0;', 'd:0;', 'a:0:{}', 's:1:"0";', 's:0:"";', 'N;' ) as $off ) {
 			$this->with_stored_rows(
 				array( array( 'wp_attachment_pages_enabled', $off ) ),
 				function () use ( $parent, $off ): void {
@@ -925,6 +932,161 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 
 		$this->assertIsArray( $this->restore( $page ), 'The retry, with the read working and the slug check back, goes through.' );
 		$this->assertSame( 'draft', $this->status_of( $page ) );
+	}
+
+	/**
+	 * Runs $work with the stored sticky_posts row set to $raw, and get_option() hiding the option, so only the stored row can name a post.
+	 *
+	 * @param string   $raw  The stored string.
+	 * @param callable $work The code to run.
+	 */
+	private function with_stored_sticky_hidden( string $raw, callable $work ): void {
+		$this->with_stored_rows(
+			array( array( 'sticky_posts', $raw ) ),
+			function () use ( $work ): void {
+				$this->with_option_hidden_or_set( 'sticky_posts', array(), $work );
+			}
+		);
+	}
+
+	public function test_a_stored_sticky_list_with_an_odd_entry_still_names_the_post_and_the_writer_refuses(): void {
+		$post = $this->draft_post();
+		$this->draft_trasher();
+		$before = $this->snapshot( $post );
+
+		$lists = array(
+			array( $post, '' ),
+			array( $post, false ),
+			array( $post, null ),
+			array( $post, -3 ),
+			array( $post, array( 1 ) ),
+		);
+		foreach ( $lists as $list ) {
+			$this->with_stored_sticky_hidden(
+				serialize( $list ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture: the stored form of a list.
+				function () use ( $post ): void {
+					$this->assertSame( 'sticky', TrashRules::blocker( $post ), 'The stored list names the post beside an odd entry.' );
+				}
+			);
+		}
+
+		$this->with_stored_sticky_hidden(
+			serialize( array( $post, '' ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture.
+			function () use ( $post, $before ): void {
+				$this->assert_refused( $this->trash( $post ), 'steadhand_refused_sticky_post', self::STICKY );
+				$this->assertSame( $before, $this->snapshot( $post ), 'The post is unchanged.' );
+			}
+		);
+	}
+
+	public function test_a_stored_sticky_list_of_10001_entries_still_names_the_post(): void {
+		$post = $this->draft_post();
+		$list = range( 1, 10001 );
+
+		$list[10000] = $post;
+
+		$this->with_stored_sticky_hidden(
+			serialize( $list ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture: a list longer than a regex could read.
+			function () use ( $post ): void {
+				$this->assertSame( 'sticky', TrashRules::blocker( $post ) );
+			}
+		);
+	}
+
+	public function test_stored_ids_are_read_as_core_casts_them(): void {
+		foreach ( array( ' 12', '12abc', 'd:12;', 's:3:" 12";', 'i:12;' ) as $raw ) {
+			$this->with_stored_rows(
+				array( array( 'page_on_front', $raw ) ),
+				function () use ( $raw ): void {
+					$this->assertSame( 'front', TrashRules::blocker( 12 ), 'Stored as ' . $raw . ', the ID is 12.' );
+				}
+			);
+		}
+	}
+
+	public function test_an_array_or_an_object_stored_as_an_id_names_no_post(): void {
+		$this->with_stored_rows(
+			array( array( 'page_on_front', serialize( array( 1 ) ) ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture.
+			function (): void {
+				$this->assertNull( TrashRules::blocker( 1 ), 'An array does not cast to post 1.' );
+				$this->assertNull( TrashRules::blocker( 12 ) );
+			}
+		);
+
+		TrashOptionsWakeupProbe::$wakeups = 0;
+
+		$raw = serialize( new TrashOptionsWakeupProbe() ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- Test fixture: an object of a class with __wakeup().
+
+		unserialize( $raw ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Control: an ordinary unserialize runs __wakeup().
+		$this->assertSame( 1, TrashOptionsWakeupProbe::$wakeups, 'Control: __wakeup() runs for an ordinary unserialize.' );
+		TrashOptionsWakeupProbe::$wakeups = 0;
+
+		$this->with_stored_rows(
+			array( array( 'page_on_front', $raw ), array( 'sticky_posts', $raw ) ),
+			function (): void {
+				$this->assertNull( TrashRules::blocker( 12 ), 'An object names no post, as an ID and as a sticky list.' );
+				$this->assertNull( TrashRules::blocker( 1 ) );
+			}
+		);
+		$this->assertSame( 0, TrashOptionsWakeupProbe::$wakeups, 'The stored object is not instantiated, so __wakeup() does not run.' );
+	}
+
+	public function test_an_attachment_row_with_a_trailing_space_name_is_read_under_the_canonical_name(): void {
+		$page = $this->draft_page();
+
+		$this->with_stored_rows(
+			array( array( ' page_on_front ', (string) $page ) ),
+			function () use ( $page ): void {
+				$this->assertSame( 'front', TrashRules::blocker( $page ), 'The name is trimmed, then compared without case.' );
+			}
+		);
+	}
+
+	public function test_a_live_restore_lowered_to_pending_whose_slug_is_lost_is_a_partial_error(): void {
+		// A childless page: only the unreadable read makes the backstop's walk answer true.
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_name'   => 'live-parent',
+			)
+		);
+		$this->live_trasher();
+		$this->assertIsArray( $this->trash( $parent ), 'Control: the publisher trashes the live parent.' );
+
+		$lower = static function ( array $data, array $postarr ) use ( $parent ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $parent && 'publish' === ( $data['post_status'] ?? '' ) ) {
+				$data['post_status'] = 'pending';
+			}
+
+			return $data;
+		};
+		add_filter( 'wp_insert_post_data', $lower, 10, 2 );
+
+		$out = null;
+		try {
+			// The first slug read is blanked, so the write loses the slug. The marked options read is blanked too, so the backstop's
+			// live-children walk cannot read the rows and answers true.
+			$this->with_nth_query_blanked(
+				'steadhand:held_slug',
+				1,
+				function () use ( &$out, $parent ): void {
+					$this->with_blanked_query(
+						self::MARKER,
+						function () use ( &$out, $parent ): void {
+							$out = $this->restore( $parent );
+						}
+					);
+				}
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $lower, 10 );
+		}
+
+		$this->assert_refused( $out, 'steadhand_update_partial' );
+		$this->assertSame( 'pending', $this->status_of( $parent ) );
+		clean_post_cache( $parent );
+		$this->assertSame( '', (string) get_post( $parent )->post_name, 'The page has no slug.' );
 	}
 
 	/**

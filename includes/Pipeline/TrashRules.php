@@ -229,9 +229,9 @@ final class TrashRules {
 	 * holds a positive ID, whatever show_on_front says: core resets page_on_front to 0 when that page is trashed, so the saved
 	 * selection would be lost. The posts page and the privacy policy page are protected by their own options.
 	 *
-	 * This is the permission layer's read: it uses get_option() only, so it is served from the options cache and makes no direct read of the options table. The
-	 * writer's check, blocker(), reads the stored rows as well and refuses when they cannot be read, and it is the check that decides
-	 * a trash (PostWriter::move_to_trash()). A permission check that passes here is not the last word.
+	 * This is the permission layer's read: it uses get_option() only, so it is served from the options cache and makes no direct read
+	 * of the options table. The writer's check, blocker(), reads the stored rows as well and refuses when they cannot be read, and it
+	 * is the check that decides a trash (PostWriter::move_to_trash()). A permission check that passes here is not the last word.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return string|null 'front', 'posts' or 'privacy', or null.
@@ -502,7 +502,7 @@ final class TrashRules {
 				return null;
 			}
 
-			$canonical = strtolower( $name );
+			$canonical = strtolower( trim( $name ) );
 			if ( ! in_array( $canonical, $names, true ) ) {
 				return null;
 			}
@@ -520,9 +520,25 @@ final class TrashRules {
 	}
 
 	/**
-	 * The post IDs one stored option names, one per row that holds an ID. The stored string is parsed, never unserialized: a plain digit
-	 * string, a serialized integer or a serialized string of digits gives its ID. Anything else gives no ID from that row, so a stored
-	 * array or object can never cast to 1 or instantiate a class.
+	 * The value a stored option row holds, decoded the way core's maybe_unserialize() decodes it: a serialized string is unserialized, any
+	 * other string is returned as it is. Objects are not instantiated: allowed_classes is false, so an object of a real class comes back as
+	 * __PHP_Incomplete_Class and its __wakeup() or __unserialize() never runs. A value that does not unserialize gives false, as core's does.
+	 *
+	 * @param string $raw The stored string.
+	 * @return mixed
+	 */
+	private static function decode_stored( string $raw ): mixed {
+		if ( is_serialized( $raw ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Core's maybe_unserialize() does the same: a corrupt value is false, not a warning. allowed_classes is false, so no object of a real class is made.
+			return @unserialize( trim( $raw ), array( 'allowed_classes' => false ) );
+		}
+
+		return $raw;
+	}
+
+	/**
+	 * The post IDs one stored option names, one per row. Each row's value is decoded (see decode_stored()) and read as a post ID by
+	 * stored_id_value().
 	 *
 	 * @param array<string, string[]> $stored Rows from stored_options().
 	 * @param string                  $name   Option name.
@@ -531,36 +547,26 @@ final class TrashRules {
 	private static function stored_ids( array $stored, string $name ): array {
 		$ids = array();
 		foreach ( $stored[ $name ] ?? array() as $raw ) {
-			$ids[] = self::parse_id( $raw );
+			$ids[] = self::stored_id_value( self::decode_stored( $raw ) );
 		}
 
 		return $ids;
 	}
 
 	/**
-	 * The post ID a stored value holds: digits (`5`), a serialized integer (`i:5;`) or a serialized string of digits (`s:1:"5";`). Any
-	 * other value gives 0, which names no post.
+	 * A decoded option value as a post ID, the way get_option() casts it: an int for a scalar value (a digit string, " 12", "12abc" and a
+	 * float or a boolean all cast), and 0 for anything else. So an array, an object or null names no post, and an array cannot cast to 1.
 	 *
-	 * @param string $raw The stored string.
+	 * @param mixed $value The decoded value.
 	 */
-	private static function parse_id( string $raw ): int {
-		if ( 1 === preg_match( '/^\d+\z/', $raw ) ) {
-			return (int) $raw;
-		}
-
-		if ( 1 === preg_match( '/^i:(\d+);\z/', $raw, $match ) ) {
-			return (int) $match[1];
-		}
-
-		if ( 1 === preg_match( '/^s:\d+:"(\d+)";\z/', $raw, $match ) ) {
-			return (int) $match[1];
-		}
-
-		return 0;
+	private static function stored_id_value( mixed $value ): int {
+		return is_scalar( $value ) ? (int) $value : 0;
 	}
 
 	/**
-	 * The post IDs in every stored sticky_posts row that holds a flat list of IDs (see parse_list()).
+	 * The post IDs in every stored sticky_posts row. A row decodes to a list (see decode_stored()); each scalar entry is read as an ID with
+	 * (int), the same cast core's sticky rule applies with array_map( 'intval' ). A non-scalar entry is skipped, and a row that does not
+	 * decode to an array gives no IDs.
 	 *
 	 * @param array<string, string[]> $stored Rows from stored_options().
 	 * @return int[]
@@ -568,47 +574,15 @@ final class TrashRules {
 	private static function stored_sticky_ids( array $stored ): array {
 		$ids = array();
 		foreach ( $stored['sticky_posts'] ?? array() as $raw ) {
-			$ids = array_merge( $ids, self::parse_list( $raw ) );
-		}
+			$value = self::decode_stored( $raw );
+			if ( ! is_array( $value ) ) {
+				continue;
+			}
 
-		return $ids;
-	}
-
-	/**
-	 * The IDs of a serialized flat list, `a:N:{i:0;i:V;...}`, with integer keys and each value an integer or a string of digits. The
-	 * whole string must match the pattern and hold N entries, with each string's length equal to its declared length; anything else
-	 * (empty, truncated, nested, an object, a boolean) gives an empty list. The string is parsed with patterns only, never unserialized.
-	 *
-	 * @param string $raw The stored string.
-	 * @return int[]
-	 */
-	private static function parse_list( string $raw ): array {
-		if ( 1 !== preg_match( '/^a:(\d+):\{(.*)\}\z/s', $raw, $outer ) ) {
-			return array();
-		}
-
-		$body = $outer[2];
-		if ( 1 !== preg_match( '/^(?:i:\d+;(?:i:\d+;|s:\d+:"\d+";))*\z/', $body ) ) {
-			return array();
-		}
-
-		preg_match_all( '/i:\d+;(?:i:(\d+);|s:(\d+):"(\d+)";)/', $body, $entries, PREG_SET_ORDER );
-		if ( count( $entries ) !== (int) $outer[1] ) {
-			return array();
-		}
-
-		$ids = array();
-		foreach ( $entries as $entry ) {
-			// PREG_SET_ORDER leaves out the groups after the one that matched, so an integer entry has no string groups.
-			$integer = $entry[1] ?? '';
-			$length  = (int) ( $entry[2] ?? -1 );
-			$digits  = $entry[3] ?? '';
-			if ( '' !== $integer ) {
-				$ids[] = (int) $integer;
-			} elseif ( strlen( $digits ) === $length ) {
-				$ids[] = (int) $digits;
-			} else {
-				return array();
+			foreach ( $value as $entry ) {
+				if ( is_scalar( $entry ) ) {
+					$ids[] = (int) $entry;
+				}
 			}
 		}
 
@@ -616,15 +590,16 @@ final class TrashRules {
 	}
 
 	/**
-	 * Whether any stored wp_attachment_pages_enabled row turns attachment pages on. The off values are the empty string (and NULL, which is
-	 * read as ''), '0', and the serialized forms of false and of 0 and "0" that core can store: 'i:0;', 'b:0;', 's:1:"0";', 's:0:"";' and
-	 * 'N;'. Every other value is on, so an unfamiliar value refuses rather than allows. A missing row is off from that source.
+	 * Whether any stored wp_attachment_pages_enabled row turns attachment pages on, read as core reads it: the decoded value's truth.
+	 * Off are '', '0', 'i:0;', 'b:0;', 'd:0;', 'a:0:{}', 'N;' and 's:1:"0";' (and NULL, which is read as ''). An object is on, because it
+	 * is not a value core can turn into a plain off. A missing row is off from that source.
 	 *
 	 * @param array<string, string[]> $stored Rows from stored_options().
 	 */
 	private static function attachments_on_stored( array $stored ): bool {
 		foreach ( $stored['wp_attachment_pages_enabled'] ?? array() as $raw ) {
-			if ( ! in_array( $raw, array( '', '0', 'i:0;', 'b:0;', 's:1:"0";', 's:0:"";', 'N;' ), true ) ) {
+			$value = self::decode_stored( $raw );
+			if ( is_object( $value ) || (bool) $value ) {
 				return true;
 			}
 		}
