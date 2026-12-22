@@ -1332,9 +1332,9 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	}
 
 	/**
-	 * The same restore, with core's read blanked by the query filter instead of failing with an error. A blanked read leaves the
-	 * previous result in place for core's get_var(), so this checks that the verifying read does not leave a row that core's suffix
-	 * loop would take as a taken slug.
+	 * The same restore, with core's read blanked by the query filter instead of failing with an error. It checks that the restore
+	 * returns, and stores no slug, when the read is blanked. It does not check the flush() calls: this test still passes with them
+	 * removed. test_a_draft_page_with_a_live_child_does_not_loop_when_core_read_is_blanked() is the one that needs them.
 	 */
 	public function test_a_restored_draft_does_not_take_a_slug_when_core_read_is_blanked(): void {
 		$draft = $this->admin_post(
@@ -1360,5 +1360,401 @@ final class DraftSlugShadowTest extends TrashTestCase {
 		$this->assertSame( '', $result['slug'] );
 		$this->assertSame( '', $this->stored_slug_of( $draft ) );
 		$this->assert_serves( $live, '/foo/' );
+	}
+
+	/**
+	 * A wp_unique_post_slug filter that keeps the requested slug, as a multilingual plugin may, is not overridden while the reads work.
+	 * Steadhand verifies core's own answer, which was taken before the filter ran, so the draft gets the slug the filter returned.
+	 */
+	public function test_a_wp_unique_post_slug_filter_that_keeps_the_slug_is_not_overridden_when_reads_work(): void {
+		$this->published( 'shared-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->on(
+			'wp_unique_post_slug',
+			static fn( string $slug, int $id, string $status, string $type, int $post_parent, string $original ): string => $original,
+			10,
+			6
+		);
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'shared-slug',
+			)
+		);
+		$this->assertSame( 'shared-slug', $out['slug'] );
+		$this->assertSame( 'shared-slug', $this->stored_slug_of( $draft ) );
+		$this->assertSame( array(), $this->slug_warnings( $out['warnings'] ) );
+
+		$created = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title' => 'Shared',
+				'slug'  => 'shared-slug',
+			)
+		);
+		$this->assertSame( 'shared-slug', $created['slug'] );
+		$this->assertSame( array(), $this->slug_warnings( $created['warnings'] ) );
+	}
+
+	/**
+	 * A pre_wp_unique_post_slug filter that keeps the requested slug short-circuits core before any read. Core records no answer,
+	 * so there is nothing to verify, and the draft gets the slug as sent, as it did before this check.
+	 */
+	public function test_a_pre_wp_unique_post_slug_filter_that_keeps_the_slug_is_not_overridden_when_reads_work(): void {
+		$this->published( 'shared-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->on(
+			'pre_wp_unique_post_slug',
+			static fn( mixed $override, string $slug ): string => $slug,
+			10,
+			2
+		);
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'shared-slug',
+			)
+		);
+		$this->assertSame( 'shared-slug', $out['slug'] );
+		$this->assertSame( 'shared-slug', $this->stored_slug_of( $draft ) );
+		$this->assertSame( array(), $this->slug_warnings( $out['warnings'] ) );
+
+		$created = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title' => 'Shared',
+				'slug'  => 'shared-slug',
+			)
+		);
+		$this->assertSame( 'shared-slug', $created['slug'] );
+		$this->assertSame( array(), $this->slug_warnings( $created['warnings'] ) );
+	}
+
+	/**
+	 * The same keeping wp_unique_post_slug filter, with core's read failing. Core's answer is then the free slug, the filter keeps it,
+	 * and Steadhand's read of core's answer finds the published post. The draft must not take the published slug.
+	 */
+	public function test_a_wp_unique_post_slug_filter_does_not_make_a_draft_take_a_slug_when_core_read_fails(): void {
+		$this->published( 'shared-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->on(
+			'wp_unique_post_slug',
+			static fn( string $slug, int $id, string $status, string $type, int $post_parent, string $original ): string => $original,
+			10,
+			6
+		);
+		$this->act_as_agent();
+
+		$out = array();
+		$this->with_failing_query(
+			self::CORE_READ,
+			function () use ( &$out, $draft ): void {
+				$out = $this->output_of(
+					self::UPDATE_TOOL,
+					array(
+						'id'   => $draft,
+						'slug' => 'shared-slug',
+					)
+				);
+			}
+		);
+
+		$this->assertSame( 'my-draft', $out['slug'] );
+		$this->assertSame( 'my-draft', $this->stored_slug_of( $draft ) );
+	}
+
+	/**
+	 * A draft page with a published child, updated by a draft-only agent to a slug another page uses, with core's read blanked. Core's
+	 * children read (locked()) leaves a row in $wpdb->last_result, and core's blanked get_var() would read that row as "taken" on every
+	 * pass of its suffix loop. The call must return, and the page keeps its slug. The query filter counts core's blanked reads and
+	 * throws after 200, so a regression fails fast instead of looping.
+	 */
+	public function test_a_draft_page_with_a_live_child_does_not_loop_when_core_read_is_blanked(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'draft-parent',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_name'   => 'live-child',
+				'post_parent' => $parent,
+			)
+		);
+		$this->published( 'taken-page', array( 'post_type' => 'page' ) );
+		$this->act_as_agent();
+
+		$blanked = 0;
+		$guard   = static function ( $query ) use ( &$blanked ) {
+			if ( ! str_contains( (string) $query, self::CORE_READ ) ) {
+				return $query;
+			}
+
+			++$blanked;
+			if ( $blanked > 200 ) {
+				throw new \RuntimeException( 'Core read blanked more than 200 times: the suffix loop is not ending.' );
+			}
+
+			return '';
+		};
+
+		add_filter( 'query', $guard, 10, 1 );
+		try {
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $parent,
+					'slug' => 'taken-page',
+				)
+			);
+		} finally {
+			remove_filter( 'query', $guard, 10 );
+		}
+
+		$this->assertLessThanOrEqual( 200, $blanked );
+		$this->assertSame( 'draft-parent', $this->stored_slug_of( $parent ) );
+	}
+
+	/**
+	 * Restores the second of two trashed drafts of one slug while core's read fails. The second is named foo__trashed-2 on the table, and
+	 * its desired slug is foo, which a published post uses. The fallback must store no slug and not the trash name.
+	 */
+	public function test_a_restore_of_a_second_trashed_draft_stores_no_trash_name_when_core_read_fails(): void {
+		$first  = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'foo',
+			)
+		);
+		$second = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'foo',
+			)
+		);
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		$this->trash( $first );
+		$this->trash( $second );
+		$this->assertSame( 'foo__trashed-2', $this->stored_slug_of( $second ), 'Control: core names the second trashed draft with a suffix.' );
+		$live = $this->published( 'foo' );
+
+		$result = null;
+		$this->with_failing_query(
+			self::CORE_READ,
+			function () use ( &$result, $second ): void {
+				$result = $this->restore( $second );
+			}
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'draft', $result['status'] );
+		$this->assertSame( '', $result['slug'] );
+		$this->assertSame( '', $this->stored_slug_of( $second ) );
+		$this->assert_serves( $live, '/foo/' );
+	}
+
+	/**
+	 * The verifying read and the fresh re-read of the post both fail for an existing draft. Nothing is taken, but the post is stored with
+	 * no slug, and the call says it was not kept. This documents the exception in unchanged_slug(). A query filter blanks the verifying
+	 * read and then the next read of the post row, once per held save, so both held saves (slug_would_change() and the guard) see the
+	 * same failures.
+	 */
+	public function test_an_existing_draft_loses_its_slug_when_the_verifying_read_and_the_re_read_both_fail(): void {
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->published( 'taken-slug' );
+		$this->act_as_agent();
+
+		$stage  = 0;
+		$filter = static function ( $query ) use ( &$stage ) {
+			$query = (string) $query;
+			if ( 0 === $stage && str_contains( $query, self::CHECK_READ ) ) {
+				$stage = 1;
+
+				return '';
+			}
+
+			if ( 1 === $stage && str_contains( $query, 'SELECT * FROM' ) && str_contains( $query, 'WHERE ID = ' ) ) {
+				$stage = 0;
+
+				return '';
+			}
+
+			return $query;
+		};
+
+		add_filter( 'query', $filter, 10, 1 );
+		try {
+			$out = $this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $draft,
+					'slug' => 'taken-slug',
+				)
+			);
+		} finally {
+			remove_filter( 'query', $filter, 10 );
+		}
+
+		$this->assertSame( '', $out['slug'] );
+		$this->assertSame( '', $this->stored_slug_of( $draft ) );
+		$warnings = $this->slug_warnings( $out['warnings'] );
+		$this->assertCount( 1, $warnings );
+		$this->assertStringContainsString( 'was not kept, so the post has no slug', $warnings[0] );
+	}
+
+	/**
+	 * A pending post, updated by a draft-only agent to a taken slug, while core's read fails. Core blanks the slug of a pending post
+	 * whose author may not publish it, so the draft-only control is '' with working reads too: this case does not reach the held slug.
+	 * The publishing caller variant below does.
+	 */
+	public function test_a_pending_post_of_a_draft_only_agent_is_not_given_a_taken_slug_when_core_read_fails(): void {
+		// Created as the administrator: core blanks a pending post's slug at creation when the current user may not publish.
+		wp_set_current_user( $this->admin_id() );
+		$pending = $this->admin_post(
+			array(
+				'post_status' => 'pending',
+				'post_name'   => 'my-pending',
+			)
+		);
+		$control = $this->admin_post(
+			array(
+				'post_status' => 'pending',
+				'post_name'   => 'control-pending',
+			)
+		);
+		$this->published( 'taken-slug' );
+		$this->act_as_agent();
+
+		$control_out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $control,
+				'slug' => 'taken-slug',
+			)
+		);
+		$this->assertSame( '', $control_out['slug'], 'Control: core blanks a pending slug for an author who may not publish.' );
+
+		$out = array();
+		$this->with_failing_query(
+			self::CORE_READ,
+			function () use ( &$out, $pending ): void {
+				$out = $this->output_of(
+					self::UPDATE_TOOL,
+					array(
+						'id'   => $pending,
+						'slug' => 'taken-slug',
+					)
+				);
+			}
+		);
+
+		$this->assertSame( '', $out['slug'] );
+		$this->assertSame( '', $this->stored_slug_of( $pending ) );
+	}
+
+	/**
+	 * A pending post updated by a caller that may publish keeps the slug it is given, so the held slug applies. With core's read failing,
+	 * the post keeps its stored slug. The control, with working reads, is suffixed.
+	 */
+	public function test_a_pending_post_of_a_publishing_caller_does_not_take_a_taken_slug_when_core_read_fails(): void {
+		// Created as the administrator: core blanks a pending post's slug at creation when the current user may not publish.
+		wp_set_current_user( $this->admin_id() );
+		$pending = $this->admin_post(
+			array(
+				'post_status' => 'pending',
+				'post_name'   => 'my-pending',
+			)
+		);
+		$control = $this->admin_post(
+			array(
+				'post_status' => 'pending',
+				'post_name'   => 'control-pending',
+			)
+		);
+		$this->published( 'taken-slug' );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$control_out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $control,
+				'slug' => 'taken-slug',
+			)
+		);
+		$this->assertSame( 'taken-slug-2', $control_out['slug'] );
+
+		$out = array();
+		$this->with_failing_query(
+			self::CORE_READ,
+			function () use ( &$out, $pending ): void {
+				$out = $this->output_of(
+					self::UPDATE_TOOL,
+					array(
+						'id'   => $pending,
+						'slug' => 'taken-slug',
+					)
+				);
+			}
+		);
+
+		$this->assertSame( 'my-pending', $out['slug'] );
+		$this->assertSame( 'my-pending', $this->stored_slug_of( $pending ) );
+	}
+
+	/**
+	 * A caller that may publish updates a draft's slug to one a published post uses, with working reads. The draft is suffixed, as it
+	 * was before the verifying read existed.
+	 */
+	public function test_a_publishing_caller_gets_the_usual_suffix_on_a_draft_slug_update(): void {
+		$this->published( 'taken-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $draft,
+				'slug' => 'taken-slug',
+			)
+		);
+
+		$this->assertSame( 'taken-slug-2', $out['slug'] );
+		$this->assertSame( 'taken-slug-2', $this->stored_slug_of( $draft ) );
+		$this->assertCount( 1, $this->slug_warnings( $out['warnings'] ) );
 	}
 }
