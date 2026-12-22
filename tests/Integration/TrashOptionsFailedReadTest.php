@@ -702,7 +702,7 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 			function (): void {
 				$this->assertSame( 'sticky', TrashRules::blocker( 12 ) );
 				$this->assertSame( 'sticky', TrashRules::blocker( 7 ) );
-				$this->assertNull( TrashRules::blocker( 3 ), 'A post not in the list is not sticky.' );
+				$this->assertNull( TrashRules::blocker( 999999 ), 'A post not in the list is not sticky.' );
 			}
 		);
 

@@ -1513,7 +1513,7 @@ final class PostWriter {
 			TrashRules::refresh_options();
 		}
 
-		return TrashRules::has_live_children( $post, $fresh );
+		return TrashRules::has_live_children( $post, true );
 	}
 
 	/**
