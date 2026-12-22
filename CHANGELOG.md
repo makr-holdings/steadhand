@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ### Security
 - A draft, pending or auto-draft post that WordPress may publish with a Customizer change needs `steadhand_publish`, not only `steadhand_write_drafts`, to be updated, trashed or restored. That covers a post that a Customizer changeset marks or lists for publishing, and, while more than 100 unpublished changesets exist, every draft, pending or auto-draft post. A draft, pending or auto-draft child page that is such a post counts as live for its parent's address, so changing the parent's slug, trashing it or restoring it needs `steadhand_publish` too. WordPress may publish such a post with the Customizer changeset, with no person opening it.
-- The live-children check and the two Customizer reads now refuse when their database read fails or does not run. Before, a failed read of a page's children was taken as "no children", so a slug change, trash or restore of a draft page could go through.
+- The live-children check now refuses when the database read of a page's children fails or does not run. Before, a failed read was taken as "no children", so a slug change, trash or restore of a draft page could go through. The two Customizer reads above refuse in the same cases.
 
 ### Changed
 - GitHub Releases carry the dev zip only. The WordPress.org zip is still built and checked on every code change and every release, but it is not attached to a release until the `steadhand` slug is registered on WordPress.org, because it has no `Update URI` header to stop WordPress.org offering an update for that slug.

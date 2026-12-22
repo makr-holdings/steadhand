@@ -1016,7 +1016,7 @@ final class CustomizerDraftTest extends TrashTestCase {
 
 	/**
 	 * A blanked changeset read, with no error set, must not look like "nothing is listed": the list is null and the draft-only agent is
-	 * refused. The read also runs after a read that returned rows, which must not be reused.
+	 * refused.
 	 */
 	public function test_a_draft_is_refused_when_the_changeset_read_is_blanked(): void {
 		$post = $this->admin_post(

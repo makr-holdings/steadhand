@@ -1404,7 +1404,8 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 
 	/**
 	 * An agent without steadhand_publish trashes its own childless draft page and restores it. With the children read failing, the
-	 * restore is refused by the writer and the page stays in the trash. The control restores a separate, identical page.
+	 * restore is refused and the page stays in the trash. The refusal comes from the ability's object check, which runs before the
+	 * writer. The control restores a separate, identical page.
 	 */
 	public function test_restore_of_a_childless_trashed_draft_is_refused_while_the_children_read_fails(): void {
 		$control = $this->page( 'draft', 'restore-control' );
