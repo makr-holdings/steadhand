@@ -276,7 +276,7 @@ final class AdminUndoScreenTest extends PostWriteTestCase {
 			'partial'      => array( 'notice-warning', 'the post may have been changed' ),
 			'log'          => array( 'notice-warning', 'could not record the undo' ),
 			'failed'       => array( 'notice-warning', 'The undo did not complete.' ),
-			'locked'       => array( 'notice-error', 'This post is open in the editor right now, or Steadhand could not check whether it is. Close the editor, or wait a few minutes after it is closed, and try again.' ),
+			'locked'       => array( 'notice-error', 'This post is open in the editor right now, or Steadhand could not check whether it is. If it is open, close it, wait a few minutes, and try again. Nothing was changed.' ),
 		);
 
 		foreach ( $expected as $code => $want ) {

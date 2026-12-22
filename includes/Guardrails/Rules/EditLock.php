@@ -154,9 +154,10 @@ final class EditLock implements Rule {
 	 * Reads the post's _edit_lock and _edit_last rows from the postmeta table in one checked query. The rows are flushed afterwards,
 	 * so a later blanked read of core's does not take them.
 	 *
-	 * A row that does not have a string meta_key and a string meta_value means the statement was swapped for another one (a query
-	 * filter can do that), so the read is a failure. A statement rewritten to return no rows cannot be told from a clean read with
-	 * no lock; that is a known limit.
+	 * A row must have both columns, meta_key as a string and meta_value as a string or NULL. A NULL meta_value is read as '', which
+	 * is no lock: core stores a NULL when a lock is set to null. Any other row means the statement was swapped for another one (a
+	 * query filter can do that), so the read is a failure. A statement rewritten so that it returns no lock rows, whether no rows or
+	 * rows with the right columns and other keys, cannot be told from a clean read with no lock; that is a known limit.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the read failed.
@@ -176,8 +177,14 @@ final class EditLock implements Rule {
 			return null;
 		}
 
-		foreach ( $rows as $row ) {
-			if ( ! isset( $row['meta_key'], $row['meta_value'] ) || ! is_string( $row['meta_key'] ) || ! is_string( $row['meta_value'] ) ) {
+		foreach ( $rows as $index => $row ) {
+			if ( ! array_key_exists( 'meta_key', $row ) || ! array_key_exists( 'meta_value', $row ) || ! is_string( $row['meta_key'] ) ) {
+				return null;
+			}
+
+			if ( null === $row['meta_value'] ) { // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The row's own column from the checked read.
+				$rows[ $index ]['meta_value'] = ''; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The row's own column from the checked read.
+			} elseif ( ! is_string( $row['meta_value'] ) ) { // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The row's own column from the checked read.
 				return null;
 			}
 		}

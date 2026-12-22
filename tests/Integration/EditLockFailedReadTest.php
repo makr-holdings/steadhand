@@ -105,6 +105,42 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * Adds a postmeta row straight to the table, with the given value, which may be NULL. The object cache is not told.
+	 *
+	 * @param int         $post_id Post ID.
+	 * @param string      $key     Meta key.
+	 * @param string|null $value   Meta value, or null for a NULL column.
+	 */
+	private function insert_raw_meta( int $post_id, string $key, ?string $value ): void {
+		global $wpdb;
+
+		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: a row with a NULL value, as core can store.
+			$wpdb->postmeta,
+			array(
+				'post_id'    => $post_id,
+				'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Core's meta keys, in a test fixture.
+				'meta_value' => $value, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Core's meta values, in a test fixture.
+			),
+			array( '%d', '%s', '%s' )
+		);
+	}
+
+	/**
+	 * The meta_value column of every row with the key, read straight from the table with no filter and no cache.
+	 *
+	 * @param int    $post_id Post ID.
+	 * @param string $key     Meta key.
+	 * @return array<int, mixed>
+	 */
+	private function stored_values( int $post_id, string $key ): array {
+		global $wpdb;
+
+		return $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: the stored column as it is.
+			$wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id", $post_id, $key ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; values go through prepare().
+		);
+	}
+
+	/**
 	 * Another user, who can hold a lock.
 	 */
 	private function other_user(): int {
@@ -610,5 +646,50 @@ final class EditLockFailedReadTest extends PostWriteTestCase {
 				);
 			}
 		);
+	}
+
+	public function test_an_edit_lock_stored_as_null_is_no_lock_and_the_write_goes_through(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_title'  => 'Before',
+			)
+		);
+		$this->insert_raw_meta( $post, '_edit_lock', null );
+		clean_post_cache( $post );
+		$this->assertSame( array( null ), $this->stored_values( $post, '_edit_lock' ), 'Premise: the stored row is a real NULL.' );
+
+		$this->act_as_agent();
+		$result = $this->execute_ability(
+			'steadhand/update-post',
+			array(
+				'id'    => $post,
+				'title' => 'After',
+			)
+		);
+
+		$this->assertNotWPError( $result, 'A NULL lock is no lock, so the write is allowed.' );
+		$this->assertSame( 'After', get_post( $post )->post_title );
+		$this->assertSame( array( null ), $this->stored_values( $post, '_edit_lock' ) );
+	}
+
+	public function test_an_edit_last_stored_as_null_with_no_live_lock_is_allowed(): void {
+		$agent = $this->make_agent();
+		$post  = $this->post_with_lock( null );
+		$this->insert_raw_meta( $post, '_edit_last', null );
+		clean_post_cache( $post );
+		$this->assertSame( array( null ), $this->stored_values( $post, '_edit_last' ), 'Premise: the stored row is a real NULL.' );
+
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( $post, $agent )->mode() );
+	}
+
+	public function test_a_live_timestamp_only_lock_with_edit_last_stored_as_null_still_blocks(): void {
+		$agent = $this->make_agent();
+		$post  = $this->post_with_lock( (string) time() );
+		$this->insert_raw_meta( $post, '_edit_last', null );
+		clean_post_cache( $post );
+		$this->assertSame( array( null ), $this->stored_values( $post, '_edit_last' ), 'Premise: the stored row is a real NULL.' );
+
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $post, $agent )->mode(), 'A missing holder blocks.' );
 	}
 }
