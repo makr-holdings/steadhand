@@ -394,7 +394,8 @@ final class AgentsScreen {
 
 		echo '<h3>' . esc_html__( 'Connect Claude Code', 'steadhand' ) . '</h3>';
 		if ( self::command_is_safe( $secret['username'], $endpoint ) ) {
-			printf( '<pre><code>%s</code></pre>', esc_html( self::command( $endpoint, $value ) ) );
+			printf( '<pre><code>%s</code></pre>', esc_html( self::command( self::connector_name( home_url() ), $endpoint, $value ) ) );
+			printf( '<p>%s</p>', esc_html__( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.', 'steadhand' ) );
 		} else {
 			printf( '<p>%s</p>', esc_html__( 'The command cannot be shown safely for this username or address, so only the endpoint and the header value are shown here.', 'steadhand' ) );
 		}
@@ -449,16 +450,58 @@ final class AgentsScreen {
 	}
 
 	/**
-	 * The Claude Code command. The endpoint is always wrapped in double quotes, so that ? & = in its query do not reach the shell as
-	 * special characters. The caller has checked it with command_is_safe(), so it has no double quote, and no other character that the
-	 * shell or cmd would expand.
+	 * The connector name of a site in Claude Code, built from the site's address, so that two sites give two connectors and neither hides
+	 * the other. The rule: the host (without one leading "www."), then ":port" if the URL has an explicit port, then the path; lowercased;
+	 * every run of characters outside a-z and 0-9 becomes one "-"; the ends are trimmed of "-". The name is "steadhand-" and that part,
+	 * capped at 64 characters with any trailing "-" removed. A URL with no host, or no part left after the rule, gives "steadhand".
 	 *
+	 * The result always matches /\A[a-z0-9-]+\z/, so it is safe to print inside the shell command. This is a pure function: it makes no
+	 * WordPress call. The caller passes the site's home URL.
+	 *
+	 * @param string $home The site's home URL.
+	 * @return string
+	 */
+	public static function connector_name( string $home ): string {
+		$parts = parse_url( $home ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Pure string parsing; no WordPress call is wanted here.
+		if ( ! is_array( $parts ) || ! isset( $parts['host'] ) ) {
+			return 'steadhand';
+		}
+
+		$host = strtolower( (string) $parts['host'] );
+		if ( str_starts_with( $host, 'www.' ) ) {
+			$host = substr( $host, 4 );
+		}
+		if ( '' === $host ) {
+			return 'steadhand';
+		}
+
+		$address = $host;
+		if ( isset( $parts['port'] ) ) {
+			$address .= ':' . $parts['port'];
+		}
+		$address .= strtolower( (string) ( $parts['path'] ?? '' ) );
+
+		$part = trim( (string) preg_replace( '/[^a-z0-9]+/', '-', $address ), '-' );
+		if ( '' === $part ) {
+			return 'steadhand';
+		}
+
+		return rtrim( substr( 'steadhand-' . $part, 0, 64 ), '-' );
+	}
+
+	/**
+	 * The Claude Code command. The name is the connector name from connector_name(), and it is always [a-z0-9-] by construction, so it
+	 * needs no check of its own in command_is_safe(). The endpoint is always wrapped in double quotes, so that ? & = in its query do not
+	 * reach the shell as special characters. The caller has checked it with command_is_safe(), so it has no double quote, and no other
+	 * character that the shell or cmd would expand.
+	 *
+	 * @param string $name     The connector name, from connector_name().
 	 * @param string $endpoint The MCP endpoint URL.
 	 * @param string $value    The Base64 value, or its placeholder.
 	 * @return string
 	 */
-	private static function command( string $endpoint, string $value ): string {
-		return 'claude mcp add --transport http steadhand "' . $endpoint . '" --header "Authorization: Basic ' . $value . '"';
+	private static function command( string $name, string $endpoint, string $value ): string {
+		return 'claude mcp add --transport http ' . $name . ' "' . $endpoint . '" --header "Authorization: Basic ' . $value . '"';
 	}
 
 	/**
@@ -514,7 +557,8 @@ final class AgentsScreen {
 
 		echo '<h4>' . esc_html__( 'Claude Code', 'steadhand' ) . '</h4>';
 		if ( self::command_is_safe( $agent->user_login, $endpoint ) ) {
-			printf( '<pre><code>%s</code></pre>', esc_html( self::command( $endpoint, 'BASE64_OF_USERNAME_AND_PASSWORD' ) ) );
+			printf( '<pre><code>%s</code></pre>', esc_html( self::command( self::connector_name( home_url() ), $endpoint, 'BASE64_OF_USERNAME_AND_PASSWORD' ) ) );
+			printf( '<p>%s</p>', esc_html__( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.', 'steadhand' ) );
 			printf( '<p>%s</p>', esc_html__( 'The value is the Base64 encoding of username:application-password: the username, a colon, and the Application Password. The one-time panel shown when a connection is added gives the finished command.', 'steadhand' ) );
 		} else {
 			printf( '<p>%s</p>', esc_html__( 'The command cannot be shown safely for this username or address, so it is not printed here. Connect the client with the endpoint and the header described below.', 'steadhand' ) );

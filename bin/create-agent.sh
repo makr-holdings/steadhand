@@ -129,7 +129,7 @@ Connect Claude Code with HTTP Basic auth:
   either file has the password. Use it only for this local development site, and revoke
   the Application Password when you are done with it.
 
-  claude mcp add --transport http steadhand ${ENDPOINT} --header "Authorization: Basic ${basic_token}"
+  claude mcp add --transport http steadhand-local ${ENDPOINT} --header "Authorization: Basic ${basic_token}"
 
 Any other MCP client needs this header on every request (the same warning applies):
 

@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - The live-children check now refuses when the database read of a page's children fails or does not run. Before, a failed read was taken as "no children", so a slug change, trash or restore of a draft page could go through. The two Customizer reads above refuse in the same cases.
 
 ### Changed
+- The Agents screen's Claude Code command names the connector after the site's address (for example `steadhand-example-com`), so two sites connected to one client get two connectors. The local `bin/create-agent.sh` prints the name `steadhand-local`.
 - GitHub Releases carry the dev zip only. The WordPress.org zip is still built and checked on every code change and every release, but it is not attached to a release until the `steadhand` slug is registered on WordPress.org, because it has no `Update URI` header to stop WordPress.org offering an update for that slug.
 
 ## [0.5.8] - 2026-12-18

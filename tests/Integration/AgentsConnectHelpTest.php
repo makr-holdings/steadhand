@@ -201,7 +201,16 @@ final class AgentsConnectHelpTest extends TestCase {
 	 * @return string
 	 */
 	private function escaped_command( string $value ): string {
-		return esc_html( 'claude mcp add --transport http steadhand "' . rest_url( 'steadhand/mcp' ) . '" --header "Authorization: Basic ' . $value . '"' );
+		return esc_html( 'claude mcp add --transport http ' . $this->connector() . ' "' . rest_url( 'steadhand/mcp' ) . '" --header "Authorization: Basic ' . $value . '"' );
+	}
+
+	/**
+	 * The connector name the screen gives this test site: built from its home URL.
+	 *
+	 * @return string
+	 */
+	private function connector(): string {
+		return AgentsScreen::connector_name( home_url() );
 	}
 
 	/**
@@ -248,6 +257,8 @@ final class AgentsConnectHelpTest extends TestCase {
 		$this->assertStringContainsString( esc_html( 'HTTP Basic: the agent\'s username and one of its Application Passwords' ), $html );
 		$this->assertStringContainsString( '<code>help-facts</code>', $html, 'The username.' );
 		$this->assertStringContainsString( '<pre><code>' . $this->escaped_command( 'BASE64_OF_USERNAME_AND_PASSWORD' ) . '</code></pre>', $html );
+		$this->assertStringContainsString( esc_html( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.' ), $html );
+		$this->assertStringNotContainsString( 'mcp add --transport http steadhand "', $html, 'The fixed name is gone.' );
 		$this->assertStringContainsString( esc_html( 'Ask the client to call the tool' ), $html );
 		$this->assertStringContainsString( '<code>steadhand-get-site-info</code>', $html );
 		$this->assertStringContainsString( 'notice notice-warning inline', $html );
@@ -297,6 +308,9 @@ final class AgentsConnectHelpTest extends TestCase {
 		$expected = base64_encode( 'panel-agent:' . $password ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Test: the expected header value.
 		$this->assertStringContainsString( 'Connect Claude Code', $html );
 		$this->assertStringContainsString( '<pre><code>' . $this->escaped_command( $expected ) . '</code></pre>', $html );
+		$this->assertStringContainsString( esc_html( 'mcp add --transport http ' . $this->connector() . ' "' ), $html, 'The name comes from this site\'s home URL.' );
+		$this->assertStringNotContainsString( 'mcp add --transport http steadhand "', $html );
+		$this->assertStringContainsString( esc_html( 'The name after "http" is this site\'s connector name in Claude Code. Each site needs its own name.' ), $html );
 		$this->assertStringContainsString( 'Authorization: Basic ' . $expected, $html, 'The header line under Other MCP clients.' );
 		$this->assertStringContainsString( 'This command and this header are shown once, with the password. They cannot be shown again.', $html );
 
@@ -404,6 +418,53 @@ final class AgentsConnectHelpTest extends TestCase {
 		$this->assertSame( array( base64_encode( $login . ':' . $password ) ), $this->real_header_values( $panel ), 'Only the header value.' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Test: the expected header value.
 	}
 
+	public function test_connector_name_follows_the_rule_for_the_examples(): void {
+		$cases = array(
+			'https://example.com'           => 'steadhand-example-com',
+			'https://www.Example.com/'      => 'steadhand-example-com',
+			'https://example.com/blog/'     => 'steadhand-example-com-blog',
+			'http://localhost:8888'         => 'steadhand-localhost-8888',
+			'https://xn--bcher-kva.example' => 'steadhand-xn-bcher-kva-example',
+			"https://b\u{00fc}cher.example" => 'steadhand-b-cher-example', // The two bytes of ü are one run outside a-z0-9, so one "-".
+			''                              => 'steadhand',
+			'not a url'                     => 'steadhand',
+			'https://www./'                 => 'steadhand',
+		);
+		foreach ( $cases as $home => $expected ) {
+			$this->assertSame( $expected, AgentsScreen::connector_name( $home ), 'Home URL: ' . bin2hex( $home ) );
+		}
+	}
+
+	public function test_connector_name_is_capped_at_64_characters_and_never_ends_in_a_dash(): void {
+		// "steadhand-" is 10 characters, so a 100-character host keeps 54 of its characters.
+		$this->assertSame( 'steadhand-' . str_repeat( 'a', 54 ), AgentsScreen::connector_name( 'https://' . str_repeat( 'a', 100 ) . '.example' ) );
+		// Here the 64th character is the "-" after the host, which is then trimmed.
+		$this->assertSame( 'steadhand-' . str_repeat( 'a', 53 ), AgentsScreen::connector_name( 'https://' . str_repeat( 'a', 53 ) . '.example' ) );
+	}
+
+	public function test_connector_name_is_always_plain_letters_digits_and_dashes_even_for_hostile_urls(): void {
+		$hostile = array(
+			'https://example.com/"; rm -rf $(id) `x` | ; ',
+			"https://exa mple.com/\nline\r\n\t",
+			'https://ex`ample.com/$(whoami)',
+			'https://user:pa\'ss@example.com:99999/a b;c|d&e',
+			'https://example.com/\\"quoted\\"',
+			'https://[::1]:8080/x',
+			'https://ex' . "\x00" . 'ample.com',
+			'javascript:alert(1)',
+			"https://b\u{00fc}cher.example/\u{2603}",
+			'https://' . str_repeat( '!', 200 ),
+			'https://' . str_repeat( 'a.', 80 ) . 'example',
+		);
+		foreach ( $hostile as $home ) {
+			$name = AgentsScreen::connector_name( $home );
+			$this->assertMatchesRegularExpression( '/\A[a-z0-9-]+\z/', $name, 'Home URL: ' . bin2hex( $home ) );
+			$this->assertLessThanOrEqual( 64, strlen( $name ) );
+			$this->assertStringStartsWith( 'steadhand', $name );
+			$this->assertFalse( str_ends_with( $name, '-' ), 'Home URL: ' . bin2hex( $home ) );
+		}
+	}
+
 	public function test_the_safety_decision_refuses_each_unsafe_character_in_either_value_and_allows_plain_ones(): void {
 		$endpoint = 'https://example.org/wp-json/steadhand/mcp';
 
@@ -447,12 +508,12 @@ final class AgentsConnectHelpTest extends TestCase {
 		$this->as_admin_viewing( $agent );
 
 		$plain = $this->render();
-		$this->assertStringContainsString( 'steadhand &quot;https://example.org/wp-json/steadhand/mcp&quot; --header', $plain );
-		$this->assertStringNotContainsString( 'steadhand https://', $plain, 'A plain endpoint is quoted too.' );
+		$this->assertStringContainsString( esc_html( $this->connector() . ' "https://example.org/wp-json/steadhand/mcp" --header' ), $plain );
+		$this->assertStringNotContainsString( $this->connector() . ' https://', $plain, 'A plain endpoint is quoted too.' );
 
 		$this->endpoint_override = 'https://example.org/wp-json/steadhand/mcp?x=1';
 		$query                   = $this->render();
-		$this->assertStringContainsString( 'steadhand &quot;https://example.org/wp-json/steadhand/mcp?x=1&quot; --header', $query );
+		$this->assertStringContainsString( esc_html( $this->connector() . ' "https://example.org/wp-json/steadhand/mcp?x=1" --header' ), $query );
 	}
 
 	public function test_an_endpoint_with_angle_brackets_gets_no_command_and_is_escaped_in_the_page(): void {
