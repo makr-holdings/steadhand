@@ -1787,10 +1787,10 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	}
 
 	/**
-	 * Runs $work while only the $failing-th query that contains $needle is blanked by the query filter, so that one read of core's fails
-	 * and the others run. Returns how many matching queries ran, so a test can show that the failing one was reached.
+	 * Runs $work while only the $failing-th query that contains $needle fails with an SQL error, from the query filter, so that one read of
+	 * core's fails and the others run. Returns how many matching queries ran, so a test can show that the failing one was reached.
 	 *
-	 * @param string   $needle  The text a blanked query contains.
+	 * @param string   $needle  The text the failing query contains.
 	 * @param int      $failing The position, from 1, of the one matching query to fail.
 	 * @param callable $work    The code to run.
 	 * @return int The number of matching queries that ran.
@@ -1826,8 +1826,8 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	/**
 	 * A nested call from a bad-flat-slug callback asks for a slug that is taken in the outer call's type but free in the nested call's
 	 * type. The nested answer differs from the outer one, so it must not be verified in the outer call's place. With working reads the
-	 * draft gets the suffix it gets without the callback. Fails on ad69f90's PostWriter, which records the first call's answer whatever
-	 * its arguments.
+	 * draft gets the suffix it gets without the callback. It fails on a recorder that takes the first call's answer whatever that call's
+	 * arguments are.
 	 */
 	public function test_a_nested_wp_unique_post_slug_call_with_other_arguments_does_not_change_the_answer_when_reads_work(): void {
 		$this->published( 'taken-slug' );
@@ -1862,8 +1862,8 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	 * A nested call with identical arguments, from the same bad-flat-slug callback, while only the outer call's read fails. The first
 	 * core read of the held check is the outer call's: the callback runs after it, so the nested call's read comes second. The outer
 	 * call's answer is then the free slug and the nested call's answer is the suffixed one. Both are verified, so held_slug() refuses
-	 * the candidate and the draft keeps its stored slug. Fails on af89aed's PostWriter, which verifies only the first matching answer,
-	 * the nested one, and returns the outer call's unverified slug.
+	 * the candidate and the draft keeps its stored slug. It fails on a recorder that verifies only the first matching answer, the nested one,
+	 * and returns the outer call's unverified slug.
 	 *
 	 * The test calls held_slug() directly, by reflection, because the update path calls it more than once and a later call, with working
 	 * reads, would store the suffixed slug whatever the first call decided.
@@ -1899,8 +1899,8 @@ final class DraftSlugShadowTest extends TrashTestCase {
 
 	/**
 	 * A bad-flat-slug callback that calls apply_filters( 'wp_unique_post_slug', ... ) with one argument, as another plugin may do. With
-	 * working reads the draft gets the usual suffix and the save succeeds. Fails on af89aed's PostWriter, whose recorder then throws
-	 * ArgumentCountError.
+	 * working reads the draft gets the usual suffix and the save succeeds. It fails on a recorder that needs all six arguments, because the
+	 * recorder then throws ArgumentCountError.
 	 */
 	public function test_a_callback_that_applies_wp_unique_post_slug_with_one_argument_does_not_break_the_save(): void {
 		$this->published( 'taken-slug' );
@@ -1927,6 +1927,75 @@ final class DraftSlugShadowTest extends TrashTestCase {
 
 		$this->assertSame( 'taken-slug-2', $out['slug'] );
 		$this->assertSame( 'taken-slug-2', $this->stored_slug_of( $draft ) );
+	}
+
+	/**
+	 * A pre_wp_unique_post_slug callback that makes a nested call with identical arguments, then removes every wp_unique_post_slug
+	 * filter, Steadhand's recorder included, and returns null, so core reads. Only the outer call's read fails. The nested call's read
+	 * runs before the outer one (it is made inside the pre callback), so the outer read is the second. The nested call's answer is
+	 * recorded by the outer recorder before it is removed, but the outer recorder is gone when the outer call ends. So the outer call is
+	 * unverified and held_slug() refuses the held slug. Without the check that the recorder is still in place, the nested answer would
+	 * be verified in the outer call's place, and the draft would take the published slug.
+	 */
+	public function test_a_pre_callback_that_removes_the_recorder_after_a_nested_call_does_not_let_a_draft_take_a_slug_when_the_outer_read_fails(): void {
+		global $wp_filter;
+
+		$this->published( 'taken-slug' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+			)
+		);
+		$hook  = $wp_filter['wp_unique_post_slug'] ?? null;
+		$saved = $hook instanceof \WP_Hook ? $hook->callbacks : array();
+
+		$inside = false;
+		$this->on(
+			'pre_wp_unique_post_slug',
+			static function ( mixed $override, string $slug, int $post_id, string $post_status, string $post_type, int $post_parent ) use ( &$inside ): mixed {
+				if ( $inside ) {
+					return $override;
+				}
+
+				$inside = true;
+				try {
+					wp_unique_post_slug( $slug, $post_id, $post_status, $post_type, $post_parent );
+				} finally {
+					$inside = false;
+				}
+
+				remove_all_filters( 'wp_unique_post_slug' );
+
+				return null;
+			},
+			10,
+			6
+		);
+
+		$held = new \ReflectionMethod( \Steadhand\Pipeline\PostWriter::class, 'held_slug' );
+		$held->setAccessible( true );
+
+		$result = '';
+		try {
+			$seen = $this->with_one_failing_query(
+				self::CORE_READ,
+				2,
+				function () use ( &$result, $held, $draft ): void {
+					$result = (string) $held->invoke( null, 'taken-slug', $draft, 'post', 0 );
+				}
+			);
+		} finally {
+			foreach ( $saved as $priority => $callbacks ) {
+				foreach ( $callbacks as $callback ) {
+					add_filter( 'wp_unique_post_slug', $callback['function'], $priority, $callback['accepted_args'] );
+				}
+			}
+		}
+
+		$this->assertGreaterThanOrEqual( 2, $seen, 'The failing read (the outer call\'s) was reached: the nested call\'s read ran first.' );
+		$this->assertNotSame( 'taken-slug', $result, 'The published slug is not taken.' );
+		$this->assertSame( 'my-draft', $result );
 	}
 
 	/**
@@ -1986,7 +2055,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	/**
 	 * A wp_unique_post_slug filter that returns '' with working reads. The held loop takes the empty answer on its first pass and settles
 	 * on '' on the next, so the draft is stored with no slug and the call says it was not kept. main's held_slug() gives the same '' for
-	 * this filter, and the reviewer ran this test on main's PostWriter and it passes, so it is a control, not a regression test.
+	 * this filter. A control: it passes without the fix too, so it guards the behaviour rather than the fix.
 	 */
 	public function test_a_wp_unique_post_slug_filter_that_returns_empty_stores_no_slug_as_main_does(): void {
 		$this->published( 'taken-slug' );

@@ -2134,12 +2134,13 @@ final class PostWriter {
 	 * keeps the slug it has in the database (unchanged_slug()), and a new post is stored with no slug. Otherwise the candidate is returned
 	 * as it was before this check existed.
 	 *
-	 * Known limits, both fail-safe in the way described:
+	 * Known limits:
 	 * - On a site where another plugin's callback is registered on wp_unique_post_slug at PHP_INT_MIN, before Steadhand's recorder, and
 	 *   changes the slug, Steadhand verifies that plugin's value, not core's. The draft may keep its stored slug where it would have taken
 	 *   the held one, and a failed read may go undetected there. It differs from before this check only on such a site.
 	 * - If a callback removes Steadhand's recorder during the call (for example by removing all wp_unique_post_slug filters), the call is
-	 *   unverified and the slug is not changed, even though the reads worked.
+	 *   unverified and the slug is not changed, even though the reads worked. This one is fail-safe: a removed recorder never lets an
+	 *   unverified answer through.
 	 *
 	 * One gap remains inside core, which Steadhand cannot reach. For a flat type, core calls get_post() between its first check and
 	 * its suffix loop, so a blanked read at that point can still make core's loop run without end. Steadhand flushes the result
