@@ -1318,6 +1318,10 @@ final class PostWriter {
 		if ( in_array( $status, self::DRAFT_LIKE, true ) ) {
 			$would = self::held_slug( $candidate, (int) $post->ID, (string) $post->post_type, (int) $post->post_parent );
 		} else {
+			// Flushed first, as held_slug() does: a row left in last_result would be read by a later blanked read of core's.
+			global $wpdb;
+
+			$wpdb->flush();
 			$would = wp_unique_post_slug( $candidate, (int) $post->ID, $status, (string) $post->post_type, (int) $post->post_parent );
 		}
 
@@ -2071,6 +2075,10 @@ final class PostWriter {
 	 * held the same way. That is harmless, because held_slug() excludes the post's own ID, so a slug that is already held does
 	 * not change again. The filter is removed in finally by with_slug_guard().
 	 *
+	 * The slug it stores is held_slug()'s result. That is the held slug only when Steadhand's own read of the posts table verifies it.
+	 * When the read fails, or finds the slug taken, the post keeps its stored slug, or has none when it is new, and the save does not
+	 * take the slug the call sent.
+	 *
 	 * @param int         $target_id The post being saved, or 0 for an insert, which has no ID until WordPress inserts it.
 	 * @param string      $post_type The post's type.
 	 * @param string|null $token     The token the save carries, or null to match by $target_id.
@@ -2116,6 +2124,28 @@ final class PostWriter {
 	 * a suffix. If it has not settled after MAX_SLUG_PASSES passes, the result is '', and the post is stored with no slug (a draft
 	 * may have none, and WordPress gives a slug when it is published).
 	 *
+	 * Core's reads can fail. wp_unique_post_slug() reads with get_var(), and a failed read is null, which core takes as "the slug is
+	 * free". So each answer core computed for this call is verified with Steadhand's own read (slug_taken()). The answers are the ones
+	 * recorded for this call's own arguments (core_unique_slug()): every matching answer is verified, so a nested call from another
+	 * plugin's callback with different arguments is not verified in this call's place. Other plugins' slug filters still apply as before.
+	 * A call with no answer recorded is verified only when pre_wp_unique_post_slug returned an override, so core did no read. Any other
+	 * call with no answer, and any call during which a recorder was removed, is unverified, and the candidate is refused. When the
+	 * verifying read fails, or finds a post that core's answer makes taken, or a call is unverified, the candidate is not stored: the post
+	 * keeps the slug it has in the database (unchanged_slug()), and a new post is stored with no slug. Otherwise the candidate is returned
+	 * as it was before this check existed.
+	 *
+	 * Known limits:
+	 * - On a site where another plugin's callback is registered on wp_unique_post_slug at PHP_INT_MIN, before Steadhand's recorder, and
+	 *   changes the slug, Steadhand verifies that plugin's value, not core's. The draft may keep its stored slug where it would have taken
+	 *   the held one, and a failed read may go undetected there. It differs from before this check only on such a site.
+	 * - If a callback removes Steadhand's recorder during the call (for example by removing all wp_unique_post_slug filters), the call is
+	 *   unverified and the slug is not changed, even though the reads worked. This one is fail-safe: a removed recorder never lets an
+	 *   unverified answer through.
+	 *
+	 * One gap remains inside core, which Steadhand cannot reach. For a flat type, core calls get_post() between its first check and
+	 * its suffix loop, so a blanked read at that point can still make core's loop run without end. Steadhand flushes the result
+	 * before each core call, so its own reads never leave one behind.
+	 *
 	 * @param string $slug        The slug the save held.
 	 * @param int    $target_id   The post's ID, or 0 for an insert.
 	 * @param string $post_type   The post's type.
@@ -2123,22 +2153,249 @@ final class PostWriter {
 	 * @return string The slug to store.
 	 */
 	private static function held_slug( string $slug, int $target_id, string $post_type, int $post_parent ): string {
-		$flat      = self::flat_types( $post_type );
-		$candidate = $slug;
+		$flat         = self::flat_types( $post_type );
+		$hierarchical = is_post_type_hierarchical( $post_type );
+		$candidate    = $slug;
 
 		for ( $pass = 0; $pass < self::MAX_SLUG_PASSES; ++$pass ) {
 			$before    = $candidate;
-			$candidate = wp_unique_post_slug( $candidate, $target_id, 'publish', $post_type, $post_parent );
+			$checks    = array();
+			$candidate = self::core_unique_slug( $candidate, $target_id, $post_type, $post_parent, $hierarchical ? $post_parent : null, $checks );
 			foreach ( $flat as $flat_type ) {
-				$candidate = wp_unique_post_slug( $candidate, $target_id, 'publish', $flat_type, 0 );
+				$candidate = self::core_unique_slug( $candidate, $target_id, $flat_type, 0, null, $checks );
 			}
 
 			if ( $candidate === $before ) {
-				return $candidate;
+				// false only when the reads ran and found no post that core's answers make taken. Null (the read failed) and true (taken) are both refused.
+				if ( false === self::slug_taken( $target_id, $checks ) ) {
+					return $candidate;
+				}
+
+				return self::unchanged_slug( $target_id );
 			}
 		}
 
 		return '';
+	}
+
+	/**
+	 * Runs core's wp_unique_post_slug() for one call, and records core's own answers for that call before any other plugin's filter
+	 * changes them.
+	 *
+	 * Two recorders are added for the call and removed in finally:
+	 * - on pre_wp_unique_post_slug, at PHP_INT_MAX, so that it sees the override that is final for the call. Core returns a non-null
+	 *   override without reading;
+	 * - on wp_unique_post_slug, at PHP_INT_MIN, so that it sees the slug core computed from its reads before any other callback changes
+	 *   it. Core runs this filter once per call, at the end of its function, with that slug as the first value.
+	 * Both match a call by its arguments: the slug asked for, the post's ID, the status (publish), the type and the parent. A callback
+	 * that another plugin registered on a wp_unique_post_slug_* filter can call wp_unique_post_slug() itself, before this call's final
+	 * filter runs. Such a nested call's answer does not match this call's answer, so it is not taken for it. A nested call with identical
+	 * arguments does match, so every matching answer is kept and each distinct non-empty one is verified. The recorders take their
+	 * arguments with defaults, so a caller that passes fewer arguments to the filter does not match and does not raise an error.
+	 *
+	 * Then the call is one of these cases:
+	 * - a recorder was removed during the call (a callback removed the filters, for example with remove_all_filters()): the call is
+	 *   unverified, even if answers were recorded before the removal;
+	 * - answers were recorded: each distinct non-empty one is a check to verify (slug_taken()). An empty answer has nothing to verify;
+	 * - no answer, and the final pre_wp_unique_post_slug override was not null: core returned it without a read, so nothing to verify;
+	 * - no answer and no such override: core read, but nothing can be verified for the call. The call is recorded as unverified, and
+	 *   slug_taken() then refuses the held slug.
+	 *
+	 * The flush() before the call keeps a row left by an earlier read out of core's get_var() (see slug_taken()).
+	 *
+	 * @param string   $slug            The slug to make unique.
+	 * @param int      $target_id       The post's ID, or 0 for an insert.
+	 * @param string   $type            The post type core checks.
+	 * @param int      $checked_parent  The parent core checks against.
+	 * @param int|null $own_parent      The post's parent for the own type of a hierarchical post (its check compares parents), or null.
+	 * @param array    $checks          The checks, a list of arrays with the keys slug (null when unverified), post_type and post_parent; this call's are appended.
+	 * @return string What wp_unique_post_slug() returned, after the other filters.
+	 */
+	private static function core_unique_slug( string $slug, int $target_id, string $type, int $checked_parent, ?int $own_parent, array &$checks ): string {
+		global $wpdb;
+
+		$status   = 'publish';
+		$answers  = array();
+		$override = null;
+		$pre_seen = false;
+
+		// Core's arguments to pre_wp_unique_post_slug: the slug asked for, then the post's ID, status, type and parent.
+		$asked_here = static function ( mixed $asked, mixed $id, mixed $post_status, mixed $post_type, mixed $parent_id ) use ( $slug, $target_id, $status, $type, $checked_parent ): bool {
+			return $asked === $slug && (int) $id === $target_id && $post_status === $status && $post_type === $type && (int) $parent_id === $checked_parent;
+		};
+
+		$pre_record = static function ( mixed $value, mixed $asked = null, mixed $id = null, mixed $post_status = null, mixed $post_type = null, mixed $parent_id = null ) use ( &$override, &$pre_seen, $asked_here ): mixed {
+			if ( ! $pre_seen && $asked_here( $asked, $id, $post_status, $post_type, $parent_id ) ) {
+				$pre_seen = true;
+				$override = $value;
+			}
+
+			return $value;
+		};
+
+		// Core's arguments to wp_unique_post_slug: the computed slug, then the post's ID, status, type and parent, then the slug asked for.
+		$record = static function ( mixed $value, mixed $id = null, mixed $post_status = null, mixed $post_type = null, mixed $parent_id = null, mixed $asked = null ) use ( &$answers, $asked_here ): mixed {
+			if ( $asked_here( $asked, $id, $post_status, $post_type, $parent_id ) ) {
+				$answers[] = (string) $value;
+			}
+
+			return $value;
+		};
+
+		add_filter( 'pre_wp_unique_post_slug', $pre_record, PHP_INT_MAX, 6 );
+		add_filter( 'wp_unique_post_slug', $record, PHP_INT_MIN, 6 );
+		$wpdb->flush();
+		try {
+			$result = wp_unique_post_slug( $slug, $target_id, $status, $type, $checked_parent );
+			$intact = false !== has_filter( 'pre_wp_unique_post_slug', $pre_record ) && false !== has_filter( 'wp_unique_post_slug', $record );
+		} finally {
+			remove_filter( 'pre_wp_unique_post_slug', $pre_record, PHP_INT_MAX );
+			remove_filter( 'wp_unique_post_slug', $record, PHP_INT_MIN );
+		}
+
+		if ( ! $intact || ( array() === $answers && ( ! $pre_seen || null === $override ) ) ) {
+			$checks[] = array(
+				'slug'        => null,
+				'post_type'   => $type,
+				'post_parent' => $own_parent,
+			);
+
+			return $result;
+		}
+
+		foreach ( array_values( array_unique( $answers ) ) as $answer ) {
+			if ( '' !== $answer ) {
+				$checks[] = array(
+					'slug'        => $answer,
+					'post_type'   => $type,
+					'post_parent' => $own_parent,
+				);
+			}
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Whether a post that core's own answers make the slug unavailable exists, read by Steadhand from the posts table. One query
+	 * covers the recorded checks: each is a pair of the slug core computed for one call and that call's type condition, so a row
+	 * is a post that core said was free and is not. The conditions are core's:
+	 * - the own type of a hierarchical post conflicts with a row of its own type, or an attachment, with the same parent;
+	 * - a flat type (the own type of a flat post, or a flat type checked for a hierarchical post) conflicts with a row of that type,
+	 *   with any parent.
+	 * An attachment can never be the post type here, because PostTypes::allowed() drops every built-in type other than post and page,
+	 * and so does nav_menu_item; no branch is made for it.
+	 *
+	 * The statement is built from core's table name and generated %s and %d placeholders; every value goes through prepare(). Its
+	 * comment marks it for the tests, which need a needle that matches this read and no other statement.
+	 *
+	 * @param int   $target_id The post's ID, excluded from the read, or 0 for an insert.
+	 * @param array $checks The checks recorded by core_unique_slug() in the settling pass, with the keys slug, post_type and post_parent.
+	 * @return bool|null True when a conflicting row exists, false when the read ran cleanly and found none (or there was nothing to
+	 *                   verify), and null when the read did not run cleanly.
+	 */
+	private static function slug_taken( int $target_id, array $checks ): ?bool {
+		global $wpdb;
+
+		if ( array() === $checks ) {
+			return false;
+		}
+
+		foreach ( $checks as $check ) {
+			if ( null === $check['slug'] ) {
+				return null; // An unverified call: core's answer cannot be checked, so the held slug is refused.
+			}
+		}
+
+		$groups = array();
+		$args   = array( $target_id );
+		foreach ( $checks as $check ) {
+			if ( null === $check['post_parent'] ) {
+				$condition      = 'post_type = %s';
+				$condition_args = array( $check['post_type'] );
+			} else {
+				$condition      = "( post_type IN ( %s, 'attachment' ) AND post_parent = %d )";
+				$condition_args = array( $check['post_type'], $check['post_parent'] );
+			}
+
+			$groups[] = "( post_name = %s AND $condition )";
+			$args     = array_merge( $args, array( $check['slug'] ), $condition_args );
+		}
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and only %s and %d placeholders in the groups; every value goes through prepare().
+		$sql = "SELECT /* steadhand:held_slug */ ID FROM {$wpdb->posts} WHERE ID != %d AND ( " . implode( ' OR ', $groups ) . ' ) LIMIT 1';
+
+		$rows = self::checked_rows( $wpdb->prepare( $sql, ...$args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and placeholders only; every value goes through prepare().
+
+		// get_var() returns the first value of $wpdb->last_result when a later statement is blanked, because query() then runs
+		// nothing and does not clear it. Core's suffix loop in wp_unique_post_slug() would then see a taken slug on every pass and
+		// never end. So the result is cleared here, as query() does at the start of each statement.
+		$wpdb->flush();
+
+		if ( null === $rows ) {
+			return null;
+		}
+
+		return array() !== $rows;
+	}
+
+	/**
+	 * The slug a post keeps when the held slug cannot be verified: for an existing post, the slug it has in the database, read fresh;
+	 * for a new post, ''. A trashed post keeps no slug: its stored name is a trash marker (such as "foo__trashed"), and the restore's
+	 * desired slug is what would be stored, which is the one that was taken. A post that is not trashed keeps its stored slug,
+	 * whatever it ends in.
+	 *
+	 * If the fresh read fails as well, the post cannot be read at all, so '' is stored. That can take an existing draft's slug away,
+	 * but it takes nothing from another post, which is the rule's point. This is the documented exception (SPEC section 5).
+	 *
+	 * @param int $target_id The post's ID, or 0 for an insert.
+	 * @return string
+	 */
+	private static function unchanged_slug( int $target_id ): string {
+		global $wpdb;
+
+		if ( $target_id < 1 ) {
+			return '';
+		}
+
+		$post = FreshPost::read( $target_id );
+
+		// The read above leaves its row in $wpdb->last_result, where a later blanked read of core's would take it; see slug_taken().
+		$wpdb->flush();
+
+		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status ) {
+			return '';
+		}
+
+		return (string) $post->post_name;
+	}
+
+	/**
+	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
+	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
+	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
+	 * cannot be re-opened. On those paths get_results() returns the rows of an earlier query, or an empty list, and would read as "no
+	 * post takes the slug". So a read is clean only when query() did not return false, last_error is empty, and last_result is an array.
+	 *
+	 * The same contract as TrashRules::checked_rows(), kept private here.
+	 *
+	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
+	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
+	 */
+	private static function checked_rows( mixed $prepared ): ?array {
+		global $wpdb;
+
+		if ( ! is_string( $prepared ) || '' === $prepared ) {
+			return null;
+		}
+
+		$wpdb->last_error = '';
+		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
+		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
+			return null;
+		}
+
+		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**
