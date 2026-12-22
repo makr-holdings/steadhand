@@ -980,7 +980,7 @@ final class PostWriter {
 		if ( self::restored_without_slug( $post_id, $desired, $stored ) ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
-				__( 'The page was restored, but it has no slug, so the addresses of its child pages have moved. Steadhand could not check the slug the page has to come back with. An administrator should set the page\'s slug.', 'steadhand' ),
+				__( 'The page was restored, but it has no slug, so the addresses of any child pages it has have moved. Steadhand could not check the slug the page has to come back with. Set the slug with steadhand-update-post, or ask an administrator to set it.', 'steadhand' ),
 				array( 'status' => 500 )
 			);
 		}

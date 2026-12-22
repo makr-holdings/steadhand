@@ -1069,7 +1069,6 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$this->assertSame( $state, $this->state( $parent ), 'The refused restore changes nothing.' );
 	}
 
-
 	// ----------------------------------------------------------------------------------------------------------------------
 	// the writer, directly
 	// ----------------------------------------------------------------------------------------------------------------------
