@@ -669,8 +669,9 @@ final class PostWriter {
 	 * deletes one: with the trash turned off, wp_trash_post() deletes the post permanently, so the trash is refused first.
 	 *
 	 * Order: the trash must be on (retention_days()); the post is read again, uncached, and must be of an allowed type, not trashed, and
-	 * still allowed by the caller's check ($still_allowed, run on that post); the protected pages and the sticky posts are refused; then
-	 * wp_trash_post() runs. Core's pre_trash_post filter may refuse it, and nothing is changed then. Once it has run, trash_starting()
+	 * still allowed by the caller's check ($still_allowed, run on that post); the protected pages and the sticky posts are refused, and so
+	 * is a call whose stored options cannot be read (steadhand_update_failed, see TrashRules::blocker()), before any write. The live-children
+	 * walk runs, and the same checks are made again right before wp_trash_post() runs. Core's pre_trash_post filter may refuse it, and nothing is changed then. Once it has run, trash_starting()
 	 * clears the stale core trash keys of an earlier trash and any earlier markers. The result is read again: the post must still
 	 * exist, and must be in the trash. Then the four marker keys are stored and read back (store_markers()), after the core trash
 	 * time has been checked to be exactly one row. If a marker cannot be stored, the move is undone, so a post is never left in the

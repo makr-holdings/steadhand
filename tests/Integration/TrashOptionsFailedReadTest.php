@@ -23,6 +23,8 @@ use Steadhand\Pipeline\TrashRules;
  */
 final class TrashOptionsFailedReadTest extends TrashTestCase {
 
+	private const UPDATE = 'steadhand/update-post';
+
 	/** Text of the marker in the direct read's statement. */
 	private const MARKER = 'steadhand:trash_options';
 
@@ -322,7 +324,7 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 		$this->assertSame( $before, $this->snapshot( $post ) );
 	}
 
-	public function test_a_draft_is_refused_when_the_connection_is_not_ready(): void {
+	public function test_a_draft_trash_is_refused_with_an_error_when_the_connection_is_not_ready(): void {
 		$post = $this->draft_post();
 		$this->draft_trasher();
 		$before = $this->snapshot( $post );
@@ -406,18 +408,6 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 
 		$this->assertSame( $before, $this->snapshot( $post ), 'Nothing is written.' );
 		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The writer refuses inside the call, so it is logged as error.' );
-	}
-
-	public function test_a_row_with_the_option_name_twice_is_unreadable(): void {
-		$post = $this->draft_page();
-
-		$this->with_statement_replaced(
-			self::MARKER,
-			"SELECT 'page_on_front' AS option_name, '0' AS option_value UNION ALL SELECT 'page_on_front' AS option_name, '0' AS option_value", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Test fixture.
-			function () use ( $post ): void {
-				$this->assertSame( TrashRules::UNREADABLE, TrashRules::blocker( $post ) );
-			}
-		);
 	}
 
 	public function test_a_null_option_value_reads_as_empty_and_the_trash_goes_through(): void {
@@ -669,6 +659,272 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 
 		$this->assert_refused( $result, 'steadhand_update_failed', self::UNREADABLE );
 		$this->assertSame( $before, $this->snapshot( $post ), 'The post was not written: the write stopped before it.' );
+	}
+
+	/**
+	 * Runs $work with the marked read returning the given rows, each a literal option_name and option_value pair. Values are prepared.
+	 *
+	 * @param array<int, array{0: string, 1: string}> $rows The rows, in order.
+	 * @param callable                                $work The code to run.
+	 */
+	private function with_stored_rows( array $rows, callable $work ): void {
+		global $wpdb;
+
+		$selects = array();
+		foreach ( $rows as $row ) {
+			$selects[] = $wpdb->prepare( 'SELECT %s AS option_name, %s AS option_value', $row[0], $row[1] );
+		}
+
+		$this->with_statement_replaced( self::MARKER, implode( ' UNION ALL ', $selects ), $work );
+	}
+
+	public function test_a_stored_array_in_page_on_front_does_not_make_post_one_protected(): void {
+		$this->with_stored_rows(
+			array( array( 'page_on_front', 'a:1:{i:0;i:1;}' ) ),
+			function (): void {
+				$this->assertNull( TrashRules::blocker( 1 ), 'An array cannot cast to ID 1, so post 1 is not the front page from this row.' );
+			}
+		);
+	}
+
+	public function test_a_serialized_object_in_sticky_posts_is_an_empty_list_and_names_no_post(): void {
+		$this->with_stored_rows(
+			array( array( 'sticky_posts', 'O:8:"stdClass":1:{s:1:"x";i:5;}' ) ),
+			function (): void {
+				$this->assertNull( TrashRules::blocker( 5 ), 'An object is an empty list from this row: nothing is instantiated and no post is named.' );
+			}
+		);
+	}
+
+	public function test_a_sticky_list_of_string_ids_and_a_flat_int_list_name_those_posts(): void {
+		$this->with_stored_rows(
+			array( array( 'sticky_posts', 'a:2:{i:0;s:2:"12";i:1;s:1:"7";}' ) ),
+			function (): void {
+				$this->assertSame( 'sticky', TrashRules::blocker( 12 ) );
+				$this->assertSame( 'sticky', TrashRules::blocker( 7 ) );
+				$this->assertNull( TrashRules::blocker( 3 ), 'A post not in the list is not sticky.' );
+			}
+		);
+
+		$this->with_stored_rows(
+			array( array( 'sticky_posts', 'a:1:{i:0;i:9;}' ) ),
+			function (): void {
+				$this->assertSame( 'sticky', TrashRules::blocker( 9 ) );
+			}
+		);
+	}
+
+	public function test_a_row_whose_name_differs_only_in_case_is_read(): void {
+		$page = $this->draft_page();
+
+		$this->with_stored_rows(
+			array( array( 'Page_On_Front', (string) $page ) ),
+			function () use ( $page ): void {
+				$this->assertSame( 'front', TrashRules::blocker( $page ), 'The row is read under the canonical name.' );
+			}
+		);
+	}
+
+	public function test_duplicate_rows_do_not_refuse_an_ordinary_post(): void {
+		$post = $this->draft_post();
+		$this->draft_trasher();
+
+		$this->with_stored_rows(
+			array( array( 'page_on_front', '0' ), array( 'page_on_front', '0' ) ),
+			function () use ( $post ): void {
+				$this->assertNull( TrashRules::blocker( $post ), 'Two rows that both name no post refuse nothing.' );
+				$this->assertIsArray( $this->trash( $post ), 'The ordinary post is trashed.' );
+			}
+		);
+
+		$this->assertSame( 'trash', $this->status_of( $post ) );
+	}
+
+	public function test_duplicate_rows_refuse_when_either_copy_names_the_page(): void {
+		$page = $this->draft_page();
+
+		$this->with_stored_rows(
+			array( array( 'page_on_front', '0' ), array( 'page_on_front', (string) $page ) ),
+			function () use ( $page ): void {
+				$this->assertSame( 'front', TrashRules::blocker( $page ), 'The second row names the page.' );
+			}
+		);
+
+		$this->with_stored_rows(
+			array( array( 'sticky_posts', 'a:0:{}' ), array( 'sticky_posts', 'a:1:{i:0;i:' . $page . ';}' ) ),
+			function () use ( $page ): void {
+				$this->assertSame( 'sticky', TrashRules::blocker( $page ), 'The second sticky row names the page.' );
+			}
+		);
+	}
+
+	public function test_each_attachment_off_spelling_is_off_and_other_values_are_on(): void {
+		$page = $this->draft_page();
+		$this->attachment_child_of( $page );
+		$parent = get_post( $page );
+
+		foreach ( array( '', '0', 'i:0;', 'b:0;', 's:1:"0";', 's:0:"";', 'N;' ) as $off ) {
+			$this->with_stored_rows(
+				array( array( 'wp_attachment_pages_enabled', $off ) ),
+				function () use ( $parent, $off ): void {
+					$this->assertFalse( TrashRules::has_live_children( $parent, true ), 'Off spelling: "' . $off . '".' );
+				}
+			);
+		}
+
+		foreach ( array( 'yes', '1', 'i:1;' ) as $on ) {
+			$this->with_stored_rows(
+				array( array( 'wp_attachment_pages_enabled', $on ) ),
+				function () use ( $parent, $on ): void {
+					$this->assertTrue( TrashRules::has_live_children( $parent, true ), 'On value: "' . $on . '".' );
+				}
+			);
+		}
+	}
+
+	public function test_blocker_names_a_privacy_page_named_only_by_the_stored_row(): void {
+		$page = $this->draft_page();
+
+		$this->with_stored_rows(
+			array( array( 'wp_page_for_privacy_policy', (string) $page ) ),
+			function () use ( $page ): void {
+				$this->assertSame( 'privacy', TrashRules::blocker( $page ) );
+			}
+		);
+	}
+
+	public function test_blocker_names_a_sticky_post_named_only_by_the_get_option_filter(): void {
+		$post = $this->draft_post();
+
+		$this->with_option_hidden_or_set(
+			'sticky_posts',
+			array( $post ),
+			function () use ( $post ): void {
+				$this->assertSame( 'sticky', TrashRules::blocker( $post ) );
+			}
+		);
+	}
+
+	public function test_blocker_names_a_privacy_page_named_only_by_the_get_option_filter(): void {
+		$page = $this->draft_page();
+
+		$this->with_option_hidden_or_set(
+			'wp_page_for_privacy_policy',
+			$page,
+			function () use ( $page ): void {
+				$this->assertSame( 'privacy', TrashRules::blocker( $page ) );
+			}
+		);
+	}
+
+	/**
+	 * A draft page with a draft child. The child is not live, so only the unreadable read can make the walk refuse.
+	 *
+	 * @return int The page.
+	 */
+	private function draft_page_with_a_draft_child(): int {
+		$page = $this->draft_page();
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $page,
+			)
+		);
+
+		return $page;
+	}
+
+	public function test_a_slug_change_of_a_page_with_a_child_is_refused_when_the_stored_rows_cannot_be_read(): void {
+		$page = $this->draft_page_with_a_draft_child();
+		$this->draft_trasher();
+		$before = $this->snapshot( $page );
+
+		$this->with_blanked_query(
+			self::MARKER,
+			function () use ( $page, $before ): void {
+				$result = $this->execute_ability(
+					self::UPDATE,
+					array(
+						'id'   => $page,
+						'slug' => 'moved-page',
+					)
+				);
+
+				$this->assert_refused( $result, 'steadhand_refused_live_children' );
+				$this->assertSame( $before, $this->snapshot( $page ), 'The slug change is not written.' );
+			}
+		);
+
+		$title = $this->execute_ability(
+			self::UPDATE,
+			array(
+				'id'    => $page,
+				'title' => 'Retitled page',
+			)
+		);
+		$this->assertFalse( $title instanceof \WP_Error, 'A title-only update is not a slug change and goes through.' );
+		$this->assertSame( 'Retitled page', get_post( $page )->post_title );
+	}
+
+	public function test_a_restore_of_a_page_with_a_child_is_refused_when_the_stored_rows_cannot_be_read_and_succeeds_on_retry(): void {
+		$page = $this->draft_page_with_a_draft_child();
+		$this->draft_trasher();
+		$this->assertIsArray( $this->trash( $page ), 'Control: the agent trashes its draft page, whose child is not live.' );
+
+		$this->with_blanked_query(
+			self::MARKER,
+			function () use ( $page ): void {
+				$this->assert_refused( $this->restore( $page ), 'steadhand_refused_live_children' );
+			}
+		);
+
+		$this->assertSame( 'trash', $this->status_of( $page ), 'The page stays in the trash.' );
+		$this->assertIsArray( $this->restore( $page ), 'The retry, with the read working, goes through.' );
+		$this->assertSame( 'draft', $this->status_of( $page ) );
+	}
+
+	public function test_a_publisher_restore_of_a_page_whose_slug_cannot_be_checked_is_refused_and_succeeds_on_retry(): void {
+		// Core's slug check is unverifiable when the wp_unique_post_slug filters are stripped (the same outcome as DraftParentLiveChildrenTest
+		// uses). Then held_slug() gives '' and restore_would_leave_no_slug() walks the children, which with the read blanked answers true.
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'held-page',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_parent' => $page,
+			)
+		);
+		$this->live_trasher();
+		$this->assertIsArray( $this->trash( $page ), 'Control: the publisher trashes its draft page.' );
+
+		$strip = static function ( string $slug ) use ( &$strip ): string {
+			remove_all_filters( 'wp_unique_post_slug' );
+			add_filter( 'wp_unique_post_slug', $strip, 1, 4 );
+
+			return $slug;
+		};
+		add_filter( 'wp_unique_post_slug', $strip, 1, 4 );
+		try {
+			$this->with_blanked_query(
+				self::MARKER,
+				function () use ( $page ): void {
+					$this->assert_refused( $this->restore( $page ), 'steadhand_update_failed' );
+				}
+			);
+			$this->assertSame( 'trash', $this->status_of( $page ), 'The page stays in the trash.' );
+		} finally {
+			remove_all_filters( 'wp_unique_post_slug' );
+		}
+
+		$this->assertIsArray( $this->restore( $page ), 'The retry, with the read working and the slug check back, goes through.' );
+		$this->assertSame( 'draft', $this->status_of( $page ) );
 	}
 
 	/**

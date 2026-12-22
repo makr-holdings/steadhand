@@ -207,7 +207,7 @@ final class TrashRules {
 			'privacy' => 'wp_page_for_privacy_policy',
 		);
 		foreach ( $pages as $reason => $name ) {
-			if ( (int) get_option( $name ) === $post_id || self::stored_id( $stored, $name ) === $post_id ) {
+			if ( (int) get_option( $name ) === $post_id || in_array( $post_id, self::stored_ids( $stored, $name ), true ) ) {
 				return $reason;
 			}
 		}
@@ -217,7 +217,7 @@ final class TrashRules {
 			return 'sticky';
 		}
 
-		if ( in_array( $post_id, array_map( 'intval', self::stored_list( $stored, 'sticky_posts' ) ), true ) ) {
+		if ( in_array( $post_id, self::stored_sticky_ids( $stored ), true ) ) {
 			return 'sticky';
 		}
 
@@ -229,7 +229,7 @@ final class TrashRules {
 	 * holds a positive ID, whatever show_on_front says: core resets page_on_front to 0 when that page is trashed, so the saved
 	 * selection would be lost. The posts page and the privacy policy page are protected by their own options.
 	 *
-	 * This is the permission layer's read: it uses get_option() only, so it is served from the options cache and costs no query. The
+	 * This is the permission layer's read: it uses get_option() only, so it is served from the options cache and makes no direct read of the options table. The
 	 * writer's check, blocker(), reads the stored rows as well and refuses when they cannot be read, and it is the check that decides
 	 * a trash (PostWriter::move_to_trash()). A permission check that passes here is not the last word.
 	 *
@@ -296,9 +296,12 @@ final class TrashRules {
 	 *
 	 * The second argument, $checked, is true only for the writer's walks (PostWriter passes its $fresh, and move_to_trash() passes true).
 	 * Then the attachment setting is read two ways (get_option() and the stored row, see stored_options()), and an unreadable stored row
-	 * returns true at once. With $checked false (the permission layer) the setting is read through get_option() only, as on HEAD, with no
-	 * direct read. An unreadable read therefore refuses with the live-children refusal, the same as a failed children read: the message
-	 * says the page has live children, and it can be given when Steadhand could not check, not only when a live child exists. When a read of a level's children fails, the walk returns true: a failed read is treated as a live child, and the caller refuses.
+	 * returns true at once. With $checked false (the permission layer) the setting is read through get_option() only, the same as before
+	 * this check existed, with no direct read of the options table. An unreadable read therefore refuses with the live-children refusal,
+	 * the same as a failed children read: the message says the page has live children, and it can be given when Steadhand could not
+	 * check, not only when a live child exists.
+	 *
+	 * When a read of a level's children fails, the walk returns true: a failed read is treated as a live child, and the caller refuses.
 	 * A read fails when query() returns false or sets an error, not only on an SQL error: query() also returns false, with no error
 	 * set, when a filter blanks the statement or the connection is not ready, and get_results() would then return an earlier query's
 	 * rows or an empty list (see checked_rows() and children_rows()).
@@ -320,7 +323,7 @@ final class TrashRules {
 			}
 
 			// Attachment pages are on when either source says so: get_option() (so a filter applies) or the stored row.
-			$attachments = $attachments || (bool) self::stored_value( $stored, 'wp_attachment_pages_enabled' );
+			$attachments = $attachments || self::attachments_on_stored( $stored );
 		}
 
 		$frontier    = array( (int) $post->ID );
@@ -460,15 +463,18 @@ final class TrashRules {
 	}
 
 	/**
-	 * The stored rows of the five FRESH_OPTIONS, read straight from the options table with a checked read: each stored value as the
-	 * string the row holds (NULL is read as ''), keyed by option name. An option with no row is absent from the map, which is not a
-	 * failure: get_option() gives its default for it.
+	 * The stored rows of the five FRESH_OPTIONS, read straight from the options table with a checked read. Each option name maps to the
+	 * list of values its rows hold, one string per row in row order (a NULL value is read as ''). An option with no row is absent from the
+	 * map, which is not a failure: get_option() gives its default for it.
 	 *
-	 * Null when the read did not run cleanly, or when a row does not have the shape of an option row: both columns, option_name a
-	 * string and one of FRESH_OPTIONS, option_value a string or NULL, and no name twice. A query filter that swaps the statement for
-	 * another one, with other columns or other names, is therefore a failure. Reads only; uncached.
+	 * Option names compare case-insensitively, as MySQL's IN does and as core's own read does, so a row whose name differs only in case is
+	 * read under the canonical name. More than one row for a name is not a failure: every row is kept, and each one counts (see blocker()).
 	 *
-	 * @return array<string, string>|null
+	 * Null when the read did not run cleanly, or when a row does not have the shape of an option row: both columns, an option_name that is
+	 * a string and one of FRESH_OPTIONS in some case, and an option_value that is a string or NULL. A query filter that swaps the statement
+	 * for another one, with other columns or other names, is therefore a failure. Reads only; uncached.
+	 *
+	 * @return array<string, string[]>|null
 	 */
 	private static function stored_options(): ?array {
 		global $wpdb;
@@ -492,7 +498,12 @@ final class TrashRules {
 
 			$name  = $row['option_name'];
 			$value = $row['option_value'];
-			if ( ! is_string( $name ) || ! in_array( $name, $names, true ) || isset( $stored[ $name ] ) ) {
+			if ( ! is_string( $name ) ) {
+				return null;
+			}
+
+			$canonical = strtolower( $name );
+			if ( ! in_array( $canonical, $names, true ) ) {
 				return null;
 			}
 
@@ -502,45 +513,122 @@ final class TrashRules {
 				return null;
 			}
 
-			$stored[ $name ] = $value;
+			$stored[ $canonical ][] = $value;
 		}
 
 		return $stored;
 	}
 
 	/**
-	 * The value of a stored option as get_option() would return it: the stored string, unserialized as core does it. Null when the
-	 * option has no row.
+	 * The post IDs one stored option names, one per row that holds an ID. The stored string is parsed, never unserialized: a plain digit
+	 * string, a serialized integer or a serialized string of digits gives its ID. Anything else gives no ID from that row, so a stored
+	 * array or object can never cast to 1 or instantiate a class.
 	 *
-	 * @param array<string, string> $stored Rows from stored_options().
-	 * @param string                $name   Option name.
-	 * @return mixed
+	 * @param array<string, string[]> $stored Rows from stored_options().
+	 * @param string                  $name   Option name.
+	 * @return int[]
 	 */
-	private static function stored_value( array $stored, string $name ): mixed {
-		return array_key_exists( $name, $stored ) ? maybe_unserialize( $stored[ $name ] ) : null;
+	private static function stored_ids( array $stored, string $name ): array {
+		$ids = array();
+		foreach ( $stored[ $name ] ?? array() as $raw ) {
+			$ids[] = self::parse_id( $raw );
+		}
+
+		return $ids;
 	}
 
 	/**
-	 * A stored option that holds one post ID, as an int: 0 when the option has no row.
+	 * The post ID a stored value holds: digits (`5`), a serialized integer (`i:5;`) or a serialized string of digits (`s:1:"5";`). Any
+	 * other value gives 0, which names no post.
 	 *
-	 * @param array<string, string> $stored Rows from stored_options().
-	 * @param string                $name   Option name.
+	 * @param string $raw The stored string.
 	 */
-	private static function stored_id( array $stored, string $name ): int {
-		return (int) self::stored_value( $stored, $name );
+	private static function parse_id( string $raw ): int {
+		if ( 1 === preg_match( '/^\d+\z/', $raw ) ) {
+			return (int) $raw;
+		}
+
+		if ( 1 === preg_match( '/^i:(\d+);\z/', $raw, $match ) ) {
+			return (int) $match[1];
+		}
+
+		if ( 1 === preg_match( '/^s:\d+:"(\d+)";\z/', $raw, $match ) ) {
+			return (int) $match[1];
+		}
+
+		return 0;
 	}
 
 	/**
-	 * A stored option that holds a list, as an array: the empty list when the option has no row or the value is not an array, the
-	 * same as the existing rule read it through get_option().
+	 * The post IDs in every stored sticky_posts row that holds a flat list of IDs (see parse_list()).
 	 *
-	 * @param array<string, string> $stored Rows from stored_options().
-	 * @param string                $name   Option name.
-	 * @return array<mixed>
+	 * @param array<string, string[]> $stored Rows from stored_options().
+	 * @return int[]
 	 */
-	private static function stored_list( array $stored, string $name ): array {
-		$value = self::stored_value( $stored, $name );
+	private static function stored_sticky_ids( array $stored ): array {
+		$ids = array();
+		foreach ( $stored['sticky_posts'] ?? array() as $raw ) {
+			$ids = array_merge( $ids, self::parse_list( $raw ) );
+		}
 
-		return is_array( $value ) ? $value : array();
+		return $ids;
+	}
+
+	/**
+	 * The IDs of a serialized flat list, `a:N:{i:0;i:V;...}`, with integer keys and each value an integer or a string of digits. The
+	 * whole string must match the pattern and hold N entries, with each string's length equal to its declared length; anything else
+	 * (empty, truncated, nested, an object, a boolean) gives an empty list. The string is parsed with patterns only, never unserialized.
+	 *
+	 * @param string $raw The stored string.
+	 * @return int[]
+	 */
+	private static function parse_list( string $raw ): array {
+		if ( 1 !== preg_match( '/^a:(\d+):\{(.*)\}\z/s', $raw, $outer ) ) {
+			return array();
+		}
+
+		$body = $outer[2];
+		if ( 1 !== preg_match( '/^(?:i:\d+;(?:i:\d+;|s:\d+:"\d+";))*\z/', $body ) ) {
+			return array();
+		}
+
+		preg_match_all( '/i:\d+;(?:i:(\d+);|s:(\d+):"(\d+)";)/', $body, $entries, PREG_SET_ORDER );
+		if ( count( $entries ) !== (int) $outer[1] ) {
+			return array();
+		}
+
+		$ids = array();
+		foreach ( $entries as $entry ) {
+			// PREG_SET_ORDER leaves out the groups after the one that matched, so an integer entry has no string groups.
+			$integer = $entry[1] ?? '';
+			$length  = (int) ( $entry[2] ?? -1 );
+			$digits  = $entry[3] ?? '';
+			if ( '' !== $integer ) {
+				$ids[] = (int) $integer;
+			} elseif ( strlen( $digits ) === $length ) {
+				$ids[] = (int) $digits;
+			} else {
+				return array();
+			}
+		}
+
+		return $ids;
+	}
+
+	/**
+	 * Whether any stored wp_attachment_pages_enabled row turns attachment pages on. The off values are the empty string (and NULL, which is
+	 * read as ''), '0', and the serialized forms of false and of 0 and "0" that core can store: 'i:0;', 'b:0;', 's:1:"0";', 's:0:"";' and
+	 * 'N;'. Every other value is on, so an unfamiliar value refuses rather than allows. A missing row is off from that source.
+	 *
+	 * @param array<string, string[]> $stored Rows from stored_options().
+	 */
+	private static function attachments_on_stored( array $stored ): bool {
+		foreach ( $stored['wp_attachment_pages_enabled'] ?? array() as $raw ) {
+			if ( ! in_array( $raw, array( '', '0', 'i:0;', 'b:0;', 's:1:"0";', 's:0:"";', 'N;' ), true ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }
