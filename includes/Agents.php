@@ -18,9 +18,9 @@ defined( 'ABSPATH' ) || exit;
  *
  * On a multisite network the roles are read from every site's capability map, not only the current site's, because an
  * agent's password works on the whole network (SPEC §4.1, D13). The questions are answered from user meta: on a network a
- * check reads the cached user meta once for the keys and once per capability map. A check that cannot answer from the user
- * object (a user with no roles on a single site, or a network user whose cached maps show no agent role) reads the stored
- * capability maps with a checked read (stored_agent_role()).
+ * check reads the cached user meta once for the keys and once per capability map. holds_agent_role() and is_locked_agent()
+ * read the stored capability maps with a checked read (stored_agent_role()) when the user object cannot answer: a user with
+ * no roles on a single site, or a network user whose cached maps show no agent role. is_agent() does not.
  */
 final class Agents {
 
@@ -214,7 +214,7 @@ final class Agents {
 
 	/**
 	 * Whether a stored meta key is a capability map this check reads: on a network any map key, on a single site only the
-	 * site's own. Trailing spaces are dropped, because the database compares keys without them.
+	 * site's own. The site's own key is compared without regard to case, which is stricter than core and fails closed.
 	 *
 	 * @param string $meta_key Stored meta key.
 	 * @return bool
@@ -222,12 +222,11 @@ final class Agents {
 	private static function is_map_key( string $meta_key ): bool {
 		global $wpdb;
 
-		$key = rtrim( $meta_key, ' ' );
 		if ( self::is_network() ) {
-			return self::is_capability_key( $key );
+			return self::is_capability_key( $meta_key );
 		}
 
-		return 0 === strcasecmp( $key, $wpdb->get_blog_prefix() . 'capabilities' );
+		return 0 === strcasecmp( $meta_key, $wpdb->get_blog_prefix() . 'capabilities' );
 	}
 
 	/**

@@ -496,6 +496,48 @@ final class AgentIdentityFailedReadTest extends TestCase {
 		$this->assertFalse( Agents::is_agent( $user ) );
 	}
 
+	public function test_on_a_network_a_blanked_stored_map_read_locks_a_user_whose_cached_maps_show_no_agent_role(): void {
+		Agents::set_network_for_tests( true );
+		$user = new WP_User( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+
+		$this->assertFalse( Agents::holds_agent_role( $user ), 'Control: with the stored maps readable, a subscriber does not hold the agent role.' );
+
+		$this->blank_reads_matching( static fn ( string $query ): bool => str_contains( $query, 'steadhand:agent_maps' ) );
+
+		$this->assertTrue( Agents::holds_agent_role( $user ), 'The stored maps cannot be read, so the role is treated as held.' );
+		$this->assertTrue( Agents::is_locked_agent( $user ) );
+	}
+
+	public function test_on_a_network_a_stored_agent_key_counts_whatever_its_value(): void {
+		Agents::set_network_for_tests( true );
+		$id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		update_user_meta( $id, $this->site_two_key(), array( Roles::ROLE => false ) );
+		// The cached maps show no agent role, so the stored maps decide.
+		wp_cache_set( $id, array( 'nickname' => array( 'x' ) ), 'user_meta' );
+
+		$user = new WP_User( $id );
+
+		$this->assertTrue( Agents::holds_agent_role( $user ), 'The key is in a stored map, whatever its value.' );
+		$this->assertTrue( Agents::is_locked_agent( $user ) );
+	}
+
+	public function test_the_stored_maps_of_another_user_do_not_count(): void {
+		$subscriber = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		$roleless   = self::factory()->user->create( array( 'role' => '' ) );
+		// Created after the two users above, so its ID is higher than theirs.
+		$this->agent();
+
+		Agents::set_network_for_tests( true );
+		$user = new WP_User( $subscriber );
+		$this->assertFalse( Agents::holds_agent_role( $user ), 'On a network: only the user\'s own stored maps are read.' );
+		$this->assertFalse( Agents::is_locked_agent( $user ) );
+
+		Agents::set_network_for_tests( false );
+		$user = new WP_User( $roleless );
+		$this->assertFalse( Agents::holds_agent_role( $user ), 'On a single site: only the user\'s own stored map is read.' );
+		$this->assertFalse( Agents::is_locked_agent( $user ) );
+	}
+
 	/**
 	 * Control: a user with a role reads no user meta for the two checks.
 	 */
