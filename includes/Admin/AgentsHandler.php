@@ -676,14 +676,14 @@ final class AgentsHandler {
 		$this->write_ips( $user_id, $entries );
 		$stored = $this->stored_ips( $user_id );
 		if ( null === $stored && array() !== $entries ) {
-			// The read-back could not be read, which is not the same as a read that shows the stored state. Read once more before deciding.
+			// Null is a failed read, a corrupt value or two rows. A failed read does not show the stored state, so read once more before deciding.
 			$stored = $this->stored_ips( $user_id );
 		}
 
 		if ( $stored !== $entries ) {
 			// A non-empty list that did not land must not leave the agent with no list, and a read-back that still cannot be read does not
 			// show that the list landed. Either way the unreadable value is stored, so the agent is refused. When the read-back shows the
-			// previous list, that list is left as it is. The marker can replace a good previous list, which is the safe direction.
+			// previous list, that list is left as it is. The marker can replace a good previous list, or the new list if it landed, which is the safe direction.
 			if ( array() !== $entries && ( array() === $stored || null === $stored ) ) {
 				$this->write_unreadable( $user_id );
 			}

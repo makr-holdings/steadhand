@@ -394,4 +394,30 @@ final class IpAllowlistFailedReadTest extends TestCase {
 		$this->assertSame( 'ips_failed', $result['code'] );
 		$this->assertNull( IpAllowlist::for_user( $agent ), 'The unreadable value is stored, so the agent is refused.' );
 	}
+
+	public function test_a_save_over_an_existing_list_whose_write_fails_keeps_the_previous_list_when_it_reads_back(): void {
+		$agent = $this->agent_with_list( array( self::NOT_LISTED ) );
+		$this->as_administrator();
+		// The write is blanked once and every read runs normally, so the read-back shows the previous list. The marker write is not blanked.
+		$this->blank_window( $this->is_list_write(), 0, 1 );
+
+		$result = $this->save_list( $agent, self::LISTED );
+		$this->restore_reads();
+
+		$this->assertSame( 'ips_failed', $result['code'] );
+		$this->assertSame( array( self::NOT_LISTED ), IpAllowlist::for_user( $agent ), 'The previous list is left as it is, not replaced by the unreadable value.' );
+	}
+
+	public function test_clearing_a_list_whose_read_back_fails_does_not_store_the_unreadable_value(): void {
+		$agent = $this->agent_with_list();
+		$this->as_administrator();
+		// The "before" read runs normally, and every read after it is blanked.
+		$this->blank_window( $this->is_list_read(), 1, 99 );
+
+		$result = $this->save_list( $agent, '' );
+		$this->restore_reads();
+
+		$this->assertSame( 'ips_failed', $result['code'] );
+		$this->assertSame( array(), IpAllowlist::for_user( $agent ), 'The list is removed as asked, and the agent is not locked by the unreadable value.' );
+	}
 }

@@ -678,6 +678,7 @@ final class LockdownIpAllowlistTest extends TestCase {
 		remove_filter( 'query', $blank );
 
 		$this->assertSame( 401, $wrong['status'] );
+		$this->assertSame( 401, $refused['status'], 'A failed list read refuses the agent.' );
 		$this->assertSame( $wrong, $refused, 'A failed list read must look exactly like a wrong password.' );
 
 		$this->assertSame( array( array( $id, self::LISTED ) ), $this->refusals, 'The refusal came from the list layer, once per request.' );

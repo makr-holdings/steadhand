@@ -101,8 +101,8 @@ This filter is public API. The [stability policy](#stability-policy) above appli
 
 Sets the client address that an agent's IP allowlist (SPEC §4.1) is checked against. It is called in three places, and only when the check has something to decide:
 
-- for an Application Password of an agent whose list can be read and is not empty, when the password is checked (the first layer) and again on the identity (the second layer);
-- for an identity set by other code (`wp_set_current_user()`) of an agent whose list can be read and is not empty, when the request reaches the Steadhand endpoint (the third layer, which is `Server::can_connect()`);
+- for an Application Password of an agent that has a list, or whose list cannot be read, when the password is checked (the first layer) and again on the identity (the second layer);
+- for an identity set by other code (`wp_set_current_user()`) of an agent that has a list, or whose list cannot be read, when the request reaches the Steadhand endpoint (the third layer, which is `Server::can_connect()`);
 - when the Agents screen shows the administrator the address of their own request, with `$user_id` 0.
 
 An agent with no list never calls it. An agent whose list cannot be read (a failed read, or a corrupt stored value) does call it, because that agent is refused from every address and the address is still reported to the refusal action.
@@ -467,7 +467,7 @@ This action is public API. The [stability policy](#stability-policy) above appli
 
 ### `steadhand_agent_ip_refused`
 
-Runs when an agent is refused because the request came from an address that is not on the agent's IP allowlist.
+Runs when an agent is refused because the request came from an address that is not on the agent's IP allowlist, or because the list is corrupt or cannot be read.
 
 - **Since:** 0.5.0.
 - **Type:** action.
