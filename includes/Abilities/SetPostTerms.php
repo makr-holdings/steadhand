@@ -60,6 +60,15 @@ final class SetPostTerms extends Ability {
 	private string $before_warning = '';
 
 	/**
+	 * Whether the state before the current call could not be read, so snapshot() did not check it. Set by snapshot() for each
+	 * call, and read by execute(), which refuses the write: a change made without a checked before state is never let through,
+	 * even when the read works again a moment later.
+	 *
+	 * @var bool
+	 */
+	private bool $before_read_failed = false;
+
+	/**
 	 * The warning for a change whose before state could not be saved.
 	 *
 	 * @return string
@@ -384,20 +393,34 @@ final class SetPostTerms extends Ability {
 	 * execute(). The state is { taxonomy, term_ids } with the IDs ascending and unique.
 	 *
 	 * Not undoable when the post has more terms in the taxonomy than the 500 execute() allows (it would refuse the call anyway, with
-	 * no warning), when the terms cannot be read (no warning), when the post has more than 100 terms in the taxonomy (the warning
-	 * for that size), and when the snapshots table cannot save the state or the state is over the size cap (the warning for an
-	 * unsaved state). The warning is kept in $before_warning, and execute() adds it to a change that was made.
+	 * no warning), and when the post has more than 100 terms in the taxonomy (the warning for that size), and when the snapshots
+	 * table cannot save the state or the state is over the size cap (the warning for an unsaved state). The warning is kept in
+	 * $before_warning, and execute() adds it to a change that was made.
+	 *
+	 * A failed read of the count or of the IDs is not undoable too, and it also sets $before_read_failed, so execute() refuses the
+	 * write: a change whose before state was not read cannot go ahead, whatever the reads say at execute() time.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
 	 * @return array{id: int, undoable: bool}
 	 */
 	public function snapshot( array $input ): array {
-		$this->before_warning = '';
+		$this->before_warning     = '';
+		$this->before_read_failed = false;
 
 		$post_id  = (int) $input['id'];
 		$taxonomy = (string) $input['taxonomy'];
 
-		if ( TermReader::assigned_count( $post_id, $taxonomy ) > TermReader::MAX_TERMS_PER_TAXONOMY ) {
+		$count = TermReader::assigned_count( $post_id, $taxonomy );
+		if ( is_wp_error( $count ) ) {
+			$this->before_read_failed = true;
+
+			return array(
+				'id'       => 0,
+				'undoable' => false,
+			);
+		}
+
+		if ( $count > TermReader::MAX_TERMS_PER_TAXONOMY ) {
 			return array(
 				'id'       => 0,
 				'undoable' => false,
@@ -406,6 +429,8 @@ final class SetPostTerms extends Ability {
 
 		$ids = TermReader::assigned_ids( $post_id, $taxonomy );
 		if ( is_wp_error( $ids ) ) {
+			$this->before_read_failed = true;
+
 			return array(
 				'id'       => 0,
 				'undoable' => false,
@@ -591,8 +616,19 @@ final class SetPostTerms extends Ability {
 		$mode     = (string) ( $input['mode'] ?? 'replace' );
 		$sent     = array_map( 'intval', array_values( (array) $input['terms'] ) );
 
-		// Counted first, so a post with a huge number of terms is never loaded in full.
-		if ( TermReader::assigned_count( $post_id, $taxonomy ) > TermReader::MAX_TERMS_PER_TAXONOMY ) {
+		// The before state was not read by snapshot(): nothing is written without it.
+		if ( $this->before_read_failed ) {
+			return $this->generic_error();
+		}
+
+		// Counted first, so a post with a huge number of terms is never loaded in full. A count that cannot be read is refused:
+		// the guard must not pass on a read that failed.
+		$count = TermReader::assigned_count( $post_id, $taxonomy );
+		if ( is_wp_error( $count ) ) {
+			return $this->generic_error();
+		}
+
+		if ( $count > TermReader::MAX_TERMS_PER_TAXONOMY ) {
 			return new \WP_Error(
 				'steadhand_refused_too_many_terms',
 				__( 'This post has more than 500 terms in this taxonomy, so Steadhand will not change them. A person must reduce them first. Nothing was changed.', 'steadhand' ),
@@ -709,9 +745,10 @@ final class SetPostTerms extends Ability {
 	/**
 	 * Chooses the error for a write that did not complete. Pure, so the choice can be tested without a failing database.
 	 *
-	 * - The writer refused before it wrote (steadhand_forbidden, steadhand_invalid_input, steadhand_refused_content_changed):
-	 *   its refusal, as it was. This call wrote nothing, so the refusal is true; if the terms changed, that is because
-	 *   another party changed them, and the content-changed refusal says so.
+	 * - The writer refused before it wrote (steadhand_forbidden, steadhand_invalid_input, steadhand_refused_content_changed,
+	 *   and steadhand_error for a read of the terms that failed before the write): its refusal, as it was. This call wrote
+	 *   nothing, so the refusal is true; if the terms changed, that is because another party changed them, and the
+	 *   content-changed refusal says so.
 	 * - Any other error from the writer is decided from the stored set. Unchanged: steadhand_update_failed, with Steadhand's
 	 *   text. Changed, or not readable: steadhand_update_partial. The writer's own code and message are never returned.
 	 *
@@ -739,7 +776,7 @@ final class SetPostTerms extends Ability {
 	/**
 	 * The refusals TermWriter makes before it writes. Only these are passed on as they are.
 	 */
-	private const PRE_WRITE_REFUSALS = array( 'steadhand_forbidden', 'steadhand_invalid_input', 'steadhand_refused_content_changed' );
+	private const PRE_WRITE_REFUSALS = array( 'steadhand_forbidden', 'steadhand_invalid_input', 'steadhand_refused_content_changed', 'steadhand_error' );
 
 	/**
 	 * The warnings a change of a post's terms gives. The one code for both the call and the undo, so the undo says what the direct

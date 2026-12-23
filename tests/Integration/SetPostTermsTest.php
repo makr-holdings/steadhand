@@ -77,26 +77,15 @@ final class SetPostTermsTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * Runs a change once, the first time WordPress reads a post's terms after this is called, or the Nth time when $read is N.
-	 * Since set-post-terms records the before state, its first read is the snapshot's; its second read is the call's own, and
-	 * the change lands between that read and the write when $read is 2.
+	 * Runs a change once, after the Nth read of the post's stored terms, and before the read that follows it. Steadhand counts its
+	 * own reads with the marker steadhand:assigned_terms. Since set-post-terms records the before state, its first read is the
+	 * snapshot's; its second read is the call's own, and the change lands between that read and the write when $read is 2.
 	 *
 	 * @param callable $change What to do.
-	 * @param int      $read   Fire on this read (1 is the first). Reads before it pass through unchanged.
+	 * @param int      $read   The read the change comes after (1 is the first).
 	 */
 	private function once_after_the_first_read( callable $change, int $read = 1 ): void {
-		$fired = false;
-		$reads = 0;
-		add_filter(
-			'wp_get_object_terms',
-			static function ( $terms ) use ( &$fired, &$reads, $change, $read ) {
-				if ( ! $fired && ++$reads >= $read ) {
-					$fired = true;
-					$change();
-				}
-				return $terms;
-			}
-		);
+		$this->change_before_marked_read( 'steadhand:assigned_terms', $change, $read );
 	}
 
 	/**
@@ -1652,20 +1641,17 @@ final class SetPostTermsTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * A failed read-back after the write is partial, and WordPress's own error is never passed on. The probe makes the read-back
-	 * fail only after the write, through the action that core fires during it.
+	 * A failed read-back after the write is partial, and no database text is passed on. The probe makes the read-back fail only
+	 * after the write, through the action that core fires during it: every later read of the stored terms is blanked.
 	 */
-	public function test_a_failed_read_back_after_the_write_is_partial_and_the_third_party_error_is_not_passed_on(): void {
+	public function test_a_failed_read_back_after_the_write_is_partial_and_no_database_text_is_passed_on(): void {
 		$this->act_as_agent();
 		$post = $this->draft();
 		$tag  = $this->term( 'post_tag', 'Read back' );
 		add_action(
 			'set_object_terms',
-			static function (): void {
-				add_filter(
-					'wp_get_object_terms',
-					static fn() => new \WP_Error( 'probe_boom', 'probe_boom: internal detail' )
-				);
+			function (): void {
+				$this->rewrite_marked_reads( 'steadhand:assigned_terms', 1, null, '' );
 			}
 		);
 
@@ -1679,8 +1665,9 @@ final class SetPostTermsTest extends PostWriteTestCase {
 		);
 
 		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ) );
-		$this->assertStringNotContainsString( 'probe_boom', $result->get_error_message() );
-		$this->assertStringNotContainsString( 'probe_boom', $result->get_error_code() );
+		$this->assertSame( array( $tag ), $this->stored_ids( $post, 'post_tag' ), 'The write happened; only the read-back failed.' );
+		$this->assertStringNotContainsString( 'steadhand:assigned_terms', $result->get_error_message() );
+		$this->assertStringNotContainsString( 'SELECT', $result->get_error_message() );
 	}
 
 	/**

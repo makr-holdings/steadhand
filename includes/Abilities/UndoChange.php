@@ -607,7 +607,13 @@ final class UndoChange extends Ability {
 		$before   = UndoRules::sorted( $states['before']['term_ids'] );
 		$after    = UndoRules::sorted( $states['after']['term_ids'] );
 
-		if ( TermReader::assigned_count( $post_id, $taxonomy ) > TermReader::MAX_TERMS_PER_TAXONOMY ) {
+		// A count that cannot be read refuses the undo, as the 500-term guard does: nothing is written on a failed read.
+		$count = TermReader::assigned_count( $post_id, $taxonomy );
+		if ( is_wp_error( $count ) ) {
+			return $this->read_failed();
+		}
+
+		if ( $count > TermReader::MAX_TERMS_PER_TAXONOMY ) {
 			return $this->restore_blocked();
 		}
 
@@ -1004,6 +1010,16 @@ final class UndoChange extends Ability {
 			__( 'WordPress could not restore the post, so nothing was changed. Try again.', 'steadhand' ),
 			array( 'status' => 500 )
 		);
+	}
+
+	/**
+	 * The error for a terms read that did not run cleanly before the write. Nothing has been written when it is returned. It is
+	 * the generic error, so no database text is passed on.
+	 *
+	 * @return \WP_Error
+	 */
+	private function read_failed(): \WP_Error {
+		return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
 	}
 
 	/**

@@ -381,7 +381,13 @@ final class UndoEntry extends Ability implements AdminAction {
 			return $this->restore_blocked();
 		}
 
-		if ( TermReader::assigned_count( $post->ID, $taxonomy ) > TermReader::MAX_TERMS_PER_TAXONOMY ) {
+		// A count that cannot be read refuses the undo, as the 500-term guard does: nothing is written on a failed read.
+		$count = TermReader::assigned_count( $post->ID, $taxonomy );
+		if ( is_wp_error( $count ) ) {
+			return $this->read_failed();
+		}
+
+		if ( $count > TermReader::MAX_TERMS_PER_TAXONOMY ) {
 			return $this->restore_blocked();
 		}
 
@@ -687,6 +693,16 @@ final class UndoEntry extends Ability implements AdminAction {
 			__( 'This change has no saved state that Steadhand can restore, so it cannot be undone. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
+	}
+
+	/**
+	 * The error for a terms read that did not run cleanly before the write. Nothing has been written when it is returned. It is
+	 * the generic error, so no database text is passed on.
+	 *
+	 * @return \WP_Error
+	 */
+	private function read_failed(): \WP_Error {
+		return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
 	}
 
 	/**

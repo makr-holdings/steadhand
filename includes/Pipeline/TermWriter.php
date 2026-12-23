@@ -39,9 +39,11 @@ final class TermWriter {
 	 * @param int[]    $expected_current The term IDs the caller computed the new set from, each a positive integer, with no repeats.
 	 * @param callable $still_allowed    Receives the freshly read post, returns true when the caller may still make this change.
 	 * @return int[]|\WP_Error The term IDs the post has in the taxonomy after the write, read back from the database. Or an error:
-	 *                         steadhand_forbidden or steadhand_invalid_input before any write, steadhand_refused_content_changed
-	 *                         when the terms changed since the caller read them, and steadhand_update_failed when WordPress
-	 *                         reported an error from the write itself. Only the last one may have changed the post.
+	 *                         steadhand_forbidden or steadhand_invalid_input before any write, steadhand_error when the terms
+	 *                         cannot be read before the write, steadhand_refused_content_changed when the terms changed since
+	 *                         the caller read them, steadhand_update_failed when WordPress reported an error from the write
+	 *                         itself, and steadhand_update_partial when the terms cannot be read back after the write. Only
+	 *                         the write itself may have changed the post.
 	 * @throws \LogicException           When called outside a write.
 	 * @throws \InvalidArgumentException When an ID is not a positive integer, or is given twice.
 	 */
