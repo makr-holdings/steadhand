@@ -607,7 +607,8 @@ final class SetPostTerms extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		$before_error = $this->before_error;
+		$before_error   = $this->before_error;
+		$before_warning = $this->before_warning;
 
 		// The post is made fresh before the first check, so the check reads the post as it is now.
 		if ( ! FreshPost::refresh( array( (int) $input['id'] ) ) ) {
@@ -727,12 +728,13 @@ final class SetPostTerms extends Ability {
 		}
 		$link = self::link_of( $post );
 
-		$warnings = self::result_warnings( $post, $taxonomy, $stored, $changed, $link_before, $link, $this->before_warning );
+		$warnings = self::result_warnings( $post, $taxonomy, $stored, $changed, $link_before, $link, $before_warning );
 
-		// The output names the terms WordPress reports. Fewer names than the IDs stored is a read that did not return them all.
+		// The output names the terms WordPress reports. Fewer names than the stored IDs is a list WordPress did not return in full,
+		// whatever the cause (a filter can do it), so the change is not called unset.
 		$named = count( array_filter( $terms, static fn( $term ): bool => $term instanceof \WP_Term ) );
 		if ( $named < count( $stored ) ) {
-			$warnings[] = __( 'The terms were set, but Steadhand could not read all of their names. Call steadhand/get-post-terms to see them.', 'steadhand' );
+			$warnings[] = __( "WordPress did not return the names of all of this post's terms, so the terms list here is shorter than term_ids.", 'steadhand' );
 			$warnings   = array_slice( $warnings, 0, PostFields::MAX_WARNINGS );
 		}
 

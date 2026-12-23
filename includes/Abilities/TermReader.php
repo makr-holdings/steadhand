@@ -84,7 +84,7 @@ final class TermReader {
 		global $wpdb;
 
 		$prepared = $wpdb->prepare(
-			"SELECT /* steadhand:assigned_count */ COUNT(*) AS total FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d AND tt.taxonomy = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the post ID and the taxonomy go through prepare().
+			"SELECT /* steadhand:assigned_count */ COUNT(DISTINCT tt.term_id) AS total FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d AND tt.taxonomy = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the post ID and the taxonomy go through prepare().
 			$post_id,
 			$taxonomy
 		);
@@ -109,7 +109,7 @@ final class TermReader {
 	 * with no term is not seen by either. The direct read is bounded at MAX_TERMS_PER_TAXONOMY + 1 rows; a read with more rows, a
 	 * row that is not a term ID, or a read that did not run cleanly is a failed read.
 	 *
-	 * Refusals, both as WP_Error: a failed read of either kind is steadhand_error (500); a core list and a stored list that differ
+	 * Refusals, both as WP_Error: a failed read of either kind, including an error that core's own read returns, is steadhand_error (500); a core list and a stored list that differ
 	 * are steadhand_refused_terms_disagree (409). That covers a core read that failed (it returns an empty list) while rows exist,
 	 * and a get_object_terms or wp_get_object_terms filter that hides or adds a term. Callers that need the count check it first
 	 * with assigned_count().
@@ -125,7 +125,8 @@ final class TermReader {
 
 		$core = wp_get_object_terms( $post_id, $taxonomy, array( 'fields' => 'ids' ) );
 		if ( is_wp_error( $core ) ) {
-			return $core;
+			// A filter's error keeps its own code and text: the caller gets Steadhand's generic failure, never the other code.
+			return self::read_failed();
 		}
 
 		$prepared = $wpdb->prepare(
@@ -174,7 +175,7 @@ final class TermReader {
 	private static function disagree(): \WP_Error {
 		return new \WP_Error(
 			'steadhand_refused_terms_disagree',
-			__( "WordPress and the database do not agree about this post's terms, so Steadhand will not change them. Nothing was changed. Try again. If it keeps happening, a plugin is changing the terms WordPress reports for this post, and a person must change them in WordPress.", 'steadhand' ),
+			__( "WordPress and the database do not agree about this post's terms, so Steadhand will not change them. Nothing was changed. Try again. Call steadhand-get-post-terms again before you send the change again. If it keeps happening, a plugin is changing the terms WordPress reports for this post, and a person must change them in WordPress.", 'steadhand' ),
 			array( 'status' => 409 )
 		);
 	}

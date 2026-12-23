@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\SetPostTerms;
 use Steadhand\Abilities\TermReader;
 use Steadhand\Admin\UndoHandler;
 use Steadhand\Log\DbLogger;
@@ -420,6 +421,7 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 		$this->assertWPError( $result );
 		$this->assertSame( 'steadhand_refused_terms_disagree', $result->get_error_code() );
 		$this->assertSame( 409, $result->get_error_data()['status'] );
+		$this->assertStringContainsString( 'Call steadhand-get-post-terms again before you send the change again.', $result->get_error_message() );
 	}
 
 	/**
@@ -539,8 +541,8 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * The stored rows read cleanly and give no row while the count says one: the count and the IDs disagree, and the call is refused
-	 * with the generic error, before any write.
+	 * The stored rows read cleanly and give no row while the count says one, and WordPress reports one term: the reads disagree, and the
+	 * call is refused with the disagreement code, before any write.
 	 */
 	public function test_clean_stored_rows_with_no_row_while_the_count_says_one_are_refused(): void {
 		$this->act_as_agent();
@@ -637,6 +639,150 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * A third party's WP_Error from either core read keeps its own code and text out of the result and the change log: the call is
+	 * steadhand_error (500) with Steadhand's text, and the post's terms are unchanged.
+	 */
+	public function test_a_third_party_error_from_a_terms_filter_is_steadhand_error_and_leaks_nothing(): void {
+		$agent = $this->act_as_agent();
+		$first = $this->tag( 'Leak first' );
+		$mine  = $this->tag( 'Leak mine' );
+		$post  = $this->draft_with( array( $first ) );
+
+		foreach ( array( 'get_object_terms', 'wp_get_object_terms' ) as $filter ) {
+			add_filter( $filter, static fn() => new \WP_Error( 'probe_boom', 'Probe boom from a plugin' ) );
+			$result = $this->set_terms( $post, array( $mine ), 'add' );
+			remove_all_filters( $filter );
+
+			$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+			$this->assertStringNotContainsString( 'probe', strtolower( $result->get_error_message() ), $filter );
+			$this->assertStringNotContainsString( 'probe', strtolower( (string) wp_json_encode( $this->latest_row( $agent ) ) ), $filter );
+		}
+	}
+
+	/**
+	 * A change that lands after the call's reads and just before the writer's own read of the terms, so that WordPress's read and the
+	 * stored rows both see it: the writer refuses with the content-changed code, and the other term is kept.
+	 */
+	public function test_a_change_just_before_the_writers_read_is_content_changed_and_keeps_the_other_term(): void {
+		$this->act_as_agent();
+		$first   = $this->tag( 'Writer first' );
+		$extra   = $this->tag( 'Writer extra' );
+		$mine    = $this->tag( 'Writer mine' );
+		$post    = $this->draft_with( array( $first ) );
+		$reads   = 0;
+		$changed = false;
+
+		add_filter(
+			'query',
+			static function ( $query ) use ( &$reads, &$changed, $post, $extra ) {
+				$text = (string) $query;
+				if ( str_contains( $text, 'tr.object_id IN' ) && str_contains( $text, (string) $post ) ) {
+					++$reads;
+					if ( 3 === $reads && ! $changed ) {
+						$changed = true;
+						wp_set_object_terms( $post, array( $extra ), 'post_tag', true );
+					}
+				}
+
+				return $query;
+			}
+		);
+
+		$result = $this->set_terms( $post, array( $mine ), 'replace' );
+		remove_all_filters( 'query' );
+
+		$this->assertTrue( $changed, 'The change must land before the writer reads the terms.' );
+		$this->assertSame( 'steadhand_refused_content_changed', $this->refusal_code( $result ) );
+		$this->assertSame( 409, $result->get_error_data()['status'] );
+		$this->assertSame( array( min( $first, $extra ), max( $first, $extra ) ), $this->table_ids( $post ), 'The other term must be kept.' );
+	}
+
+	/**
+	 * The snapshot's reads, WordPress's list and the stored rows, both empty while the count says one: the snapshot refuses and nothing
+	 * is written. Kills a snapshot that skips its count-against-IDs check.
+	 */
+	public function test_a_count_of_one_with_empty_reads_in_the_snapshot_alone_refuses_the_write(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Snap empty first' );
+		$mine  = $this->tag( 'Snap empty mine' );
+		$post  = $this->draft_with( array( $first ) );
+		$calls = 0;
+
+		add_filter(
+			'wp_get_object_terms',
+			static function ( $terms ) use ( &$calls ) {
+				++$calls;
+
+				return 1 === $calls ? array() : $terms;
+			}
+		);
+		$this->rewrite_marked_reads( self::IDS, 1, 1, 'SELECT 1 AS term_id FROM DUAL WHERE 1 = 0' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'wp_get_object_terms' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+	}
+
+	/**
+	 * The call's own reads at execute(), WordPress's list and the stored rows, both empty while the count says one: the call refuses and
+	 * nothing is written. Kills an execute() that skips its count-against-IDs check.
+	 */
+	public function test_a_count_of_one_with_empty_reads_in_execute_alone_refuses_the_write(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Exec empty first' );
+		$mine  = $this->tag( 'Exec empty mine' );
+		$post  = $this->draft_with( array( $first ) );
+		$calls = 0;
+
+		add_filter(
+			'wp_get_object_terms',
+			static function ( $terms ) use ( &$calls ) {
+				++$calls;
+
+				return 2 === $calls ? array() : $terms;
+			}
+		);
+		$this->rewrite_marked_reads( self::IDS, 2, 2, 'SELECT 1 AS term_id FROM DUAL WHERE 1 = 0' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'wp_get_object_terms' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+	}
+
+	/**
+	 * One ability object: a refused call, then a good call with the same object. The second works, so nothing from the first call's
+	 * refusal is kept on the object.
+	 */
+	public function test_one_ability_object_works_again_after_a_refused_call(): void {
+		$this->act_as_agent();
+		$first    = $this->tag( 'Reset first' );
+		$mine     = $this->tag( 'Reset mine' );
+		$post     = $this->draft_with( array( $first ) );
+		$ability  = new SetPostTerms();
+		$pipeline = new Pipeline( new DbLogger() );
+		$input    = array(
+			'id'       => $post,
+			'taxonomy' => 'post_tag',
+			'terms'    => array( $mine ),
+			'mode'     => 'add',
+		);
+
+		$this->rewrite_marked_reads( self::COUNT, 1, 1, '' );
+		$failed = $pipeline->run( $ability, $input );
+		remove_all_filters( 'query' );
+
+		$this->assertWPError( $failed );
+		$this->assertSame( array( $first ), $this->table_ids( $post ), 'The refused call changes nothing.' );
+
+		$good = $pipeline->run( $ability, $input );
+
+		$this->assertIsArray( $good, 'The same object must work once the reads work again.' );
+		$this->assertSame( array( min( $first, $mine ), max( $first, $mine ) ), $this->table_ids( $post ) );
+	}
+
+	/**
 	 * A real SQL error on the stored-IDs read (an invalid statement, not a blank) is refused the same way.
 	 */
 	public function test_an_sql_error_on_the_stored_ids_read_refuses_the_write(): void {
@@ -671,8 +817,11 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 		$this->assertWPError( TermReader::assigned_count( $post, 'post_tag' ), 'A count that is not a number.' );
 		remove_all_filters( 'query' );
 
-		$this->rewrite_marked_reads( self::IDS, 1, null, str_repeat( 'SELECT 1 AS term_id FROM DUAL UNION ALL ', 500 ) . 'SELECT 1 AS term_id FROM DUAL' );
-		$this->assertWPError( TermReader::assigned_ids( $post, 'post_tag' ), 'More rows than the cap.' );
+		$union = implode( ' UNION ALL ', array_map( static fn( int $n ): string => "SELECT $n AS term_id FROM DUAL", range( 1, 501 ) ) );
+		$this->rewrite_marked_reads( self::IDS, 1, null, $union );
+		$error = TermReader::assigned_ids( $post, 'post_tag' );
+		$this->assertWPError( $error, 'More rows than the cap, all distinct.' );
+		$this->assertSame( 'steadhand_error', $error->get_error_code() );
 		remove_all_filters( 'query' );
 	}
 
@@ -705,7 +854,7 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 
 		$this->assertIsArray( $output, 'The change itself must go through.' );
 		$this->assertSame( array( $mine ), $this->table_ids( $post ), 'The term is stored.' );
-		$this->assertContains( 'The terms were set, but Steadhand could not read all of their names. Call steadhand/get-post-terms to see them.', $output['warnings'] );
+		$this->assertContains( "WordPress did not return the names of all of this post's terms, so the terms list here is shorter than term_ids.", $output['warnings'] );
 		$this->assertLessThanOrEqual( 10, count( $output['warnings'] ) );
 	}
 
