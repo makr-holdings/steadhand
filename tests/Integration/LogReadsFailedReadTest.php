@@ -689,4 +689,18 @@ final class LogReadsFailedReadTest extends PostWriteTestCase {
 		$this->assertSame( array( $tag ), $this->tag_ids( $post ), 'A refused undo changes no terms.' );
 		$this->assertSame( 0, (int) $this->stored( $entry )['undone_by'], 'A refused undo does not mark the entry.' );
 	}
+
+	public function test_a_checked_read_leaves_no_rows_behind_for_a_later_read(): void {
+		global $wpdb;
+
+		$this->assertSame( array( array( 'total' => '3' ) ), \Steadhand\Log\CheckedRead::rows( 'SELECT 3 AS total' ) );
+		$this->assertSame( array(), $wpdb->last_result, 'A clean checked read clears last_result.' );
+
+		// A blanked read after another query: the other query's rows are not returned, and are not left behind either.
+		$this->rewrite_marked_reads( 'steadhand:test_blank', 1, null, '' );
+		$wpdb->get_results( 'SELECT 7 AS total' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Leaves rows in last_result for the blanked read to find.
+		$this->assertNotSame( array(), $wpdb->last_result );
+		$this->assertNull( \Steadhand\Log\CheckedRead::rows( 'SELECT /* steadhand:test_blank */ 1 AS total' ) );
+		$this->assertSame( array(), $wpdb->last_result, 'A failed checked read clears last_result.' );
+	}
 }
