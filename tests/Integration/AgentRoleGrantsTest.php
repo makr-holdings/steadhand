@@ -669,7 +669,7 @@ final class AgentRoleGrantsTest extends TestCase {
 		// The guard's own read has this shape, with the marker comment that AgentIdentityFailedReadTest targets. Core's queries are not counted.
 		$guard_reads = 0;
 		$counter     = static function ( $query ) use ( &$guard_reads ) {
-			if ( 1 === preg_match( '/^\s*SELECT (?:\/\* steadhand:grant_rows \*\/ )?meta_key, meta_value FROM /', (string) $query ) ) {
+			if ( 1 === preg_match( '/^\s*SELECT \/\* steadhand:grant_rows \*\/ meta_key, meta_value FROM /', (string) $query ) ) {
 				++$guard_reads;
 			}
 

@@ -220,12 +220,12 @@ final class AgentRoleGrants {
 
 	/**
 	 * Every row the database matches for the key, for one user, read with the key the write uses. Core's own write reaches the
-	 * same rows. The read is a checked read: a failed read, or a row without a string key and value, gives null, and the caller
-	 * refuses the write. The meta cache can miss a variant key, so it is not used.
+	 * same rows. The read is a checked read: a failed read, or a row whose key is not a string, gives null, and the caller
+	 * refuses the write. A value may be SQL NULL. The meta cache can miss a variant key, so it is not used.
 	 *
 	 * @param int    $user_id  User ID.
 	 * @param string $meta_key User meta key.
-	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the read fails.
+	 * @return array<int, array{meta_key: string, meta_value: string|null}>|null The rows, or null when the read fails.
 	 */
 	private static function rows( int $user_id, string $meta_key ): ?array {
 		global $wpdb;
@@ -243,7 +243,9 @@ final class AgentRoleGrants {
 		}
 
 		foreach ( $rows as $row ) {
-			if ( ! is_string( $row['meta_key'] ?? null ) || ! is_string( $row['meta_value'] ?? null ) ) {
+			// A stored value may be SQL NULL (core stores it for a null meta value). A key must be a string.
+			$value = $row['meta_value'] ?? null;
+			if ( ! is_string( $row['meta_key'] ?? null ) || ( null !== $value && ! is_string( $value ) ) ) {
 				return null;
 			}
 		}
@@ -254,7 +256,7 @@ final class AgentRoleGrants {
 	/**
 	 * Whether one of the rows is stored under a map key.
 	 *
-	 * @param array<int, array{meta_key: string, meta_value: string}> $rows Rows from rows().
+	 * @param array<int, array{meta_key: string, meta_value: string|null}> $rows Rows from rows().
 	 * @return bool
 	 */
 	private static function has_map_row( array $rows ): bool {
@@ -270,7 +272,7 @@ final class AgentRoleGrants {
 	/**
 	 * Whether there is at least one row and every row's map holds the agent key.
 	 *
-	 * @param array<int, array{meta_key: string, meta_value: string}> $rows Rows from rows().
+	 * @param array<int, array{meta_key: string, meta_value: string|null}> $rows Rows from rows().
 	 * @return bool
 	 */
 	private static function every_row_holds_agent( array $rows ): bool {
