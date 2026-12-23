@@ -666,10 +666,10 @@ final class AgentRoleGrantsTest extends TestCase {
 		wp_set_current_user( $this->site_administrator()->ID );
 		Agents::set_network_for_tests( true );
 
-		// The guard's own read has this shape. Core's queries are not counted.
+		// The guard's own read has this shape, with the marker comment that AgentIdentityFailedReadTest targets. Core's queries are not counted.
 		$guard_reads = 0;
 		$counter     = static function ( $query ) use ( &$guard_reads ) {
-			if ( 1 === preg_match( '/^\s*SELECT meta_key, meta_value FROM /', (string) $query ) ) {
+			if ( 1 === preg_match( '/^\s*SELECT \/\* steadhand:grant_rows \*\/ meta_key, meta_value FROM /', (string) $query ) ) {
 				++$guard_reads;
 			}
 

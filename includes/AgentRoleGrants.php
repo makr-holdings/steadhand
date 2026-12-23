@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace Steadhand;
 
+use Steadhand\Log\CheckedRead;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -218,34 +220,43 @@ final class AgentRoleGrants {
 
 	/**
 	 * Every row the database matches for the key, for one user, read with the key the write uses. Core's own write reaches the
-	 * same rows.
+	 * same rows. The read is a checked read: a failed read, or a row whose key is not a string, gives null, and the caller
+	 * refuses the write. A value may be SQL NULL. The meta cache can miss a variant key, so it is not used.
 	 *
 	 * @param int    $user_id  User ID.
 	 * @param string $meta_key User meta key.
-	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the query fails.
+	 * @return array<int, array{meta_key: string, meta_value: string|null}>|null The rows, or null when the read fails.
 	 */
 	private static function rows( int $user_id, string $meta_key ): ?array {
 		global $wpdb;
 
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads the rows the write would change, under the database's own key match. The meta cache can miss a variant key, so it is not used.
-		$rows = $wpdb->get_results(
+		$rows = CheckedRead::rows(
 			$wpdb->prepare(
-				"SELECT meta_key, meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id",
+				"SELECT /* steadhand:grant_rows */ meta_key, meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id",
 				$user_id,
 				$meta_key
-			),
-			ARRAY_A
+			)
 		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
-		// Null when the query fails. The caller refuses the write then, because it cannot tell whether the key is a map key.
-		return is_array( $rows ) && '' === $wpdb->last_error ? $rows : null;
+		if ( null === $rows ) {
+			return null;
+		}
+
+		foreach ( $rows as $row ) {
+			// A stored value may be SQL NULL (core stores it for a null meta value). A key must be a string.
+			$value = $row['meta_value'] ?? null;
+			if ( ! is_string( $row['meta_key'] ?? null ) || ( null !== $value && ! is_string( $value ) ) ) {
+				return null;
+			}
+		}
+
+		return $rows;
 	}
 
 	/**
 	 * Whether one of the rows is stored under a map key.
 	 *
-	 * @param array<int, array{meta_key: string, meta_value: string}> $rows Rows from rows().
+	 * @param array<int, array{meta_key: string, meta_value: string|null}> $rows Rows from rows().
 	 * @return bool
 	 */
 	private static function has_map_row( array $rows ): bool {
@@ -261,7 +272,7 @@ final class AgentRoleGrants {
 	/**
 	 * Whether there is at least one row and every row's map holds the agent key.
 	 *
-	 * @param array<int, array{meta_key: string, meta_value: string}> $rows Rows from rows().
+	 * @param array<int, array{meta_key: string, meta_value: string|null}> $rows Rows from rows().
 	 * @return bool
 	 */
 	private static function every_row_holds_agent( array $rows ): bool {
