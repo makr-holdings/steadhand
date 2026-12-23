@@ -1246,7 +1246,9 @@ final class SetPostTermsTest extends PostWriteTestCase {
 				)
 			);
 
-			$this->assertSame( 'steadhand_refused_content_changed', $this->refusal_code( $result ), $mode );
+			// The term lands between WordPress's read of the post's terms and the stored-rows read of the same check, so the two
+			// disagree: the call is refused before any write, with the disagreement code.
+			$this->assertSame( 'steadhand_refused_terms_disagree', $this->refusal_code( $result ), $mode );
 			$this->assertSame( 409, $result->get_error_data()['status'] );
 			$this->assertSame( array( min( $first, $extra ), max( $first, $extra ) ), $this->stored_ids( $post, 'post_tag' ), "$mode must keep the other term." );
 		}

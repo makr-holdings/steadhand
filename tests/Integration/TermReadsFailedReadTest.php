@@ -386,85 +386,347 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * A failed read through TermReader is an error, and a filter cannot make it an empty list: core's own read returns an empty
-	 * list on a failure, and that is not what Steadhand's check reads. A get_object_terms filter that empties the answer does not
-	 * change the IDs the check reads.
+	 * Hides a term from WordPress's reads of the post's terms: a get_object_terms filter that drops the term from the answer.
+	 * Steadhand's stored-row read still sees the term, so the two reads disagree.
+	 *
+	 * @param int $term Term ID.
 	 */
-	public function test_a_filter_that_empties_the_object_terms_answer_does_not_change_the_checked_ids(): void {
+	private function hide_term( int $term ): void {
+		$hidden = array( $term, (int) get_term( $term, 'post_tag' )->term_taxonomy_id );
+
+		add_filter(
+			'get_object_terms',
+			static function ( $terms ) use ( $hidden ) {
+				return array_values(
+					array_filter(
+						(array) $terms,
+						static fn( $value ): bool => ! in_array( (int) ( is_object( $value ) ? $value->term_id : $value ), $hidden, true )
+					)
+				);
+			}
+		);
+	}
+
+	/**
+	 * WordPress reports no terms while the stored rows hold one: the reads disagree, so TermReader refuses with the disagreement code.
+	 */
+	public function test_a_core_answer_that_is_empty_while_the_rows_exist_is_a_disagreement(): void {
 		$first = $this->tag( 'Empty first' );
 		$post  = $this->draft_with( array( $first ) );
 
 		add_filter( 'get_object_terms', static fn() => array() );
 
-		$this->assertSame( array( $first ), TermReader::assigned_ids( $post, 'post_tag' ) );
-		$this->assertSame( 1, TermReader::assigned_count( $post, 'post_tag' ) );
+		$result = TermReader::assigned_ids( $post, 'post_tag' );
+		$this->assertWPError( $result );
+		$this->assertSame( 'steadhand_refused_terms_disagree', $result->get_error_code() );
+		$this->assertSame( 409, $result->get_error_data()['status'] );
 	}
 
 	/**
-	 * A get_object_terms filter that hides a term from WordPress's own reads does not hide it from the write path. The hidden term
-	 * is kept by an add and by a remove of another term.
+	 * A filter that hides a term from WordPress refuses add, remove and replace before any write, in each mode. The refusal is
+	 * logged as an error, because it is found at execute time.
 	 */
-	public function test_a_filter_that_hides_a_term_does_not_hide_it_from_the_write_path(): void {
-		$this->act_as_agent();
+	public function test_a_term_hidden_by_a_filter_refuses_add_remove_and_replace_and_changes_nothing(): void {
+		$agent  = $this->act_as_agent();
 		$hidden = $this->tag( 'Hidden' );
-		$other  = $this->tag( 'Other' );
-		$added  = $this->tag( 'Added' );
-		$post   = $this->draft_with( array( $hidden, $other ) );
+		$mine   = $this->tag( 'Mine hidden' );
+		$this->hide_term( $hidden );
 
-		$hidden_ids = array( $hidden, (int) get_term( $hidden, 'post_tag' )->term_taxonomy_id );
-		add_filter(
-			'get_object_terms',
-			static function ( $terms ) use ( $hidden_ids ) {
-				return array_values(
-					array_filter(
-						(array) $terms,
-						static fn( $term ): bool => ! in_array( (int) ( is_object( $term ) ? $term->term_id : $term ), $hidden_ids, true )
-					)
-				);
-			}
+		$cases = array(
+			'add'     => $mine,
+			'remove'  => $hidden,
+			'replace' => $mine,
 		);
 
-		$this->assertSame( array( min( $hidden, $other ), max( $hidden, $other ) ), TermReader::assigned_ids( $post, 'post_tag' ), 'Control: the checked read sees the hidden term.' );
+		foreach ( $cases as $mode => $sent ) {
+			$post   = $this->draft_with( array( $hidden ) );
+			$result = $this->set_terms( $post, array( $sent ), $mode );
 
-		$added_result = $this->set_terms( $post, array( $added ), 'add' );
-		$this->assertIsArray( $added_result, 'An add goes through with a hidden term.' );
-		$this->assertContains( $hidden, $this->table_ids( $post ), 'An add keeps the hidden term.' );
-
-		$removed_result = $this->set_terms( $post, array( $other ), 'remove' );
-		$this->assertIsArray( $removed_result, 'A remove of another term goes through with a hidden term.' );
-		$expected = array( $hidden, $added );
-		sort( $expected, SORT_NUMERIC );
-		$this->assertSame( $expected, $this->table_ids( $post ), 'The hidden term is kept, and only the removed one is gone.' );
+			$this->assert_refused_unchanged( $result, 'steadhand_refused_terms_disagree', 409, $post, array( $hidden ) );
+			$this->assertSame( Entry::RESULT_ERROR, $this->latest_row( $agent )['result'], "$mode: the refusal is logged as an error." );
+		}
 	}
 
 	/**
-	 * A remove of the hidden term itself. Steadhand's check sees the term and computes the removal, but WordPress's own
-	 * wp_set_object_terms() builds its delete list from the filtered read, so it does not delete the term. The read-back sees
-	 * the term still there, and the call reports a partial change rather than a success. Nothing is reported that did not happen.
+	 * A filter that adds a term WordPress reports, which the stored rows do not hold: the reads disagree, and the add is refused.
 	 */
-	public function test_a_remove_of_a_term_a_filter_hides_is_reported_partial_and_not_as_done(): void {
-		$this->act_as_agent();
-		$hidden = $this->tag( 'Gone hidden' );
-		$other  = $this->tag( 'Gone other' );
-		$post   = $this->draft_with( array( $hidden, $other ) );
+	public function test_a_filter_that_adds_a_term_refuses_the_write_and_changes_nothing(): void {
+		$agent = $this->act_as_agent();
+		$first = $this->tag( 'Added first' );
+		$extra = $this->tag( 'Added extra' );
+		$mine  = $this->tag( 'Added mine' );
+		$post  = $this->draft_with( array( $first ) );
 
-		$hidden_ids = array( $hidden, (int) get_term( $hidden, 'post_tag' )->term_taxonomy_id );
 		add_filter(
 			'get_object_terms',
-			static function ( $terms ) use ( $hidden_ids ) {
-				return array_values(
-					array_filter(
-						(array) $terms,
-						static fn( $term ): bool => ! in_array( (int) ( is_object( $term ) ? $term->term_id : $term ), $hidden_ids, true )
-					)
-				);
+			static function ( $terms ) use ( $extra ) {
+				return array_merge( (array) $terms, array( $extra ) );
 			}
 		);
 
-		$result = $this->set_terms( $post, array( $hidden ), 'remove' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
 
-		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ) );
-		$this->assertSame( array( min( $hidden, $other ), max( $hidden, $other ) ), $this->table_ids( $post ), 'The filter hides the term from WordPress, so WordPress does not delete it.' );
+		$this->assert_refused_unchanged( $result, 'steadhand_refused_terms_disagree', 409, $post, array( $first ) );
+		$this->assertSame( Entry::RESULT_ERROR, $this->latest_row( $agent )['result'] );
+	}
+
+	/**
+	 * Core's own read of the post's terms fails while the stored rows read cleanly, in add mode. The read is blanked where core
+	 * asks for the post's objects, and the add is refused before any write.
+	 */
+	public function test_a_core_read_that_fails_while_the_stored_rows_work_refuses_the_add(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Core fails first' );
+		$mine  = $this->tag( 'Core fails mine' );
+		$post  = $this->draft_with( array( $first ) );
+		$blank = $this->blank_leaving_rows();
+
+		add_filter(
+			'query',
+			static function ( $query ) use ( $post, $blank ) {
+				return str_contains( (string) $query, 'tr.object_id IN' ) && str_contains( (string) $query, (string) $post ) ? $blank() : $query;
+			}
+		);
+
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assertWPError( $result, 'The blanked core read must refuse the add.' );
+		$this->assertSame( array( $first ), $this->table_ids( $post ), 'A refused call must change nothing.' );
+	}
+
+	/**
+	 * A term row whose terms row is gone (an orphan term_taxonomy row) is seen by neither read, so WordPress and the stored rows
+	 * agree: add, remove and replace work, and the change is undoable.
+	 */
+	public function test_an_orphan_term_taxonomy_row_does_not_stop_a_change_on_a_post_with_a_real_tag(): void {
+		global $wpdb;
+
+		$this->act_as_agent();
+		$real   = $this->tag( 'Real beside orphan' );
+		$orphan = $this->tag( 'Orphan term' );
+		$post   = $this->draft_with( array( $real, $orphan ) );
+
+		// The terms row goes; the term_taxonomy row and the relationship stay.
+		$wpdb->delete( $wpdb->terms, array( 'term_id' => $orphan ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: makes the orphan.
+		clean_term_cache( $orphan, 'post_tag' );
+
+		$added = $this->tag( 'Added beside orphan' );
+		$this->assertIsArray( $this->set_terms( $post, array( $added ), 'add' ), 'An add must work beside an orphan.' );
+		$this->assertContains( $added, $this->table_ids( $post ) );
+
+		$this->assertIsArray( $this->set_terms( $post, array( $real ), 'remove' ), 'A remove must work beside an orphan.' );
+		$this->assertIsArray( $this->set_terms( $post, array( $added ), 'replace' ), 'A replace must work beside an orphan.' );
+	}
+
+	/**
+	 * A taxonomy whose only term is an orphan reads as no terms: neither the count nor the IDs see it, so the add goes through.
+	 */
+	public function test_a_post_whose_only_term_is_an_orphan_reads_as_no_terms_and_the_add_goes_through(): void {
+		global $wpdb;
+
+		$this->act_as_agent();
+		$orphan = $this->tag( 'Only orphan' );
+		$post   = $this->draft_with( array( $orphan ) );
+		$wpdb->delete( $wpdb->terms, array( 'term_id' => $orphan ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: makes the orphan.
+		clean_term_cache( $orphan, 'post_tag' );
+
+		$this->assertSame( 0, TermReader::assigned_count( $post, 'post_tag' ) );
+		$this->assertSame( array(), TermReader::assigned_ids( $post, 'post_tag' ) );
+
+		$mine = $this->tag( 'Mine after orphan' );
+		$this->assertIsArray( $this->set_terms( $post, array( $mine ), 'add' ) );
+	}
+
+	/**
+	 * The stored rows read cleanly and give no row while the count says one: the count and the IDs disagree, and the call is refused
+	 * with the generic error, before any write.
+	 */
+	public function test_clean_stored_rows_with_no_row_while_the_count_says_one_are_refused(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Count says one' );
+		$mine  = $this->tag( 'Count says mine' );
+		$post  = $this->draft_with( array( $first ) );
+
+		$this->rewrite_marked_reads( self::IDS, 1, null, 'SELECT 1 AS term_id FROM DUAL WHERE 1 = 0' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, 'steadhand_refused_terms_disagree', 409, $post, array( $first ) );
+	}
+
+	/**
+	 * The snapshot's count read alone fails: nothing is written, because the before state was not checked, even though the reads
+	 * work again at execute time. Kills a snapshot that does not keep its error.
+	 */
+	public function test_a_blanked_count_read_in_the_snapshot_alone_refuses_the_write(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Snap count first' );
+		$mine  = $this->tag( 'Snap count mine' );
+		$post  = $this->draft_with( array( $first ) );
+
+		$this->rewrite_marked_reads( self::COUNT, 1, 1, '' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+	}
+
+	/**
+	 * The execute-time count read alone fails: refused, and nothing written. Kills "execute() count error treated as 0".
+	 */
+	public function test_a_blanked_count_read_in_execute_alone_refuses_the_write(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Exec count first' );
+		$mine  = $this->tag( 'Exec count mine' );
+		$post  = $this->draft_with( array( $first ) );
+
+		$this->rewrite_marked_reads( self::COUNT, 2, 2, '' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+	}
+
+	/**
+	 * The execute-time IDs read alone fails: refused, and nothing written. Kills "execute() ID error treated as []".
+	 */
+	public function test_a_blanked_ids_read_in_execute_alone_refuses_the_write(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Exec ids first' );
+		$mine  = $this->tag( 'Exec ids mine' );
+		$post  = $this->draft_with( array( $first ) );
+
+		$this->rewrite_marked_reads( self::IDS, 2, 2, '' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+	}
+
+	/**
+	 * On a post with no terms, a blanked count at execute() must refuse: read as 0, it would match the empty IDs and the write would go
+	 * through. Kills "execute() count error treated as 0" on its own, without the count-against-IDs check.
+	 */
+	public function test_a_blanked_count_in_execute_on_a_post_with_no_terms_refuses_the_write(): void {
+		$this->act_as_agent();
+		$mine = $this->tag( 'Empty post count' );
+		$post = $this->draft_with( array() );
+
+		$this->rewrite_marked_reads( self::COUNT, 2, 2, '' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array() );
+	}
+
+	/**
+	 * On a post with no terms, a blanked IDs read at execute() must refuse: read as an empty list, it would match a count of 0 and
+	 * the write would go through. Kills "execute() ID error treated as []" on its own.
+	 */
+	public function test_a_blanked_ids_read_in_execute_on_a_post_with_no_terms_refuses_the_write(): void {
+		$this->act_as_agent();
+		$mine = $this->tag( 'Empty post ids' );
+		$post = $this->draft_with( array() );
+
+		$this->rewrite_marked_reads( self::IDS, 2, 2, '' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array() );
+	}
+
+	/**
+	 * A real SQL error on the stored-IDs read (an invalid statement, not a blank) is refused the same way.
+	 */
+	public function test_an_sql_error_on_the_stored_ids_read_refuses_the_write(): void {
+		$this->act_as_agent();
+		$first = $this->tag( 'Sql error first' );
+		$mine  = $this->tag( 'Sql error mine' );
+		$post  = $this->draft_with( array( $first ) );
+
+		$this->rewrite_marked_reads( self::IDS, 1, null, 'SELECT steadhand_no_such_column FROM steadhand_no_such_table' );
+		$result = $this->set_terms( $post, array( $mine ), 'add' );
+		remove_all_filters( 'query' );
+
+		$this->assert_refused_unchanged( $result, self::GENERIC, 500, $post, array( $first ) );
+	}
+
+	/**
+	 * Row shapes that are not term IDs are a failed read, at the reader level: a non-digit term_id, a missing column, a count row
+	 * that is not a number, and more rows than the cap.
+	 */
+	public function test_rows_that_are_not_term_ids_or_counts_are_failed_reads_at_the_reader(): void {
+		$post = $this->draft_with( array() );
+
+		$this->rewrite_marked_reads( self::IDS, 1, null, "SELECT 'x' AS term_id FROM DUAL" );
+		$this->assertWPError( TermReader::assigned_ids( $post, 'post_tag' ), 'A non-digit term_id.' );
+		remove_all_filters( 'query' );
+
+		$this->rewrite_marked_reads( self::IDS, 1, null, 'SELECT 1 AS other FROM DUAL' );
+		$this->assertWPError( TermReader::assigned_ids( $post, 'post_tag' ), 'A missing term_id column.' );
+		remove_all_filters( 'query' );
+
+		$this->rewrite_marked_reads( self::COUNT, 1, null, "SELECT 'a' AS total FROM DUAL" );
+		$this->assertWPError( TermReader::assigned_count( $post, 'post_tag' ), 'A count that is not a number.' );
+		remove_all_filters( 'query' );
+
+		$this->rewrite_marked_reads( self::IDS, 1, null, str_repeat( 'SELECT 1 AS term_id FROM DUAL UNION ALL ', 500 ) . 'SELECT 1 AS term_id FROM DUAL' );
+		$this->assertWPError( TermReader::assigned_ids( $post, 'post_tag' ), 'More rows than the cap.' );
+		remove_all_filters( 'query' );
+	}
+
+	/**
+	 * When the names WordPress returns for the change are fewer than the stored IDs, the change still stands, and the output says so
+	 * in one warning. The names are withheld only after the write, so the change itself is unaffected.
+	 */
+	public function test_a_short_names_read_after_the_change_adds_a_warning_and_keeps_the_change(): void {
+		$this->act_as_agent();
+		$mine = $this->tag( 'Named after write' );
+		$post = $this->draft_with( array() );
+
+		$wrote = false;
+		add_action(
+			'set_object_terms',
+			static function () use ( &$wrote ) {
+				$wrote = true;
+			}
+		);
+		add_filter(
+			'get_object_terms',
+			static function ( $terms ) use ( &$wrote ) {
+				$objects = array_filter( (array) $terms, 'is_object' );
+
+				return $wrote && count( $objects ) === count( (array) $terms ) && array() !== $objects ? array() : $terms;
+			}
+		);
+
+		$output = $this->set_terms( $post, array( $mine ), 'add' );
+
+		$this->assertIsArray( $output, 'The change itself must go through.' );
+		$this->assertSame( array( $mine ), $this->table_ids( $post ), 'The term is stored.' );
+		$this->assertContains( 'The terms were set, but Steadhand could not read all of their names. Call steadhand/get-post-terms to see them.', $output['warnings'] );
+		$this->assertLessThanOrEqual( 10, count( $output['warnings'] ) );
+	}
+
+	/**
+	 * Undo with a disagreement between WordPress and the stored rows at the undo's own read: refused, nothing written, and the entry
+	 * is not marked undone.
+	 */
+	public function test_an_undo_with_a_disagreement_is_refused_and_changes_nothing(): void {
+		$agent = $this->act_as_agent();
+		$one   = $this->tag( 'Undo disagree one' );
+		$two   = $this->tag( 'Undo disagree two' );
+		$post  = $this->draft_with( array( $one ) );
+		$entry = $this->agent_change( $agent, $post, array( $one, $two ) );
+
+		$this->hide_term( $two );
+		$result = $this->execute_ability( self::UNDO, array( 'id' => $entry ) );
+		remove_all_filters( 'get_object_terms' );
+
+		$this->assertWPError( $result );
+		$this->assertSame( 'steadhand_refused_terms_disagree', $this->refusal_code( $result ) );
+		$this->assertSame( array( $one, $two ), $this->table_ids( $post ), 'A refused undo must change nothing.' );
 	}
 
 	/**
@@ -525,6 +787,28 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * The administrator's undo with WordPress and the stored rows disagreeing: refused, nothing written, and the entry is not marked.
+	 * The notice is the generic failure, because the disagreement is not a refusal the administrator can act on directly.
+	 */
+	public function test_the_administrators_undo_with_a_disagreement_is_refused_and_changes_nothing(): void {
+		$agent = $this->act_as_agent();
+		$one   = $this->tag( 'Admin disagree one' );
+		$two   = $this->tag( 'Admin disagree two' );
+		$post  = $this->draft_with( array( $one ) );
+		$entry = $this->agent_change( $agent, $post, array( $two ) );
+
+		wp_set_current_user( $this->admin_id() );
+		$this->hide_term( $two );
+		$url = $this->submit_undo( $entry );
+		remove_all_filters( 'get_object_terms' );
+
+		$this->assertSame( UndoHandler::code_for( 'steadhand_refused_terms_disagree' ), $this->code_of( $url ) );
+		$this->assertSame( 'failed', $this->code_of( $url ) );
+		$this->assertSame( array( $two ), $this->table_ids( $post ), 'A refused undo must change nothing.' );
+		$this->assertSame( 0, (int) $this->log_row( $entry )['undone_by'], 'The entry is not marked undone.' );
+	}
+
+	/**
 	 * The administrator's undo of a terms change, with the stored IDs blanked: refused, nothing written.
 	 */
 	public function test_the_administrators_undo_with_a_blanked_read_of_the_stored_terms_is_refused_and_changes_nothing(): void {
@@ -560,18 +844,27 @@ final class TermReadsFailedReadTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * Get-post-terms when the list read fails and the count works: an error, not an empty list with a total above zero.
+	 * Get-post-terms when the list read fails and the count works: the count is the stored total and the list is what WordPress
+	 * returns. An empty list is not made into an error, so the total can differ from the list length; the list is not invented.
 	 */
-	public function test_get_post_terms_with_a_failed_list_read_is_an_error(): void {
+	public function test_get_post_terms_with_a_failed_list_read_returns_the_count_with_the_list_WordPress_gives(): void {
 		$this->act_as_agent();
 		$post = $this->draft_with( array( $this->tag( 'Listed one' ), $this->tag( 'Listed two' ) ) );
 
 		add_filter( 'wp_get_object_terms', static fn() => array() );
-		$result = $this->execute_ability( self::GET, array( 'id' => $post ) );
+		$output = $this->execute_ability( self::GET, array( 'id' => $post ) );
 		remove_all_filters( 'wp_get_object_terms' );
 
-		$this->assertSame( self::GENERIC, $this->refusal_code( $result ) );
-		$this->assertSame( 500, $result->get_error_data()['status'] );
+		$this->assertIsArray( $output );
+		$entry = null;
+		foreach ( $output['taxonomies'] as $taxonomy ) {
+			if ( 'post_tag' === $taxonomy['taxonomy'] ) {
+				$entry = $taxonomy;
+			}
+		}
+		$this->assertNotNull( $entry );
+		$this->assertSame( 2, $entry['total'] );
+		$this->assertCount( 0, $entry['terms'] );
 	}
 
 	/**

@@ -39,8 +39,9 @@ final class TermWriter {
 	 * @param int[]    $expected_current The term IDs the caller computed the new set from, each a positive integer, with no repeats.
 	 * @param callable $still_allowed    Receives the freshly read post, returns true when the caller may still make this change.
 	 * @return int[]|\WP_Error The term IDs the post has in the taxonomy after the write, read back from the database. Or an error:
-	 *                         steadhand_forbidden or steadhand_invalid_input before any write, steadhand_error when the terms
-	 *                         cannot be read before the write, steadhand_refused_content_changed when the terms changed since
+	 *                         steadhand_forbidden or steadhand_invalid_input before any write, steadhand_error or
+	 *                         steadhand_refused_terms_disagree when the terms cannot be read, or WordPress and the stored rows
+	 *                         disagree, before the write, steadhand_refused_content_changed when the terms changed since
 	 *                         the caller read them, steadhand_update_failed when WordPress reported an error from the write
 	 *                         itself, and steadhand_update_partial when the terms cannot be read back after the write. Only
 	 *                         the write itself may have changed the post.
@@ -78,10 +79,11 @@ final class TermWriter {
 			return new \WP_Error( 'steadhand_forbidden', __( 'Not found, or this agent may not access it.', 'steadhand' ), array( 'status' => 403 ) );
 		}
 
-		// A read that fails before the write is a Steadhand error: WordPress's own code and message are not passed on.
+		// A read that fails before the write, or that WordPress and the stored rows answer differently, is refused as the reader
+		// gives it (steadhand_error or steadhand_refused_terms_disagree). Nothing has been written.
 		$current = TermReader::assigned_ids( $post_id, $taxonomy );
 		if ( is_wp_error( $current ) ) {
-			return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
+			return $current;
 		}
 
 		sort( $expected_current, SORT_NUMERIC );

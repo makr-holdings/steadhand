@@ -84,7 +84,7 @@ final class TermReader {
 		global $wpdb;
 
 		$prepared = $wpdb->prepare(
-			"SELECT /* steadhand:assigned_count */ COUNT(*) AS total FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the post ID and the taxonomy go through prepare().
+			"SELECT /* steadhand:assigned_count */ COUNT(*) AS total FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d AND tt.taxonomy = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the post ID and the taxonomy go through prepare().
 			$post_id,
 			$taxonomy
 		);
@@ -92,7 +92,7 @@ final class TermReader {
 		$rows = self::checked_rows( $prepared );
 		$wpdb->flush();
 
-		if ( null === $rows || 1 !== count( $rows ) || ! array_key_exists( 'total', $rows[0] ) || ! is_string( $rows[0]['total'] ) || 1 !== preg_match( '/^[0-9]+$/', $rows[0]['total'] ) ) {
+		if ( null === $rows || 1 !== count( $rows ) || ! array_key_exists( 'total', $rows[0] ) || ! is_string( $rows[0]['total'] ) || 1 !== preg_match( '/^[0-9]+\z/', $rows[0]['total'] ) ) {
 			return self::read_failed();
 		}
 
@@ -100,13 +100,18 @@ final class TermReader {
 	}
 
 	/**
-	 * The term IDs a post has in one taxonomy, ascending, with no repeats, read from the stored assignments with one checked
-	 * direct query. The object-term cache for the post is cleared first, so the read is fresh.
+	 * The term IDs WordPress reports for a post in one taxonomy, ascending, with no repeats, and only once the stored rows say the
+	 * same. This is the list the write is computed from, so Steadhand never writes from a set that core does not share.
 	 *
-	 * It does not use wp_get_object_terms(). The IDs are the rows wp_set_object_terms() changes, and no filter on
-	 * get_object_terms or wp_get_object_terms can hide a term from this check. A failed read is a WP_Error, never an empty list:
-	 * core returns an empty array on a failed read, and an empty list would read as "no terms". The read is bounded at
-	 * MAX_TERMS_PER_TAXONOMY + 1 rows, and more rows than that is a failed read too. Callers that need the count check it first
+	 * The object-term cache for the post is cleared first, and then two reads are made. The first is core's own,
+	 * wp_get_object_terms() with fields => ids, which is what WordPress reports (and what it runs the filters on). The second is
+	 * one checked direct query of the stored rows, joined to the terms table as core's read is, so an orphan term_taxonomy row
+	 * with no term is not seen by either. The direct read is bounded at MAX_TERMS_PER_TAXONOMY + 1 rows; a read with more rows, a
+	 * row that is not a term ID, or a read that did not run cleanly is a failed read.
+	 *
+	 * Refusals, both as WP_Error: a failed read of either kind is steadhand_error (500); a core list and a stored list that differ
+	 * are steadhand_refused_terms_disagree (409). That covers a core read that failed (it returns an empty list) while rows exist,
+	 * and a get_object_terms or wp_get_object_terms filter that hides or adds a term. Callers that need the count check it first
 	 * with assigned_count().
 	 *
 	 * @param int    $post_id  Post ID.
@@ -118,8 +123,13 @@ final class TermReader {
 
 		clean_object_term_cache( array( $post_id ), (string) get_post_type( $post_id ) );
 
+		$core = wp_get_object_terms( $post_id, $taxonomy, array( 'fields' => 'ids' ) );
+		if ( is_wp_error( $core ) ) {
+			return $core;
+		}
+
 		$prepared = $wpdb->prepare(
-			"SELECT /* steadhand:assigned_terms */ tt.term_id FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy = %s ORDER BY tt.term_id LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the post ID, the taxonomy and the limit go through prepare().
+			"SELECT /* steadhand:assigned_terms */ tt.term_id FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d AND tt.taxonomy = %s ORDER BY tt.term_id LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the post ID, the taxonomy and the limit go through prepare().
 			$post_id,
 			$taxonomy,
 			self::MAX_TERMS_PER_TAXONOMY + 1
@@ -135,7 +145,7 @@ final class TermReader {
 		$ids = array();
 		foreach ( $rows as $row ) {
 			// A row is one term ID: a digit string, from the term_id column, and never 0.
-			if ( ! array_key_exists( 'term_id', $row ) || ! is_string( $row['term_id'] ) || 1 !== preg_match( '/^[1-9][0-9]*$/', $row['term_id'] ) ) {
+			if ( ! array_key_exists( 'term_id', $row ) || ! is_string( $row['term_id'] ) || 1 !== preg_match( '/^[1-9][0-9]*\z/', $row['term_id'] ) ) {
 				return self::read_failed();
 			}
 
@@ -145,7 +155,28 @@ final class TermReader {
 		$ids = array_values( array_unique( $ids ) );
 		sort( $ids, SORT_NUMERIC );
 
+		$reported = array_values( array_unique( array_map( 'intval', (array) $core ) ) );
+		sort( $reported, SORT_NUMERIC );
+
+		if ( $reported !== $ids ) {
+			return self::disagree();
+		}
+
 		return $ids;
+	}
+
+	/**
+	 * The error for a core list and a stored list that differ. Nothing has been written when it is returned: callers return it
+	 * before any write, and the read-back after a write returns partial instead.
+	 *
+	 * @return \WP_Error
+	 */
+	private static function disagree(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_refused_terms_disagree',
+			__( "WordPress and the database do not agree about this post's terms, so Steadhand will not change them. Nothing was changed. Try again. If it keeps happening, a plugin is changing the terms WordPress reports for this post, and a person must change them in WordPress.", 'steadhand' ),
+			array( 'status' => 409 )
+		);
 	}
 
 	/**

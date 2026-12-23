@@ -187,12 +187,6 @@ final class GetPostTerms extends Ability {
 				return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
 			}
 
-			// The list is read through WordPress, which returns an empty list when its own read fails. A post the count
-			// says has terms, with an empty list, is that failure: it is an error, not a list with the wrong answer.
-			if ( $total > 0 && array() === $terms ) {
-				return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
-			}
-
 			$object       = get_taxonomy( $name );
 			$taxonomies[] = array(
 				'taxonomy'  => $name,

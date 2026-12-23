@@ -200,9 +200,10 @@ final class SetTermsAndImageRecordingTest extends PostWriteTestCase {
 		$mine  = $this->tag( 'Mine' );
 		wp_set_object_terms( $post, array( $first ), 'post_tag', false );
 
-		// The first read of the terms is the snapshot's. The other term is added right after it, so the call reads a different set.
+		// The first count read is the snapshot's. The other term is added before the call's own count read, so the snapshot's before
+		// state is stale while the count and the IDs that execute() reads still agree with each other.
 		$this->change_before_marked_read(
-			'steadhand:assigned_terms',
+			'steadhand:assigned_count',
 			static function () use ( $post, $extra ): void {
 				wp_set_object_terms( $post, array( $extra ), 'post_tag', true );
 			}
