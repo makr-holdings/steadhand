@@ -506,7 +506,7 @@ final class UndoGuardrailTest extends PostWriteTestCase {
 					add_filter(
 						'query',
 						static function ( string $query ) use ( &$failed ): string {
-							if ( ! $failed && str_starts_with( $query, 'SELECT * FROM' ) && str_contains( $query, 'steadhand_snapshots' ) ) {
+							if ( ! $failed && str_contains( $query, 'steadhand:snapshot_row' ) && str_contains( $query, 'steadhand_snapshots' ) ) {
 								$failed = true;
 
 								return str_replace( 'steadhand_snapshots', 'steadhand_no_such_table', $query );
