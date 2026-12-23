@@ -5,7 +5,8 @@
  *
  * A failed read is made with a query filter that blanks the statement. query() then returns false, sets no error, and keeps the rows of the
  * read before it. Core's user meta cache load can be blanked the same way, and a cache that holds no entry for the list says the list is
- * off. The list is read with a checked read (IpAllowlist::for_user()), so neither can turn it off.
+ * off. The list is read with a checked read (IpAllowlist::for_user()), so neither can turn it off. The save path (AgentsHandler::set_ips())
+ * reads the list back the same way, and a read-back that cannot be read is never taken as "no list".
  *
  * @package Steadhand
  */
@@ -14,6 +15,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Admin\AgentsHandler;
 use Steadhand\IpAllowlist;
 use Steadhand\Plugin;
 use Steadhand\Server;
@@ -28,6 +30,9 @@ final class IpAllowlistFailedReadTest extends TestCase {
 
 	/** An address that is not on them. */
 	private const OTHER = '203.0.113.9';
+
+	/** A list that does not hold LISTED. */
+	private const NOT_LISTED = '203.0.113.0/24';
 
 	/**
 	 * The $_SERVER keys this test may change, with their values before the test.
@@ -71,11 +76,32 @@ final class IpAllowlistFailedReadTest extends TestCase {
 	/**
 	 * Adds a query filter that blanks every statement the matcher accepts.
 	 *
-	 * @param callable $matches Receives the statement and returns true for a read to blank.
+	 * @param callable $matches Receives the statement and returns true for a statement to blank.
 	 */
 	private function blank_reads_matching( callable $matches ): void {
 		$hook = static function ( $query ) use ( $matches ) {
 			return $matches( (string) $query ) ? '' : $query;
+		};
+		add_filter( 'query', $hook );
+		$this->query_filters[] = $hook;
+	}
+
+	/**
+	 * Adds a query filter that blanks the matching statements after the first $skip of them, and only the next $count of them.
+	 *
+	 * @param callable $matches Receives the statement and returns true for a statement to count.
+	 * @param int      $skip    How many matching statements run normally first.
+	 * @param int      $count   How many matching statements after those are blanked.
+	 */
+	private function blank_window( callable $matches, int $skip, int $count ): void {
+		$seen = 0;
+		$hook = static function ( $query ) use ( $matches, $skip, $count, &$seen ) {
+			if ( ! $matches( (string) $query ) ) {
+				return $query;
+			}
+
+			++$seen;
+			return $seen > $skip && $seen <= $skip + $count ? '' : $query;
 		};
 		add_filter( 'query', $hook );
 		$this->query_filters[] = $hook;
@@ -101,6 +127,19 @@ final class IpAllowlistFailedReadTest extends TestCase {
 	}
 
 	/**
+	 * Matches a statement that writes the stored list: an insert or an update of the list's row.
+	 *
+	 * @return callable
+	 */
+	private function is_list_write(): callable {
+		global $wpdb;
+
+		return static fn ( string $query ): bool => ( str_starts_with( $query, 'INSERT' ) || str_starts_with( $query, 'UPDATE' ) )
+			&& str_contains( $query, $wpdb->usermeta )
+			&& str_contains( $query, IpAllowlist::META_KEY );
+	}
+
+	/**
 	 * Matches core's statement that loads the user meta cache.
 	 *
 	 * @return callable
@@ -114,16 +153,16 @@ final class IpAllowlistFailedReadTest extends TestCase {
 	}
 
 	/**
-	 * Runs a read of another row of the user meta table, so that last_result holds that row when the next read is blanked. The row is
-	 * the user's own stored list, so a read that wrongly used the leftover would return the list.
+	 * Runs a read that leaves exactly one row in last_result: the stored list of another user. A read that wrongly used that row would
+	 * take another agent's list as this agent's.
 	 *
-	 * @param int $user_id The user whose rows are read.
+	 * @param int $other_id The other user, whose list has one row.
 	 */
-	private function leave_user_meta_rows_of( int $user_id ): void {
+	private function leave_one_row_of( int $other_id ): void {
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- A fixture read that leaves rows in last_result for the blanked read to return.
-		$wpdb->get_results( $wpdb->prepare( "SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d", $user_id ), ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- A fixture read that leaves exactly one row in last_result for the blanked read to return.
+		$wpdb->get_results( $wpdb->prepare( "SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $other_id, IpAllowlist::META_KEY ), ARRAY_A );
 	}
 
 	/**
@@ -150,6 +189,27 @@ final class IpAllowlistFailedReadTest extends TestCase {
 		return $id;
 	}
 
+	/**
+	 * An administrator, made the current user, to save an agent's list.
+	 */
+	private function as_administrator(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+	}
+
+	/**
+	 * Saves a list through AgentsHandler::set_ips() as an administrator would, with its nonce.
+	 *
+	 * @param int    $agent The agent.
+	 * @param string $raw   The text of the list.
+	 * @return array{code: string, ok: bool, user_id: int, secret: null}
+	 */
+	private function save_list( int $agent, string $raw ): array {
+		$handler = new AgentsHandler( ( new Plugin() )->registry() );
+		$nonce   = wp_create_nonce( AgentsHandler::nonce_action( AgentsHandler::ACTION_IPS, $agent ) );
+
+		return $handler->set_ips( $nonce, $agent, $raw );
+	}
+
 	public function test_a_stored_list_whose_read_fails_refuses_every_address(): void {
 		$id                     = $this->agent_with_list();
 		$_SERVER['REMOTE_ADDR'] = self::LISTED;
@@ -161,14 +221,21 @@ final class IpAllowlistFailedReadTest extends TestCase {
 		$this->assertFalse( IpAllowlist::evaluate( $id )['allowed'] );
 	}
 
-	public function test_a_failed_list_read_with_leftover_rows_from_an_earlier_query_still_refuses(): void {
-		$id = $this->agent_with_list();
-		$this->leave_user_meta_rows_of( $id );
+	/**
+	 * The stored list of this agent does not hold the address. Another agent's single row, which does hold it, is the leftover. A read
+	 * that trusted the leftover would allow the address. The failed read must refuse it.
+	 */
+	public function test_a_failed_list_read_with_one_leftover_row_from_an_earlier_query_still_refuses(): void {
+		$agent = $this->agent_with_list( array( self::NOT_LISTED ) );
+		$other = $this->agent_with_list( array( self::LISTED ) );
+
+		$_SERVER['REMOTE_ADDR'] = self::LISTED;
+		$this->leave_one_row_of( $other );
 
 		$this->blank_reads_matching( $this->is_list_read() );
 
-		$this->assertNull( IpAllowlist::for_user( $id ), 'The rows of an earlier query are not the list.' );
-		$this->assertFalse( IpAllowlist::allows( $id ) );
+		$this->assertNull( IpAllowlist::for_user( $agent ), 'The one leftover row is another user\'s list, so it is not this agent\'s list.' );
+		$this->assertFalse( IpAllowlist::allows( $agent ), 'The address is refused: the leftover row would have allowed it.' );
 	}
 
 	public function test_a_blanked_user_meta_cache_load_does_not_turn_the_stored_list_off(): void {
@@ -207,6 +274,39 @@ final class IpAllowlistFailedReadTest extends TestCase {
 
 		$_SERVER['REMOTE_ADDR'] = self::LISTED;
 		$this->assertTrue( $server->can_connect(), 'The same agent from a listed address is let through, so the refusal came from the list.' );
+	}
+
+	public function test_a_failed_list_read_refuses_a_listed_agent_at_the_transport_gate(): void {
+		$this->require_single_site();
+
+		$id = $this->agent_with_list();
+		wp_set_current_user( $id );
+		$_SERVER['REMOTE_ADDR'] = self::LISTED;
+		$server                 = new Server( ( new Plugin() )->registry() );
+
+		$this->assertTrue( $server->can_connect(), 'Control: the listed address connects when the list reads.' );
+
+		$this->blank_reads_matching( $this->is_list_read() );
+		$refused = $server->can_connect();
+		$this->restore_reads();
+
+		$this->assertFalse( $refused, 'A failed read of the list refuses even a listed address.' );
+	}
+
+	public function test_a_failed_list_read_refuses_an_agent_with_no_list_at_the_transport_gate(): void {
+		$this->require_single_site();
+
+		$id = $this->make_agent();
+		wp_set_current_user( $id );
+		$server = new Server( ( new Plugin() )->registry() );
+
+		$this->assertTrue( $server->can_connect(), 'Control: an agent with no list connects when the list reads.' );
+
+		$this->blank_reads_matching( $this->is_list_read() );
+		$refused = $server->can_connect();
+		$this->restore_reads();
+
+		$this->assertFalse( $refused, 'A failed read of the list is not read as "no list".' );
 	}
 
 	public function test_an_agent_with_no_stored_list_is_allowed_from_any_address_on_a_good_read(): void {
@@ -248,5 +348,50 @@ final class IpAllowlistFailedReadTest extends TestCase {
 		$this->assertSame( array( self::LISTED ), IpAllowlist::for_user( $with_list ) );
 		$this->assertSame( array(), IpAllowlist::for_user( $without_list ) );
 		$this->assertTrue( IpAllowlist::allows( $without_list ), 'The user with no list is not refused by another user\'s list.' );
+	}
+
+	/**
+	 * The save path. The first ip_list read of a save is the "before" read; the reads after the write are the read-back and its retry.
+	 */
+	public function test_a_save_whose_write_and_read_backs_fail_is_refused_from_every_address(): void {
+		$agent = $this->make_agent();
+		$this->as_administrator();
+		// The write is blanked once, and the two reads after it (the read-back and its retry). The marker write is not blanked.
+		$this->blank_window( $this->is_list_write(), 0, 1 );
+		$this->blank_window( $this->is_list_read(), 1, 2 );
+
+		$result = $this->save_list( $agent, self::LISTED );
+		$this->restore_reads();
+
+		$this->assertSame( 'ips_failed', $result['code'] );
+		$this->assertNull( IpAllowlist::for_user( $agent ), 'The marker was stored, so the agent is refused, not read as having no list.' );
+		$_SERVER['REMOTE_ADDR'] = self::OTHER;
+		$this->assertFalse( IpAllowlist::allows( $agent ), 'An unlisted address is refused after a failed save.' );
+	}
+
+	public function test_a_save_whose_read_back_fails_once_is_read_again_and_saved(): void {
+		$agent = $this->make_agent();
+		$this->as_administrator();
+		$this->blank_window( $this->is_list_read(), 1, 1 );
+
+		$result = $this->save_list( $agent, self::LISTED );
+		$this->restore_reads();
+
+		$this->assertSame( 'ips_saved', $result['code'] );
+		$this->assertSame( array( self::LISTED ), IpAllowlist::for_user( $agent ) );
+	}
+
+	public function test_a_save_over_an_existing_list_whose_write_and_read_backs_fail_stores_the_marker(): void {
+		$agent = $this->agent_with_list( array( self::NOT_LISTED ) );
+		$this->as_administrator();
+		// The "before" read runs normally. The write is blanked once, and the two reads after it are blanked. The marker write is not.
+		$this->blank_window( $this->is_list_write(), 0, 1 );
+		$this->blank_window( $this->is_list_read(), 1, 2 );
+
+		$result = $this->save_list( $agent, self::LISTED );
+		$this->restore_reads();
+
+		$this->assertSame( 'ips_failed', $result['code'] );
+		$this->assertNull( IpAllowlist::for_user( $agent ), 'The unreadable value is stored, so the agent is refused.' );
 	}
 }

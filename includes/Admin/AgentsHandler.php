@@ -634,8 +634,9 @@ final class AgentsHandler {
 	 * Saves an agent's allowed IP addresses (SPEC §4.1, D28). The text has one entry per line and is read as a whole: when any line is
 	 * refused, or there are more entries than a list may hold, nothing is saved.
 	 *
-	 * Saving never fails open. A non-empty list is written with one update, and the stored value is read back. When it does not match,
-	 * a list that is now missing is replaced by a value that reads as unreadable, so the agent is refused and not left with no list.
+	 * Saving never fails open. A non-empty list is written with one update, and the stored value is read back; a read-back that cannot be
+	 * read is read once more. When the list does not match afterwards, and the stored value shows no list or cannot be read, it is
+	 * replaced by a value that reads as unreadable, so the agent is refused and not left with no list.
 	 * Empty text removes the list, which turns the check off. When the stored list is unreadable, empty text removes it only if $clear is
 	 * true (the form's "Remove the list and allow any address" box). The steadhand_agent_ips_changed action fires only when the stored
 	 * list changed.
@@ -674,11 +675,16 @@ final class AgentsHandler {
 
 		$this->write_ips( $user_id, $entries );
 		$stored = $this->stored_ips( $user_id );
+		if ( null === $stored && array() !== $entries ) {
+			// The read-back could not be read, which is not the same as a read that shows the stored state. Read once more before deciding.
+			$stored = $this->stored_ips( $user_id );
+		}
 
 		if ( $stored !== $entries ) {
-			// A non-empty list that did not land must not leave the agent with no list. Any other stored state (the previous list, or an
-			// unreadable value) is already restrictive, and is left as it is.
-			if ( array() !== $entries && array() === $stored ) {
+			// A non-empty list that did not land must not leave the agent with no list, and a read-back that still cannot be read does not
+			// show that the list landed. Either way the unreadable value is stored, so the agent is refused. When the read-back shows the
+			// previous list, that list is left as it is. The marker can replace a good previous list, which is the safe direction.
+			if ( array() !== $entries && ( array() === $stored || null === $stored ) ) {
 				$this->write_unreadable( $user_id );
 			}
 

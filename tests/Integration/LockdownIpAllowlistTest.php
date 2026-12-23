@@ -658,4 +658,28 @@ final class LockdownIpAllowlistTest extends TestCase {
 		wp_set_current_user( $id );
 		$this->assertNotSame( 200, $this->mcp( 'initialize' )->get_status() );
 	}
+
+	/**
+	 * A failed read of the stored list (the statement blanked, not a poisoned cache) refuses a listed address over HTTP exactly as a wrong
+	 * password is refused. The positive case (a listed address reaches the endpoint) is test_over_http_a_listed_agent_reaches_the_steadhand_endpoint().
+	 */
+	public function test_a_failed_list_read_refuses_a_listed_address_over_http_as_a_wrong_password_is_refused(): void {
+		list( $id, $password ) = $this->agent();
+		$login                 = ( new \WP_User( $id ) )->user_login;
+		$this->from( self::LISTED );
+		$body = $this->initialize_body();
+
+		$blank = static function ( $query ) {
+			return str_contains( (string) $query, 'steadhand:ip_list' ) ? '' : $query;
+		};
+		add_filter( 'query', $blank );
+		$wrong   = $this->serve( 'POST', self::MCP, $login, 'not-the-password', $body );
+		$refused = $this->serve( 'POST', self::MCP, $login, $password, $body );
+		remove_filter( 'query', $blank );
+
+		$this->assertSame( 401, $wrong['status'] );
+		$this->assertSame( $wrong, $refused, 'A failed list read must look exactly like a wrong password.' );
+
+		$this->assertSame( array( array( $id, self::LISTED ) ), $this->refusals, 'The refusal came from the list layer, once per request.' );
+	}
 }
