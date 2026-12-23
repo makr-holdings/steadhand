@@ -1304,4 +1304,26 @@ final class UploadMediaTest extends PostWriteTestCase {
 
 		$this->assertSame( $before, scandir( $temp ), 'No temporary image may be left behind.' );
 	}
+
+	/**
+	 * The daily upload cap refuses an upload when its own count cannot be read. Only that read is blanked: its statement is the
+	 * only one over upload-media alone, so the refusal is the daily upload cap's, and no file or attachment is made.
+	 */
+	public function test_an_upload_is_refused_by_the_daily_upload_cap_when_its_count_is_blanked_and_nothing_is_stored(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$this->rewrite_marked_reads(
+			'steadhand:log_count',
+			1,
+			null,
+			static fn( string $query ): string => str_contains( $query, "ability IN ('steadhand/upload-media')" ) ? '' : $query
+		);
+
+		$result = $this->refused( $this->args( $this->encode_image( 'png' ), 'blanked.png' ), 'steadhand_guardrail_blocked' );
+
+		$this->assertSame(
+			sprintf( 'This agent has reached its limit of %d uploads in 24 hours, so nothing was stored. Try again later.', DailyUploadLimit::LIMIT ),
+			$result->get_error_message(),
+			'The daily upload cap is the rule that refused.'
+		);
+	}
 }

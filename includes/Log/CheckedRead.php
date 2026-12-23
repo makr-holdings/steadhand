@@ -18,7 +18,10 @@ defined( 'ABSPATH' ) || exit;
  * The check is needed because $wpdb->query() returns false on paths that set no error: a query filter that blanks the
  * statement, and a connection that is not ready. On those paths the get_* helpers return the rows of an earlier query, or an
  * empty list. So a read is clean only when query() did not return false, last_error is empty and last_result is an array.
- * Error output is suppressed while the read runs, and the previous setting is restored.
+ *
+ * The rows are copied out first, and then $wpdb->flush() clears last_result and the other fields of the read, on every path,
+ * so no later read that does not check can pick up these rows. Error output is suppressed while the read runs, and the
+ * previous setting is restored.
  */
 final class CheckedRead {
 
@@ -45,6 +48,7 @@ final class CheckedRead {
 
 			return array_map( 'get_object_vars', $wpdb->last_result );
 		} finally {
+			$wpdb->flush();
 			$wpdb->suppress_errors( $previous );
 		}
 	}

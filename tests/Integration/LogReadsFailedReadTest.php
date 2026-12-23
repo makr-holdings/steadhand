@@ -309,6 +309,11 @@ final class LogReadsFailedReadTest extends PostWriteTestCase {
 		$result = $this->retitle( $post, 'Blanked title' );
 
 		$this->assertSame( 'steadhand_guardrail_blocked', $this->refusal_code( $result ) );
+		$this->assertSame(
+			'This agent has made too many changes in the last minute. Wait a minute, then try again.',
+			$result->get_error_message(),
+			'The rate limit rule is the one that refused.'
+		);
 		$this->assertSame( 'Clean title', get_post( $post )->post_title, 'A refused write changes nothing.' );
 	}
 
@@ -326,6 +331,11 @@ final class LogReadsFailedReadTest extends PostWriteTestCase {
 
 		$this->assertWPError( $result );
 		$this->assertSame( 'steadhand_guardrail_blocked', $result->get_error_code() );
+		$this->assertSame(
+			sprintf( 'This agent has reached its limit of %d changes in 24 hours, so nothing was changed. Try again later.', DailyWriteLimit::DEFAULT_LIMIT ),
+			$result->get_error_message(),
+			'The daily write limit rule is the one that refused.'
+		);
 		$this->assertFalse( $probe->executed, 'A write whose count cannot be read does not run.' );
 	}
 
@@ -657,7 +667,7 @@ final class LogReadsFailedReadTest extends PostWriteTestCase {
 
 		$code = $this->admin_undo( $entry );
 
-		$this->assertNotSame( 'done', $code, 'The administrator undo must be refused.' );
+		$this->assertSame( 'forbidden', $code, 'The administrator undo must be refused.' );
 		$this->assertSame( 'Agent title', get_post( $post )->post_title, 'A refused undo changes nothing.' );
 		$this->assertSame( 0, (int) $this->stored( $entry )['undone_by'], 'A refused undo does not mark the entry.' );
 	}
@@ -675,7 +685,7 @@ final class LogReadsFailedReadTest extends PostWriteTestCase {
 
 		$code = $this->admin_undo( $entry );
 
-		$this->assertNotSame( 'done', $code, 'The administrator undo must be refused.' );
+		$this->assertSame( 'not_undoable', $code, 'The administrator undo must be refused.' );
 		$this->assertSame( array( $tag ), $this->tag_ids( $post ), 'A refused undo changes no terms.' );
 		$this->assertSame( 0, (int) $this->stored( $entry )['undone_by'], 'A refused undo does not mark the entry.' );
 	}

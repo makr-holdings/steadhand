@@ -223,6 +223,30 @@ final class UndoChange extends Ability {
 	private ?array $evaluated = null;
 
 	/**
+	 * The post ID that log_object() last named for each entry, by entry ID. Set on every log_object() call and read by execute().
+	 * An entry that log_object() named no post for is recorded as 0.
+	 *
+	 * @var array<int, int>
+	 */
+	private array $named = array();
+
+	/**
+	 * Whether log_object() last named no object for each entry, by entry ID. The guardrails' object is then not known, so
+	 * execute() refuses an entry on a post with this set.
+	 *
+	 * @var array<int, bool>
+	 */
+	private array $unnamed = array();
+
+	/**
+	 * The post that execute() checked for each completed undo, by entry ID. logged_object_after() uses it when the fresh read of
+	 * the entry comes back empty, so the completed row still names the post.
+	 *
+	 * @var array<int, array{type: string, id: int}>
+	 */
+	private array $completed_object = array();
+
+	/**
 	 * The direct call that this undo amounts to, for the guardrails (Ability::equivalent_call()). The pipeline evaluates the rules on
 	 * it after the rules have passed the undo itself, so a rule that limits the direct call limits the undo too:
 	 *
@@ -444,18 +468,51 @@ final class UndoChange extends Ability {
 	 * @return array{type: string, id: int}
 	 */
 	public function log_object( array $input ): array {
-		$row = $this->own_entry( (int) $input['id'] );
+		$entry_id = (int) $input['id'];
+		$row      = $this->own_entry( $entry_id );
 		if ( null === $row || ! in_array( (string) $row['ability'], UndoRules::UNDOABLE_ABILITIES, true ) || 'post' !== (string) $row['object_type'] || (int) $row['object_id'] <= 0 ) {
+			// Recorded, so that execute() knows the guardrails were not given a post for this entry.
+			$this->named[ $entry_id ]   = 0;
+			$this->unnamed[ $entry_id ] = true;
+
 			return array(
 				'type' => '',
 				'id'   => 0,
 			);
 		}
 
+		$this->named[ $entry_id ]   = (int) $row['object_id'];
+		$this->unnamed[ $entry_id ] = false;
+
 		return array(
 			'type' => 'post',
 			'id'   => (int) $row['object_id'],
 		);
+	}
+
+	/**
+	 * The object a completed undo names in its change-log row. The fresh read is used when it names a post. When that read comes
+	 * back empty, the post execute() checked is kept, so the completed row is never stored as ok with no object.
+	 *
+	 * @param array<string, mixed> $input  Validated, sanitized input.
+	 * @param array<string, mixed> $output The output execute() returned.
+	 * @return array{type: string, id: int}
+	 */
+	public function logged_object_after( array $input, array $output ): array {
+		unset( $output );
+
+		$entry_id = (int) $input['id'];
+		$fresh    = $this->log_object( $input );
+		if ( 0 === $fresh['id'] && isset( $this->completed_object[ $entry_id ] ) ) {
+			$kept = $this->completed_object[ $entry_id ];
+			unset( $this->completed_object[ $entry_id ] );
+
+			return $kept;
+		}
+
+		unset( $this->completed_object[ $entry_id ] );
+
+		return $fresh;
 	}
 
 	/**
@@ -472,6 +529,11 @@ final class UndoChange extends Ability {
 		$evaluated       = $this->evaluated;
 		$this->evaluated = null;
 
+		// What log_object() last named for this entry, taken and cleared here. An entry that was never named counts as unnamed.
+		$named   = $this->named[ $entry_id ] ?? 0;
+		$unnamed = $this->unnamed[ $entry_id ] ?? true;
+		unset( $this->named[ $entry_id ], $this->unnamed[ $entry_id ], $this->completed_object[ $entry_id ] );
+
 		// The post is made fresh before the first check, so the checks read the post as it is now. When it cannot be made fresh (the
 		// cache invalidation is suspended), the undo is refused before anything is read or written.
 		if ( ! $this->clean_entry_post( $entry_id ) ) {
@@ -487,6 +549,19 @@ final class UndoChange extends Ability {
 		$row = $this->undoable_entry( $entry_id );
 		if ( null === $row ) {
 			return PostReader::not_found();
+		}
+
+		// An entry on a post is refused, before any write, unless the post the guardrails were given (the edit lock applies to it)
+		// is the post this read names. A read that failed when the guardrails looked names no post, so this call must not go on.
+		if ( 'post' === (string) $row['object_type'] ) {
+			if ( $unnamed || $named !== (int) $row['object_id'] ) {
+				return $this->read_failed();
+			}
+
+			$this->completed_object[ $entry_id ] = array(
+				'type' => 'post',
+				'id'   => (int) $row['object_id'],
+			);
 		}
 
 		$allowed = $this->restore_allowed( $row );
