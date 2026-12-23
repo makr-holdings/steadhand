@@ -184,7 +184,7 @@ final class RateLimitRuleTest extends LogTestCase {
 		add_filter(
 			'query',
 			static function ( string $query ) use ( $table ): string {
-				return str_starts_with( $query, 'SELECT COUNT(*) FROM ' . $table )
+				return str_contains( $query, 'steadhand:log_count */' )
 					? str_replace( 'FROM ' . $table, 'FROM ' . $table . '_missing', $query )
 					: $query;
 			}

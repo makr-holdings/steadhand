@@ -1,0 +1,51 @@
+<?php
+/**
+ * A checked database read for the change log and the snapshots table.
+ *
+ * @package Steadhand
+ */
+
+declare( strict_types=1 );
+
+namespace Steadhand\Log;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Runs one prepared read and returns its rows only when the read ran cleanly. The change-log and snapshot reads use it, so a
+ * failed read is never taken for an empty or an unrelated result.
+ *
+ * The check is needed because $wpdb->query() returns false on paths that set no error: a query filter that blanks the
+ * statement, and a connection that is not ready. On those paths the get_* helpers return the rows of an earlier query, or an
+ * empty list. So a read is clean only when query() did not return false, last_error is empty and last_result is an array.
+ * Error output is suppressed while the read runs, and the previous setting is restored.
+ */
+final class CheckedRead {
+
+	/**
+	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly.
+	 *
+	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
+	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
+	 */
+	public static function rows( mixed $prepared ): ?array {
+		global $wpdb;
+
+		if ( ! is_string( $prepared ) || '' === $prepared ) {
+			return null;
+		}
+
+		$previous = $wpdb->suppress_errors( true );
+		try {
+			$wpdb->last_error = '';
+			$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
+			if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
+				return null;
+			}
+
+			return array_map( 'get_object_vars', $wpdb->last_result );
+		} finally {
+			$wpdb->suppress_errors( $previous );
+		}
+	}
+}

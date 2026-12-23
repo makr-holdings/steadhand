@@ -79,8 +79,9 @@ final class SnapshotStore {
 	}
 
 	/**
-	 * Reads one saved state. Returns null for a missing row, a row whose state is not a JSON object, or a table that is not
-	 * ready. Never throws. The state is returned decoded; checking its shape is the caller's job.
+	 * Reads one saved state. Returns null for a missing row, a row whose state is not a JSON object, a table that is not
+	 * ready, a read that did not run cleanly, and a result that is not exactly the row asked for (a stale row from an earlier
+	 * query is never returned). Never throws. The state is returned decoded; checking its shape is the caller's job.
 	 *
 	 * @param int $id Row ID.
 	 * @return array{id: int, created_at: string, user_id: int, kind: string, object_type: string, object_id: int, state: array<string, mixed>}|null
@@ -94,19 +95,14 @@ final class SnapshotStore {
 			}
 
 			$table = Schema::snapshots_table();
-			$row   = self::quietly(
-				static function () use ( $wpdb, $table, $id ): mixed {
-					// The table name is fixed (see Schema::snapshots_table()); every value is bound by prepare().
-					return $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live read of one saved state.
-						$wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-						ARRAY_A
-					);
-				}
-			);
+			$sql   = "SELECT /* steadhand:snapshot_row */ * FROM {$table} WHERE id = %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed (see Schema::snapshots_table()); every value is bound by prepare().
+			$rows  = CheckedRead::rows( $wpdb->prepare( $sql, $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 
-			if ( ! is_array( $row ) ) {
+			// A read that did not run cleanly, or a result that is not exactly the row asked for, is treated as not found.
+			if ( null === $rows || 1 !== count( $rows ) || (string) ( $rows[0]['id'] ?? '' ) !== (string) $id ) {
 				return null;
 			}
+			$row = $rows[0];
 
 			$state = json_decode( (string) $row['state'], true, self::MAX_DEPTH, JSON_THROW_ON_ERROR );
 			if ( ! is_array( $state ) ) {

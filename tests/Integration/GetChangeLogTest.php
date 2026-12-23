@@ -238,7 +238,7 @@ final class GetChangeLogTest extends ReadToolTestCase {
 		$this->log( $this->entry( $agent, Entry::RESULT_OK, 'present but not readable' ) );
 		$table  = \Steadhand\Log\Schema::table();
 		$filter = static function ( string $query ) use ( $table ): string {
-			return str_starts_with( $query, 'SELECT id, created_at' )
+			return str_contains( $query, 'steadhand:log_page */' )
 				? str_replace( 'FROM ' . $table . ' ', 'FROM ' . $table . '_missing ', $query )
 				: $query;
 		};

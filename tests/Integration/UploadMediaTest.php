@@ -937,7 +937,7 @@ final class UploadMediaTest extends PostWriteTestCase {
 		$table = Schema::table();
 		add_filter(
 			'query',
-			static fn( string $query ): string => str_starts_with( $query, 'SELECT COUNT(*) FROM ' . $table )
+			static fn( string $query ): string => str_contains( $query, 'steadhand:log_count */' )
 				? str_replace( 'FROM ' . $table, 'FROM ' . $table . '_missing', $query )
 				: $query
 		);

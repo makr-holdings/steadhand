@@ -136,23 +136,26 @@ final class DbLogger implements Logger {
 		if ( Entry::RESULT_BLOCKED === $entry->result ) {
 			$recent = $this->recent_refusals( $entry->user_id );
 
-			// Past the limit, nothing more is stored. True means the entry was handled, not that a row was written.
-			if ( $recent > self::REFUSALS_PER_MINUTE ) {
-				return true;
-			}
+			// A count that cannot be read (null) throttles nothing: the entry is stored below, so no refusal is lost.
+			if ( null !== $recent ) {
+				// Past the limit, nothing more is stored. True means the entry was handled, not that a row was written.
+				if ( $recent > self::REFUSALS_PER_MINUTE ) {
+					return true;
+				}
 
-			// At the limit, one marker row says that later refusals are not being logged.
-			if ( self::REFUSALS_PER_MINUTE === $recent ) {
-				$marker = new Entry(
-					$entry->user_id,
-					$entry->agent_label,
-					$entry->ability,
-					Entry::RESULT_BLOCKED,
-					/* translators: Message stored in the change log when refused calls are being dropped. */
-					__( 'Further refused calls from this user are not being logged for up to a minute.', 'steadhand' )
-				);
+				// At the limit, one marker row says that later refusals are not being logged.
+				if ( self::REFUSALS_PER_MINUTE === $recent ) {
+					$marker = new Entry(
+						$entry->user_id,
+						$entry->agent_label,
+						$entry->ability,
+						Entry::RESULT_BLOCKED,
+						/* translators: Message stored in the change log when refused calls are being dropped. */
+						__( 'Further refused calls from this user are not being logged for up to a minute.', 'steadhand' )
+					);
 
-				return $this->store( $marker, '{}' );
+					return $this->store( $marker, '{}' );
+				}
 			}
 		}
 
@@ -331,17 +334,11 @@ final class DbLogger implements Logger {
 
 		// Read the row back. Zero rows changed is fine when the row already holds these values; it is a failure when the
 		// row is missing or holds something else.
-		$stored = $this->quietly(
-			function () use ( $wpdb, $table, $id, $user_id ): mixed {
-				// The table name is fixed (see Schema::table()); every value is bound by prepare().
-				return $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live read of the row just written.
-					$wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND user_id = %d", $id, $user_id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-					ARRAY_A
-				);
-			}
-		);
+		$sql    = "SELECT /* steadhand:log_row */ * FROM {$table} WHERE id = %d AND user_id = %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
+		$stored = $this->one_row( CheckedRead::rows( $wpdb->prepare( $sql, $id, $user_id ) ), $id, $user_id ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 
-		if ( ! is_array( $stored ) ) {
+		// A read that fails, or a row that is missing or is not this one, is a failed write.
+		if ( null === $stored ) {
 			return false;
 		}
 
@@ -360,7 +357,9 @@ final class DbLogger implements Logger {
 
 	/**
 	 * Reads one change-log row, but only when it belongs to the given user. Returns null for a row of another user, for a
-	 * missing row, and when the table is not ready. The row has the same PHP types typed() gives a new entry. Never throws.
+	 * missing row, when the table is not ready, and when the read did not run cleanly or returns a row other than the one
+	 * asked for (a stale row from an earlier query is never returned). The row has the same PHP types typed() gives a new
+	 * entry. Never throws.
 	 *
 	 * @param int $id      Row ID.
 	 * @param int $user_id The agent whose row it must be.
@@ -375,17 +374,10 @@ final class DbLogger implements Logger {
 			}
 
 			$table = Schema::table();
-			$row   = $this->quietly(
-				static function () use ( $wpdb, $table, $id, $user_id ): mixed {
-					// The table name is fixed (see Schema::table()); every value is bound by prepare().
-					return $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live read of one row, for the agent that owns it.
-						$wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND user_id = %d", $id, $user_id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-						ARRAY_A
-					);
-				}
-			);
+			$sql   = "SELECT /* steadhand:log_row */ * FROM {$table} WHERE id = %d AND user_id = %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
+			$row   = $this->one_row( CheckedRead::rows( $wpdb->prepare( $sql, $id, $user_id ) ), $id, $user_id ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 
-			return is_array( $row ) ? $this->typed( $id, $row ) : null;
+			return null !== $row ? $this->typed( $id, $row ) : null;
 		} catch ( \Throwable ) {
 			return null;
 		}
@@ -473,19 +465,63 @@ final class DbLogger implements Logger {
 		$ability_marks = implode( ', ', array_fill( 0, count( $names ), '%s' ) );
 		$table         = Schema::table();
 		$since         = gmdate( 'Y-m-d H:i:s', time() - max( 0, $seconds ) );
-		$sql           = "SELECT COUNT(*) FROM {$table} WHERE user_id = %d AND result IN ({$result_marks}) AND ability IN ({$ability_marks}) AND created_at >= %s"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed and the placeholders come from counts; every value is bound by prepare().
+		$sql           = "SELECT /* steadhand:log_count */ COUNT(*) AS total FROM {$table} WHERE user_id = %d AND result IN ({$result_marks}) AND ability IN ({$ability_marks}) AND created_at >= %s"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed and the placeholders come from counts; every value is bound by prepare().
 		$args          = array_merge( array( max( 0, $user_id ) ), $counted, $names, array( $since ) );
 
-		return $this->quietly(
-			static function () use ( $wpdb, $sql, $args ): int {
-				$wpdb->last_error = '';
-				$count            = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live count must not be cached.
-					$wpdb->prepare( $sql, ...$args ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
-				);
+		// A read that fails, or a count that is not one whole number, is PHP_INT_MAX, so the limit refuses.
+		return self::single_total(
+			CheckedRead::rows(
+				$wpdb->prepare( $sql, ...$args ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built from fixed fragments; every value is bound by prepare().
+			)
+		) ?? PHP_INT_MAX;
+	}
 
-				return '' === (string) $wpdb->last_error && null !== $count ? (int) $count : PHP_INT_MAX;
-			}
-		);
+	/**
+	 * The count in a checked read of one `COUNT(*) AS total` statement. Null unless the read has exactly one row and its total
+	 * is a string or int of digits only. A count that is not clean is never taken as a number.
+	 *
+	 * @param array<int, array<string, mixed>>|null $rows The rows from CheckedRead::rows(), or null when the read failed.
+	 * @return int|null
+	 */
+	private static function single_total( ?array $rows ): ?int {
+		if ( null === $rows || 1 !== count( $rows ) || ! array_key_exists( 'total', $rows[0] ) ) {
+			return null;
+		}
+
+		$total = $rows[0]['total'];
+		if ( is_int( $total ) ) {
+			$total = (string) $total;
+		}
+		if ( ! is_string( $total ) || 1 !== preg_match( '/^[0-9]+\z/', $total ) ) {
+			return null;
+		}
+
+		return (int) $total;
+	}
+
+	/**
+	 * The one row of a checked read that is the row asked for. Null when the read failed, when it has no row or more than
+	 * one, when its ID is not the asked ID, or when its user is not the asked user (checked only when $user_id is given).
+	 *
+	 * @param array<int, array<string, mixed>>|null $rows    The rows from CheckedRead::rows(), or null when the read failed.
+	 * @param int                                   $id      The row ID asked for.
+	 * @param int|null                              $user_id The user the row must belong to, or null to check no user.
+	 * @return array<string, mixed>|null
+	 */
+	private function one_row( ?array $rows, int $id, ?int $user_id ): ?array {
+		if ( null === $rows || 1 !== count( $rows ) ) {
+			return null;
+		}
+
+		$row = $rows[0];
+		if ( (string) ( $row['id'] ?? '' ) !== (string) $id ) {
+			return null;
+		}
+		if ( null !== $user_id && (string) ( $row['user_id'] ?? '' ) !== (string) $user_id ) {
+			return null;
+		}
+
+		return $row;
 	}
 
 	/**
@@ -627,24 +663,22 @@ final class DbLogger implements Logger {
 	/**
 	 * How many refused calls this user made in the last minute. Errors are not refusals, so they are not counted.
 	 *
+	 * Returns null when the count cannot be read. The caller then stores the refusal as usual, with no marker row, so an
+	 * unreadable count never makes a refusal disappear from the log.
+	 *
 	 * @param int $user_id Agent user ID.
-	 * @return int
+	 * @return int|null
 	 */
-	private function recent_refusals( int $user_id ): int {
+	private function recent_refusals( int $user_id ): ?int {
 		global $wpdb;
 
 		$table = Schema::table();
 		$since = gmdate( 'Y-m-d H:i:s', time() - MINUTE_IN_SECONDS );
+		$sql   = "SELECT /* steadhand:log_refusals */ COUNT(*) AS total FROM {$table} WHERE user_id = %d AND result = %s AND created_at >= %s"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
 
-		return (int) $this->quietly(
-			static fn(): mixed => $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live count must not be cached.
-				// The table name is fixed (see Schema::table()); every value is bound by prepare().
-				$wpdb->prepare(
-					"SELECT COUNT(*) FROM {$table} WHERE user_id = %d AND result = %s AND created_at >= %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-					max( 0, $user_id ),
-					Entry::RESULT_BLOCKED,
-					$since
-				)
+		return self::single_total(
+			CheckedRead::rows(
+				$wpdb->prepare( $sql, max( 0, $user_id ), Entry::RESULT_BLOCKED, $since ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 			)
 		);
 	}
@@ -781,8 +815,8 @@ final class DbLogger implements Logger {
 
 	/**
 	 * Reads one change-log row by ID, for any user, with the stored input. For the admin log screen only: the CALLER must have
-	 * checked manage_options. Returns null for a missing row, when the table is not ready, and on any failure. The row has the
-	 * same PHP types typed() gives a new entry. Never throws.
+	 * checked manage_options. Returns null for a missing row, when the table is not ready, when the read did not run cleanly, and
+	 * when the row returned is not the one asked for. The row has the same PHP types typed() gives a new entry. Never throws.
 	 *
 	 * @param int $id Row ID.
 	 * @return array<string, mixed>|null
@@ -796,17 +830,10 @@ final class DbLogger implements Logger {
 			}
 
 			$table = Schema::table();
-			$row   = $this->quietly(
-				static function () use ( $wpdb, $table, $id ): mixed {
-					// The table name is fixed (see Schema::table()); every value is bound by prepare().
-					return $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live read of one row, for the admin log screen.
-						$wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-						ARRAY_A
-					);
-				}
-			);
+			$sql   = "SELECT /* steadhand:log_row */ * FROM {$table} WHERE id = %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
+			$row   = $this->one_row( CheckedRead::rows( $wpdb->prepare( $sql, $id ) ), $id, null ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 
-			return is_array( $row ) ? $this->typed( $id, $row ) : null;
+			return null !== $row ? $this->typed( $id, $row ) : null;
 		} catch ( \Throwable ) {
 			return null;
 		}
@@ -828,23 +855,32 @@ final class DbLogger implements Logger {
 			}
 
 			$table = Schema::table();
-			$ids   = $this->quietly(
-				static function () use ( $wpdb, $table ): mixed {
-					// The table name is fixed (see Schema::table()); every value is bound by prepare().
-					return $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live list for the admin log screen's agent filter.
-						$wpdb->prepare( "SELECT DISTINCT user_id FROM {$table} WHERE user_id > %d ORDER BY user_id ASC LIMIT %d", 0, 200 ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-					);
-				}
-			);
+			$sql   = "SELECT /* steadhand:log_users */ DISTINCT user_id FROM {$table} WHERE user_id > %d ORDER BY user_id ASC LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
+			$rows  = CheckedRead::rows( $wpdb->prepare( $sql, 0, 200 ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 
-			return is_array( $ids ) ? array_map( 'intval', $ids ) : array();
+			// A failed read is an empty list. A value that is not a positive whole number is skipped.
+			if ( null === $rows ) {
+				return array();
+			}
+
+			$ids = array();
+			foreach ( $rows as $row ) {
+				$value = (string) ( $row['user_id'] ?? '' );
+				if ( 1 === preg_match( '/^[1-9][0-9]*\z/', $value ) ) {
+					$ids[] = (int) $value;
+				}
+			}
+
+			return $ids;
 		} catch ( \Throwable ) {
 			return array();
 		}
 	}
 
 	/**
-	 * Runs the filtered, paged read behind query() and query_all(). Filters are checked before any query runs.
+	 * Runs the filtered, paged read behind query() and query_all(). Filters are checked before any query runs. Both the count and
+	 * the page are checked reads: a read that did not run cleanly, or a page row without every selected column, returns
+	 * steadhand_log_unavailable. Only a clean count of 0 returns the empty result.
 	 *
 	 * @param int|null             $user_id   The user whose rows to read, or null for every user.
 	 * @param array<string, mixed> $filters   Filters, as query() describes them. user_id is read only when $all_users is true.
@@ -924,15 +960,17 @@ final class DbLogger implements Logger {
 			function () use ( $wpdb, $table, $condition, $args, $per_page, $offset, $columns, $all_users ): array|\WP_Error {
 				// The table name and the clause text are fixed strings built only from the fragments above. Every value is
 				// bound by prepare() through $args, so the placeholders are in $condition, not in these literals.
-				$count_sql        = "SELECT COUNT(*) FROM {$table} WHERE {$condition}"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-				$wpdb->last_error = '';
-				$total            = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A live count.
-					$wpdb->prepare( $count_sql, ...$args ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The clause is built from fixed fragments; every value is bound by prepare().
+				$count_sql = "SELECT /* steadhand:log_page_count */ COUNT(*) AS total FROM {$table} WHERE {$condition}"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+				$total     = self::single_total(
+					CheckedRead::rows(
+						$wpdb->prepare( $count_sql, ...$args ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The clause is built from fixed fragments; every value is bound by prepare().
+					)
 				);
-				if ( '' !== (string) $wpdb->last_error ) {
+				if ( null === $total ) {
 					return $this->unavailable();
 				}
 
+				// Only a count that was read cleanly can say the log is empty.
 				if ( 0 === $total ) {
 					return array(
 						'items' => array(),
@@ -940,13 +978,11 @@ final class DbLogger implements Logger {
 					);
 				}
 
-				$page_sql         = "SELECT {$columns} FROM {$table} WHERE {$condition} ORDER BY id DESC LIMIT %d OFFSET %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-				$wpdb->last_error = '';
-				$rows             = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A page of the change log.
-					$wpdb->prepare( $page_sql, ...array_merge( $args, array( $per_page, $offset ) ) ), // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
-					ARRAY_A
+				$page_sql = "SELECT /* steadhand:log_page */ {$columns} FROM {$table} WHERE {$condition} ORDER BY id DESC LIMIT %d OFFSET %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+				$rows     = CheckedRead::rows(
+					$wpdb->prepare( $page_sql, ...array_merge( $args, array( $per_page, $offset ) ) ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 				);
-				if ( '' !== (string) $wpdb->last_error ) {
+				if ( null === $rows || ! self::has_columns( $rows, $all_users ) ) {
 					return $this->unavailable();
 				}
 
@@ -986,6 +1022,31 @@ final class DbLogger implements Logger {
 				);
 			}
 		);
+	}
+
+	/**
+	 * Whether every row of a page has every column the page selected. A row without one of them did not come from this
+	 * statement, so the page is not used. user_id and agent_label are checked only for query_all(), which selects them.
+	 *
+	 * @param array<int, array<string, mixed>> $rows      The rows from CheckedRead::rows().
+	 * @param bool                             $all_users True when the page selected user_id and agent_label.
+	 * @return bool
+	 */
+	private static function has_columns( array $rows, bool $all_users ): bool {
+		$keys = array( 'id', 'created_at', 'ability', 'object_type', 'object_id', 'result', 'message', 'guardrail_notes', 'undoable', 'undone_by', 'input' );
+		if ( $all_users ) {
+			$keys = array_merge( $keys, array( 'user_id', 'agent_label' ) );
+		}
+
+		foreach ( $rows as $row ) {
+			foreach ( $keys as $key ) {
+				if ( ! array_key_exists( $key, $row ) ) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/**
