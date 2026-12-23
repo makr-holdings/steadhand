@@ -28,7 +28,70 @@ abstract class PostWriteTestCase extends LogTestCase {
 		remove_all_filters( 'wp_revisions_to_keep' );
 		remove_all_filters( 'steadhand_allowed_post_types' );
 		remove_filter( 'wp_kses_force_legacy_parser', '__return_true' );
+		foreach ( $this->query_filters as $hook ) {
+			remove_filter( 'query', $hook );
+		}
+		$this->query_filters = array();
 		parent::tearDown();
+	}
+
+	/**
+	 * The query filters that change_before_marked_read() and rewrite_marked_reads() add, removed by tearDown().
+	 *
+	 * @var callable[]
+	 */
+	private array $query_filters = array();
+
+	/**
+	 * Runs $change once, just before the statement that is the read after the $after-th one. A read is counted when its statement
+	 * contains $marker, the text Steadhand's own check puts in a comment (for example steadhand:assigned_terms). The change lands
+	 * after the $after-th read has returned its rows, as a write by another request would.
+	 *
+	 * @param string   $marker Text that identifies the read.
+	 * @param callable $change What to do.
+	 * @param int      $after  The read that comes before the change (1 is the first).
+	 */
+	protected function change_before_marked_read( string $marker, callable $change, int $after = 1 ): void {
+		$reads = 0;
+		$fired = false;
+		$hook  = static function ( $query ) use ( $marker, $change, $after, &$reads, &$fired ) {
+			if ( str_contains( (string) $query, $marker ) && ++$reads === $after + 1 && ! $fired ) {
+				$fired = true;
+				$change();
+			}
+
+			return $query;
+		};
+		add_filter( 'query', $hook );
+		$this->query_filters[] = $hook;
+	}
+
+	/**
+	 * Replaces the reads that carry $marker, numbered $first to $last (1 is the first; $last null means every read from $first on),
+	 * with $rewrite. A string is the statement to run; a callable gets the statement and returns the one to run. An empty string
+	 * is a blanked read: query() returns false and last_result keeps the rows of the read before it.
+	 *
+	 * @param string          $marker  Text that identifies the reads.
+	 * @param int             $first   First read to replace.
+	 * @param int|null        $last    Last read to replace, or null.
+	 * @param string|callable $rewrite The replacement statement, or a callable that returns it.
+	 */
+	protected function rewrite_marked_reads( string $marker, int $first, ?int $last, string|callable $rewrite ): void {
+		$reads = 0;
+		$hook  = static function ( $query ) use ( $marker, $first, $last, $rewrite, &$reads ) {
+			if ( ! str_contains( (string) $query, $marker ) ) {
+				return $query;
+			}
+
+			++$reads;
+			if ( $reads < $first || ( null !== $last && $reads > $last ) ) {
+				return $query;
+			}
+
+			return is_string( $rewrite ) ? $rewrite : $rewrite( $query );
+		};
+		add_filter( 'query', $hook );
+		$this->query_filters[] = $hook;
 	}
 
 	/**
