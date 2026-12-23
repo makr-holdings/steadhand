@@ -16,7 +16,8 @@ defined( 'ABSPATH' ) || exit;
  *
  * On a multisite network the roles are read from every site's capability map, not only the current site's, because an
  * agent's password works on the whole network (SPEC §4.1, D13). The questions are answered from user meta: on a network a
- * check reads the cached user meta once for the keys and once per capability map, and on a single site it reads nothing.
+ * check reads the cached user meta once for the keys and once per capability map. On a single site a check reads nothing,
+ * except for a user with no roles, whose user meta is read to see whether the read failed (fail closed, see meta_unreadable()).
  */
 final class Agents {
 
@@ -97,6 +98,9 @@ final class Agents {
 	 * treats a key that is a role name as a role even when its value is false. A user whose capability maps cannot be read is
 	 * treated as holding it (fail closed).
 	 *
+	 * On a single site a user with no roles whose user meta cannot be read is treated as holding it too. A user with any role
+	 * reads nothing extra.
+	 *
 	 * @param \WP_User $user User to check.
 	 * @return bool True for an existing user that holds the agent role.
 	 */
@@ -106,7 +110,7 @@ final class Agents {
 		}
 
 		if ( ! self::is_network() ) {
-			return in_array( Roles::ROLE, (array) $user->roles, true );
+			return in_array( Roles::ROLE, (array) $user->roles, true ) || self::roleless_and_unreadable( $user );
 		}
 
 		if ( in_array( Roles::ROLE, (array) $user->roles, true ) ) {
@@ -121,17 +125,18 @@ final class Agents {
 	/**
 	 * Whether Lockdown treats the user as a dedicated agent for its blocking rules (SPEC §4.1, D13).
 	 *
-	 * On a single site this is is_agent(), with no extra read. On a network it is every user that holds the agent role on any
-	 * site (holds_agent_role(), which includes a user whose capability maps cannot be read) and is not a super admin. Nothing
-	 * else unlocks a user: not another role on any site, not a plain capability, not a custom role. So on a network the only
-	 * mixed-role users are super admins that hold the agent role.
+	 * On a single site this is is_agent(), plus a user with no roles whose user meta cannot be read (the same fail-closed case as
+	 * holds_agent_role(); a user with any role reads nothing extra). On a network it is every user that holds the agent role on
+	 * any site (holds_agent_role(), which includes a user whose capability maps cannot be read) and is not a super admin.
+	 * Nothing else unlocks a user: not another role on any site, not a plain capability, not a custom role. So on a network the
+	 * only mixed-role users are super admins that hold the agent role.
 	 *
 	 * @param \WP_User $user User to check.
 	 * @return bool
 	 */
 	public static function is_locked_agent( \WP_User $user ): bool {
 		if ( ! self::is_network() ) {
-			return self::is_agent( $user );
+			return self::is_agent( $user ) || self::roleless_and_unreadable( $user );
 		}
 
 		return self::holds_agent_role( $user ) && ! is_super_admin( $user->ID );
@@ -151,6 +156,55 @@ final class Agents {
 	}
 
 	/**
+	 * Whether a user with no roles has user meta that cannot be read. Only such a user is checked, so a user with a role
+	 * reads nothing extra.
+	 *
+	 * @param \WP_User $user User to check.
+	 * @return bool True for an existing user with no roles whose user meta cannot be read.
+	 */
+	private static function roleless_and_unreadable( \WP_User $user ): bool {
+		return $user->exists() && array() === array_values( (array) $user->roles ) && self::meta_unreadable( $user );
+	}
+
+	/**
+	 * Whether the user's meta cannot be read. A user WordPress created always has user meta rows (its nickname, for one), so no
+	 * rows at all means the read failed. Core takes a failed read for an empty result: a query filter that blanks the statement,
+	 * or a connection that is not ready, makes get_user_meta() return an empty array, and core caches that. When the failed read
+	 * hands core the rows of an earlier query that have a user_id column and no meta_key column, core caches them under an empty
+	 * key, so an empty key does not count as a row.
+	 *
+	 * When the meta cannot be read, the cached entry is deleted, so the next check reads it again.
+	 *
+	 * @param \WP_User $user User to check.
+	 * @return bool True when the meta is not an array or holds no rows under a key.
+	 */
+	private static function meta_unreadable( \WP_User $user ): bool {
+		return self::unreadable_meta( $user->ID, get_user_meta( $user->ID ) );
+	}
+
+	/**
+	 * Whether the meta a read returned is unreadable: not an array, or one with no key other than the empty key. Deletes the
+	 * cached entry when it is.
+	 *
+	 * @param int   $user_id User ID.
+	 * @param mixed $all     What get_user_meta() returned for the user, with no key.
+	 * @return bool True when the meta is not an array or holds no rows under a key.
+	 */
+	private static function unreadable_meta( int $user_id, mixed $all ): bool {
+		if ( is_array( $all ) ) {
+			unset( $all[''] );
+
+			if ( array() !== $all ) {
+				return false;
+			}
+		}
+
+		wp_cache_delete( $user_id, 'user_meta' );
+
+		return true;
+	}
+
+	/**
 	 * What the user's capability maps say about its roles on every site of the network (SPEC §4.1, D13).
 	 *
 	 * Core keeps one capability map per site: user meta `{base_prefix}capabilities` for the main site and
@@ -163,7 +217,8 @@ final class Agents {
 	 *
 	 * @param \WP_User $user User to read.
 	 * @return array{agent_key: bool, other: bool, readable: bool} agent_key: the agent role key is in a map. other: some map
-	 *                                                         has another truthy key. readable: false when the meta or a map is not an array.
+	 *                                                         has another truthy key. readable: false when the meta is empty
+	 *                                                         or a map is not an array.
 	 */
 	private static function network_roles( \WP_User $user ): array {
 		$found = array(
@@ -173,7 +228,7 @@ final class Agents {
 		);
 
 		$all = get_user_meta( $user->ID );
-		if ( ! is_array( $all ) ) {
+		if ( self::unreadable_meta( $user->ID, $all ) ) {
 			return $found;
 		}
 

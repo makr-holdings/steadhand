@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace Steadhand;
 
+use Steadhand\Log\CheckedRead;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -218,28 +220,35 @@ final class AgentRoleGrants {
 
 	/**
 	 * Every row the database matches for the key, for one user, read with the key the write uses. Core's own write reaches the
-	 * same rows.
+	 * same rows. The read is a checked read: a failed read, or a row without a string key and value, gives null, and the caller
+	 * refuses the write. The meta cache can miss a variant key, so it is not used.
 	 *
 	 * @param int    $user_id  User ID.
 	 * @param string $meta_key User meta key.
-	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the query fails.
+	 * @return array<int, array{meta_key: string, meta_value: string}>|null The rows, or null when the read fails.
 	 */
 	private static function rows( int $user_id, string $meta_key ): ?array {
 		global $wpdb;
 
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads the rows the write would change, under the database's own key match. The meta cache can miss a variant key, so it is not used.
-		$rows = $wpdb->get_results(
+		$rows = CheckedRead::rows(
 			$wpdb->prepare(
-				"SELECT meta_key, meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id",
+				"SELECT /* steadhand:grant_rows */ meta_key, meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id",
 				$user_id,
 				$meta_key
-			),
-			ARRAY_A
+			)
 		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
-		// Null when the query fails. The caller refuses the write then, because it cannot tell whether the key is a map key.
-		return is_array( $rows ) && '' === $wpdb->last_error ? $rows : null;
+		if ( null === $rows ) {
+			return null;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( ! is_string( $row['meta_key'] ?? null ) || ! is_string( $row['meta_value'] ?? null ) ) {
+				return null;
+			}
+		}
+
+		return $rows;
 	}
 
 	/**
