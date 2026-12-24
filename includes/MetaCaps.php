@@ -372,7 +372,8 @@ final class MetaCaps {
 	/**
 	 * Replaces the primitive capabilities for a post capability when a dedicated agent asks inside a Steadhand call.
 	 *
-	 * A post that does not exist, whose type is not allowed, or that is in the trash is refused. An attachment is
+	 * A post that does not exist, whose type is not allowed, or that is in the trash is refused, and so is a read that returns a post
+	 * with another ID. An attachment is
 	 * readable only within the media rule (see the comment in map()). Any other post is
 	 * readable, whatever its author or status, through steadhand_read, which the agent must hold at user level
 	 * as well as through its role. Because the array returned here is what WP_User::has_cap() checks against
@@ -537,7 +538,8 @@ final class MetaCaps {
 	 * Refuses edit_post_meta, add_post_meta and delete_post_meta on a classic menu item, for a dedicated agent, inside a Steadhand call.
 	 * Core answers these from edit_post, which the classic menu grant maps to steadhand_menus and steadhand_publish, so without this
 	 * refusal every menu item would take its meta in an update-menu call. Any other post, any key, any non-agent and any answer outside
-	 * a call keep core's answer. An earlier do_not_allow never reaches this method (map() returns it first).
+	 * a call keep core's answer. An earlier do_not_allow never reaches this method (map() returns it first). A read that returns a post with another ID is
+	 * refused, because that row cannot be checked.
 	 *
 	 * @param array $caps    Core's answer.
 	 * @param int   $user_id The user the check is about.
@@ -554,7 +556,7 @@ final class MetaCaps {
 		$post    = $post_id > 0 ? get_post( $post_id ) : null;
 
 		// A read that returns a row other than the post asked for is refused as do_not_allow: the row cannot be checked.
-		if ( $post_id > 0 && $post instanceof \WP_Post && (int) $post->ID !== $post_id ) {
+		if ( $post instanceof \WP_Post && (int) $post->ID !== $post_id ) {
 			return array( 'do_not_allow' );
 		}
 

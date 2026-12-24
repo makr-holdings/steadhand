@@ -334,6 +334,28 @@ final class PostReadWrongRowTest extends MediaToolTestCase {
 		$this->assertTrue( $this->inside_call( static fn(): bool => current_user_can( 'delete_post', $readable ), 'steadhand/trash-post', true ), 'Control: delete_post on the post the agent may trash, on clean reads.' );
 	}
 
+	public function test_edit_post_and_publish_post_are_refused_for_the_agent_when_the_read_returns_a_post_it_may_edit(): void {
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$trashed  = $this->admin_post( array( 'post_status' => 'trash' ) );
+		$editable = $this->admin_post();
+
+		foreach ( array( 'edit_post', 'publish_post' ) as $cap ) {
+			$this->read_of_returns_row_of( $trashed, $editable );
+			$this->assert_get_post_returns_row_of( $trashed, $editable );
+
+			$answer = $this->inside_call( static fn(): bool => current_user_can( $cap, $trashed ), 'steadhand/update-post', true );
+			$this->assertFalse( $answer, "$cap on a post asked for is refused while its read returns a post the agent may edit." );
+
+			$this->clear_reads();
+			$this->assertTrue( $this->inside_call( static fn(): bool => current_user_can( $cap, $editable ), 'steadhand/update-post', true ), "Control: $cap on the post the agent may edit, on clean reads." );
+		}
+	}
+
 	public function test_add_post_meta_is_refused_for_the_agent_when_the_read_returns_a_readable_post(): void {
 		$this->act_as_agent(
 			array(
