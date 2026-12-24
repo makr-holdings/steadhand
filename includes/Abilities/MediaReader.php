@@ -66,8 +66,8 @@ final class MediaReader {
 
 	/**
 	 * The one per-object read check for the media tools (SPEC §14.1, layer one). Returns the attachment only when all of
-	 * these hold: the ID is a post, its type is attachment, it is within the media rule (within_rule()), and the current
-	 * user passes read_post.
+	 * these hold: the ID is a post, it is the attachment asked for (a read that returns another row is refused), its type
+	 * is attachment, it is within the media rule (within_rule()), and the current user passes read_post.
 	 *
 	 * Both media tools get their attachment here, in authorize_object(), in execute() and for each row of list-media.
 	 *
@@ -80,7 +80,7 @@ final class MediaReader {
 	 */
 	public static function readable_attachment( int $id ): ?\WP_Post {
 		$post = get_post( $id );
-		if ( ! $post instanceof \WP_Post || 'attachment' !== $post->post_type || ! self::within_rule( $post ) ) {
+		if ( ! $post instanceof \WP_Post || (int) $post->ID !== $id || 'attachment' !== $post->post_type || ! self::within_rule( $post ) ) {
 			return null;
 		}
 
