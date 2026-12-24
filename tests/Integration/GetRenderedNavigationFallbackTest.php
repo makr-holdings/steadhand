@@ -127,6 +127,15 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 	}
 
 	/**
+	 * Runs core's fallback query outside the render, so that the query cache names the fallback menu before its row changes.
+	 * A render's own query is uncached (GetRendered::uncached_query()), so a warm render no longer fills that cache. The
+	 * tests that need the query cache to name a menu call this first.
+	 */
+	private function warm_fallback_query(): void {
+		$this->fallback_menu();
+	}
+
+	/**
 	 * Replaces the cached object of a post with a copy whose post_status is the given status, and checks that get_post()
 	 * now returns that copy.
 	 *
@@ -230,6 +239,7 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$page = $this->page( $this->bare_navigation() . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-DRAFT' ) );
 
 		$this->assertStringContainsString( 'FALLBACK-DRAFT-7731', $this->html_of( $page ), 'Control: the warm render prints the menu.' );
+		$this->warm_fallback_query();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
 		$wpdb->update( $wpdb->posts, array( 'post_status' => 'draft' ), array( 'ID' => $menu ) );
@@ -341,6 +351,7 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 			. "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-INNER' )
 		);
 		$this->html_of( $warm );
+		$this->warm_fallback_query();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
 		$wpdb->update( $wpdb->posts, array( 'post_status' => 'draft' ), array( 'ID' => $menu ) );
@@ -373,6 +384,7 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$ref_page = $this->page( '<!-- wp:navigation {"ref":' . $good . '} /-->' . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-REF-GOOD' ) );
 		$warm     = $this->page( $this->bare_navigation() );
 		$this->html_of( $warm );
+		$this->warm_fallback_query();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
 		$wpdb->update( $wpdb->posts, array( 'post_status' => 'draft' ), array( 'ID' => $menu ) );
@@ -404,6 +416,7 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$page = $this->page( $this->bare_navigation() . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-FRESH-DRAFT' ) );
 
 		$this->assertStringContainsString( 'FALLBACK-FRESH-DRAFT-7731', $this->html_of( $page ), 'Control: the warm render prints the menu.' );
+		$this->warm_fallback_query();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
 		$wpdb->update( $wpdb->posts, array( 'post_status' => 'draft' ), array( 'ID' => $menu ) );
@@ -435,6 +448,7 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$page = $this->page( $this->bare_navigation() . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-FRESH-TYPE' ) );
 
 		$this->assertStringContainsString( 'FALLBACK-FRESH-TYPE-7731', $this->html_of( $page ), 'Control: the warm render prints the menu.' );
+		$this->warm_fallback_query();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
 		$wpdb->update( $wpdb->posts, array( 'post_type' => 'post' ), array( 'ID' => $menu ) );

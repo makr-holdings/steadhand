@@ -292,11 +292,14 @@ final class GetRendered extends Ability {
 			$is_loop  = in_array( $type->name, self::LOOP_BLOCKS, true );
 			$wrapper  = static function ( mixed ...$args ) use ( $original, &$loop_depth ): mixed {
 				$block = $args[2] ?? null;
-				if ( $block instanceof \WP_Block && is_array( $block->parsed_block ) && self::omit_block( $block->parsed_block ) ) {
+
+				// Both checks return '' the same way, so the cheaper loop check runs first: a block refused inside a loop
+				// does not make omit_block()'s confirmation reads (core/block, core/navigation) at all.
+				if ( $block instanceof \WP_Block && $loop_depth > 0 && self::refused_in_loop( $block ) ) {
 					return '';
 				}
 
-				if ( $block instanceof \WP_Block && $loop_depth > 0 && self::refused_in_loop( $block ) ) {
+				if ( $block instanceof \WP_Block && is_array( $block->parsed_block ) && self::omit_block( $block->parsed_block ) ) {
 					return '';
 				}
 
@@ -451,6 +454,14 @@ final class GetRendered extends Ability {
 	 *   no-results) build their query from the block's post type, which is post when the query names none. If any post
 	 *   type in that query is not allowed, the query is replaced by one that matches nothing, so a post template with no
 	 *   query block reads nothing of a type the owner removed. The same callback caps posts_per_page at MAX_QUERY_POSTS.
+	 * - pre_get_posts and split_the_query (PHP_INT_MAX): every WP_Query made during the render, from any caller, reads the
+	 *   database rows and not the caches. uncached_query() sets cache_results to false, so WP_Query::get_posts() neither
+	 *   reads the query cache nor fills it. split_the_query returns false, so the posts are not fetched by ID and then
+	 *   taken from the object cache (_prime_post_caches() and get_post() in WP_Query::get_posts(), wp-includes/class-wp-query.php).
+	 *   So a post a query returns is the row the query read, and a row changed behind the cache (for example set to draft) is
+	 *   not returned by the query. This covers the query loop, latest posts, page lists (get_pages() is a WP_Query), the template
+	 *   part and the navigation overlay template part lookups, and the navigation fallback's query. It does not cover a post
+	 *   read by ID with get_post(): core/block is checked by omit_block() for that reason (synced_pattern_is_readable()).
 	 * - pre_get_avatar_data and get_avatar_data: the avatar URL is empty and found_avatar is false. A set 'url' in
 	 *   pre_get_avatar_data returns early (link-template.php, get_avatar_data()); get_avatar_data is the last filter on
 	 *   every path, so it has the final word. Both cover get_avatar_url() and any code that builds its own markup.
@@ -514,6 +525,8 @@ final class GetRendered extends Ability {
 			array( 'widget_archives_args', static fn( mixed $args ): mixed => self::archives_args( $args ), PHP_INT_MAX, 1 ),
 			array( 'widget_archives_dropdown_args', static fn( mixed $args ): mixed => self::archives_args( $args ), PHP_INT_MAX, 1 ),
 			array( 'query_loop_block_query_vars', static fn( mixed $query ): mixed => self::query_loop_query_vars( $query ), PHP_INT_MAX, 3 ),
+			array( 'pre_get_posts', static fn( mixed $query ): mixed => self::uncached_query( $query ), PHP_INT_MAX, 1 ),
+			array( 'split_the_query', static fn(): bool => false, PHP_INT_MAX, 1 ),
 			array( 'pre_get_avatar', static fn(): string => '', PHP_INT_MAX, 3 ),
 			array( 'get_avatar', static fn(): string => '', PHP_INT_MAX, 6 ),
 			array( 'pre_get_avatar_data', static fn( mixed $args ): mixed => self::without_avatar_url( $args ), PHP_INT_MAX, 2 ),
@@ -675,6 +688,12 @@ final class GetRendered extends Ability {
 	 * - core/video with an id gets its width and height from the attachment's metadata (blocks/video.php). The
 	 *   attachment must be one the agent may read, so the block is omitted unless readable_attachment() returns it. A
 	 *   core/video without an id is unchanged.
+	 * - core/block (a synced pattern) renders the wp_block named by ref through get_post(), which reads the object cache, so
+	 *   a pattern set to draft behind the cache would render. It is omitted unless synced_pattern_is_readable() confirms it:
+	 *   ref is a JSON integer from 1, and the post confirmed by FreshPost::confirmed_post() (every core column against the
+	 *   stored row) is a wp_block that is published and has no password. Core's own rule (wp-includes/blocks/block.php) is
+	 *   the same status and password test; the difference is that the post is confirmed first, and a ref that is not an
+	 *   integer is refused, where core would read a string.
 	 *
 	 * Blocks that do not exist in the running WordPress version simply never match the switch below.
 	 *
@@ -748,6 +767,9 @@ final class GetRendered extends Ability {
 
 			case 'core/navigation':
 				return ! self::navigation_menus_are_readable( $attrs, $block );
+
+			case 'core/block':
+				return ! self::synced_pattern_is_readable( $attrs );
 
 			default:
 				return false;
@@ -1089,6 +1111,42 @@ final class GetRendered extends Ability {
 		}
 
 		return self::fallback_menu_is_readable();
+	}
+
+	/**
+	 * Whether the synced pattern a core/block names may render. Core reads the wp_block with get_post( ref ), which uses the
+	 * object cache, and prints it when its type is wp_block, its status is publish and it has no password (block.php). This
+	 * check takes the same test on the post FreshPost::confirmed_post() returns: the cached object confirmed against its stored
+	 * row in every core column, so a pattern set to draft, or one whose cached object has other content, is refused. A ref that
+	 * is not a JSON integer from 1 is refused. A missing ref is refused too, and core renders nothing for it either.
+	 *
+	 * @param array<string, mixed> $attrs Block attributes.
+	 */
+	private static function synced_pattern_is_readable( array $attrs ): bool {
+		$ref = $attrs['ref'] ?? null;
+		if ( ! is_int( $ref ) || $ref < 1 ) {
+			return false;
+		}
+
+		$pattern = FreshPost::confirmed_post( $ref, true );
+
+		return $pattern instanceof \WP_Post && 'wp_block' === $pattern->post_type && 'publish' === $pattern->post_status && empty( $pattern->post_password );
+	}
+
+	/**
+	 * The pre_get_posts callback for a WP_Query made during a render. It sets cache_results to false, so WP_Query::get_posts()
+	 * neither reads nor writes the query cache (the stored list of IDs of an earlier identical query). The action runs after
+	 * parse_query(), so it wins over any cache_results a caller passed. Only WP_Query instances are changed; anything else is
+	 * returned unchanged.
+	 *
+	 * @param mixed $query The WP_Query from the pre_get_posts action.
+	 */
+	private static function uncached_query( mixed $query ): mixed {
+		if ( $query instanceof \WP_Query ) {
+			$query->set( 'cache_results', false );
+		}
+
+		return $query;
 	}
 
 	/**
