@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\PostTypes;
 use Steadhand\Taxonomies;
 
@@ -1049,6 +1050,8 @@ final class GetRendered extends Ability {
 	 * legacy navigationMenuId attribute as ref, so both keys are checked, and each one that is present must pass. A key
 	 * whose value is not a JSON integer (a string, an array, null) fails, because core would read it some other way.
 	 * With neither key there is no menu to check, and no fallback menu may be created (the filter in render_guards()).
+	 * Each menu is read with FreshPost::confirmed_post(), so a menu whose object does not match its stored row, or whose
+	 * row cannot be read, fails: a cached object that says published cannot make a draft menu render.
 	 *
 	 * @param array<string, mixed> $attrs Block attributes.
 	 */
@@ -1063,7 +1066,7 @@ final class GetRendered extends Ability {
 				return false;
 			}
 
-			$menu = get_post( $id );
+			$menu = FreshPost::confirmed_post( $id );
 			if ( ! ( $menu instanceof \WP_Post && 'wp_navigation' === $menu->post_type && 'publish' === $menu->post_status ) ) {
 				return false;
 			}
