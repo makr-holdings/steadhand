@@ -402,7 +402,8 @@ final class MenuRules {
 
 	/**
 	 * Whether an item is in a menu, by a checked read of its nav_menu terms. A read that does not run cleanly is taken as "in the menu",
-	 * so the child cannot be ruled out (fail closed). Used by visible_child() only; in_menu() is unchanged for the other callers.
+	 * so the child cannot be ruled out (fail closed). It reads the tables, so a filter on the term read does not change the answer.
+	 * Used by visible_child(); in_menu(), the read through core, has no caller in the plugin now.
 	 *
 	 * @param int $item_id The item's ID.
 	 * @param int $menu_id The menu's term ID.

@@ -580,15 +580,47 @@ final class MenuItemStoredRowTest extends MenuWriteTestCase {
 		$this->assertFalse( MenuRules::visible_child( $child, $parent, (int) $menu ), 'A clean read with no row rules the child out.' );
 	}
 
-	public function test_a_hide_of_a_parent_with_only_a_draft_child_is_not_blocked_by_the_draft_child_read(): void {
-		$menu = $this->classic_menu( 'Draft child hide ' . wp_generate_password( 6, false ) );
+	public function test_an_unconfirmed_child_stored_as_another_type_is_ruled_out(): void {
+		global $wpdb;
 
-		list( $parent, $child ) = $this->parent_with_child( $menu, 'DRAFT-CHILD', false );
-		$this->menu_agent();
+		$menu = $this->classic_menu( 'Other type child ' . wp_generate_password( 6, false ) );
+
+		list( $parent, $child ) = $this->parent_with_child( $menu, 'OTHER-TYPE-CHILD' );
+		$wpdb->update( $wpdb->posts, array( 'post_type' => 'post' ), array( 'ID' => $child ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A change made behind the cache, on purpose.
 
 		$blanked = 0;
 		$this->replace_matching( $this->is_whole_row_of( $child ), '', $blanked );
-		$this->assertIsArray( $this->call( $menu, 'hide', $parent ), 'Control: a parent with only a draft child is hidden, whatever the child\'s confirmation does.' );
+		$this->assertFalse( MenuRules::visible_child( $child, $parent, (int) $menu ), 'A published row of another type is not a visible child.' );
+		$this->assertGreaterThan( 0, $blanked, 'The fault must really have happened at the child\'s whole-row read.' );
+	}
+
+	public function test_a_stored_status_read_that_returns_another_posts_row_rules_nothing_out(): void {
+		global $wpdb;
+
+		$menu = $this->classic_menu( 'Foreign row child ' . wp_generate_password( 6, false ) );
+
+		list( $parent, $child ) = $this->parent_with_child( $menu, 'FOREIGN-ROW-CHILD' );
+
+		$draft = self::factory()->post->create( array( 'post_status' => 'draft' ) );
+
+		$whole   = 0;
+		$foreign = 0;
+		$this->replace_matching( $this->is_whole_row_of( $child ), '', $whole );
+		$this->rewrite_and_count( 'steadhand:menu_child */', "SELECT /* steadhand:menu_child */ ID, post_type, post_status FROM $wpdb->posts WHERE ID = $draft", $foreign ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, in a statement the test rewrites on purpose.
+		$this->assertTrue( MenuRules::visible_child( $child, $parent, (int) $menu ), 'Another post\'s draft row cannot rule the child out.' );
+		$this->assertGreaterThan( 0, $whole, 'The fault must really have happened at the child\'s whole-row read.' );
+		$this->assertGreaterThan( 0, $foreign, 'The stored-status read must really have been rewritten.' );
+	}
+
+	public function test_a_published_child_that_is_only_in_another_menu_does_not_block_the_hide(): void {
+		$menu  = $this->classic_menu( 'Home menu ' . wp_generate_password( 6, false ) );
+		$other = $this->classic_menu( 'Other menu ' . wp_generate_password( 6, false ) );
+
+		list( $parent, $child ) = $this->parent_with_child( $menu, 'ELSEWHERE-CHILD' );
+		wp_set_object_terms( $child, array( (int) $other ), 'nav_menu' );
+		$this->menu_agent();
+
+		$this->assertIsArray( $this->call( $menu, 'hide', $parent ), 'A child that is only in another menu is not a visible child of this menu.' );
 		$this->assertSame( 'draft', $this->raw_row( $parent )->post_status );
 	}
 

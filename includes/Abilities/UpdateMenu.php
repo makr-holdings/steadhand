@@ -848,7 +848,7 @@ final class UpdateMenu extends Ability {
 
 		// The children are the rows' children and a fresh query's, each decided on its fresh state (the same rule as the writer's check).
 		if ( MenuRules::has_visible_child( $rows, $item_id, (int) $menu->term_id ) ) {
-			return $this->refusal( 'steadhand_refused_has_children', __( 'This item has a visible child item, and WordPress would show that child at the top level if this item were hidden. Hide or move the child first. Nothing was changed.', 'steadhand' ) );
+			return $this->refusal( 'steadhand_refused_has_children', __( 'This item has a visible child item, or one that Steadhand could not rule out, and WordPress would show that child at the top level if this item were hidden. Hide or move the child first. Nothing was changed.', 'steadhand' ) );
 		}
 
 		// Reached only for a hide that writes: an item that is already a draft returned above, and the refusals above keep their codes.
