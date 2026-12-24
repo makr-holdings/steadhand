@@ -70,7 +70,7 @@ final class MediaReader {
 	 * is attachment, it is within the media rule (within_rule()), and the current user passes read_post.
 	 *
 	 * Both media tools get their attachment here, in authorize_object(), in execute() and for each row of list-media.
-	 * The attachment is confirmed against its stored row first (FreshPost::confirmed_post()).
+	 * The attachment is read with FreshPost::checked_post(): a cached object that differs from its stored row is replaced by the stored row for these rules, and the cache is left as it is. The capability check below still reads the cached object, so both must allow the read.
 	 *
 	 * This is the layer that does not depend on the MetaCaps attachment rule. The type and trash checks run here
 	 * whatever MetaCaps returns. The read_post check is core's: MetaCaps widens it for a non-trashed attachment inside a
@@ -80,7 +80,7 @@ final class MediaReader {
 	 * @return \WP_Post|null The attachment if the current user may read it, otherwise null.
 	 */
 	public static function readable_attachment( int $id ): ?\WP_Post {
-		$post = FreshPost::confirmed_post( $id );
+		$post = FreshPost::checked_post( $id );
 		if ( null === $post || 'attachment' !== $post->post_type || ! self::within_rule( $post ) ) {
 			return null;
 		}

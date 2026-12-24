@@ -69,7 +69,8 @@ final class MenuReader {
 
 	/**
 	 * Returns a block navigation post, or null. It must be the post asked for (a read that returns another row is refused), match its stored row
-	 * (FreshPost::confirmed_post()), and be a wp_navigation post in one of BLOCK_STATUSES.
+	 * (FreshPost::confirmed_post(), strict: a cached object that differs from the row is refused, because this method has no
+	 * capability check behind it to read the cached object), and be a wp_navigation post in one of BLOCK_STATUSES.
 	 *
 	 * @param int $id Post ID.
 	 */

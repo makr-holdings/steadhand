@@ -67,9 +67,11 @@ final class PostReader {
 
 	/**
 	 * The one per-object read check for the post tools (SPEC §14.1). Returns the post only when every rule holds: it
-	 * exists, it is the post asked for (a read that returns another row is refused), it matches its stored row (FreshPost::confirmed_post()),
-	 * it is not in the trash, its type is allowed (PostTypes::is_allowed()), and the current user passes read_post. Every single-post tool gets its post here, in authorize_object() and in execute(), and list-posts
-	 * checks each row here.
+	 * exists, it is the post asked for (a read that returns another row is refused), and its row is read with
+	 * FreshPost::checked_post(): a cached object that matches the stored row is used, and one that differs is replaced by
+	 * the stored row, the cache being left as it is. It is not in the trash, its type is allowed
+	 * (PostTypes::is_allowed()), and the current user passes read_post. Every single-post tool gets its post here, in
+	 * authorize_object() and in execute(), and list-posts checks each row here.
 	 *
 	 * The type and trash rules are checked here and not only in MetaCaps. A post type registered with map_meta_cap off
 	 * is never allowed, so the type rule refuses it whatever its capability names are. WordPress can rename its
@@ -80,7 +82,7 @@ final class PostReader {
 	 * @return \WP_Post|null The post if the current user may read it, otherwise null. Refusals are not told apart.
 	 */
 	public static function readable_post( int $post_id ): ?\WP_Post {
-		$post = FreshPost::confirmed_post( $post_id );
+		$post = FreshPost::checked_post( $post_id );
 		if ( null === $post || 'trash' === $post->post_status || ! PostTypes::is_allowed( $post->post_type ) ) {
 			return null;
 		}

@@ -287,7 +287,7 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->assertSame( self::NOT_FOUND, $this->refusal_text( $this->tool_result( self::GET_POST, array( 'id' => $trashed ) ) ), 'get-post refuses the trashed post with the standard refusal.' );
 	}
 
-	public function test_a_listing_that_caches_an_id_only_object_of_a_readable_post_is_refused_until_the_cache_matches_the_row(): void {
+	public function test_a_listing_that_caches_an_id_only_object_of_a_readable_post_is_returned_with_the_stored_row(): void {
 		$this->act_as_agent();
 		$readable = $this->admin_post( array( 'post_title' => 'READABLE-TITLE' ) );
 		clean_post_cache( $readable );
@@ -295,13 +295,8 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->list_with_the_full_row_read_blanked( array( $readable ) );
 		$this->clear_reads();
 
-		$cached = get_post( $readable );
-		$this->assertSame( 0, (int) $cached->post_author, 'The cached object must be the ID-only leftover, with the default author.' );
-
-		$this->assertNull( $this->readable_post_id( $readable ), 'A readable post whose cached object is an ID-only leftover is refused while the cache does not match the row.' );
-		$this->assertSame( 0, (int) get_post( $readable )->post_author, 'The cache entry is left as it was.' );
-
-		clean_post_cache( $readable );
+		$this->assertSame( 0, (int) get_post( $readable )->post_author, 'The cached object must be the ID-only leftover, with the default author.' );
+		$cleaned = $this->cleans_during( fn(): mixed => $this->readable_post_fields( $readable ) );
 		$this->assertSame(
 			array(
 				'id'     => $readable,
@@ -309,8 +304,10 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 				'status' => 'publish',
 			),
 			$this->readable_post_fields( $readable ),
-			'Once the cache matches the row, the post is returned with its stored title.'
+			'The post is returned with the stored row, not the leftover object.'
 		);
+		$this->assertSame( 0, $cleaned, 'The read does not clean the cache.' );
+		$this->assertSame( 0, (int) get_post( $readable )->post_author, 'The cache entry is left as it was.' );
 	}
 
 	public function test_a_partial_cached_trashed_post_is_refused_by_readable_post_and_get_post(): void {
@@ -419,16 +416,10 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->assertSame( $draft, (int) MenuReader::block_navigation( $draft )->ID, 'Once the cache matches the row, block_navigation() returns the draft, a block status.' );
 	}
 
-	public function test_a_partial_cached_healthy_post_is_refused_until_the_cache_matches_the_row(): void {
+	public function test_a_partial_cached_healthy_post_is_returned_with_the_stored_row(): void {
 		$this->act_as_agent();
 		$readable = $this->admin_post( array( 'post_title' => 'HEALTHY-TITLE' ) );
 		$this->cache_id_only( $readable );
-
-		$this->assertNull( $this->readable_post_id( $readable ), 'A healthy post whose cached object is partial is refused while the cache does not match the row.' );
-
-		$found = FreshPost::read( $readable );
-		$this->assertInstanceOf( \WP_Post::class, $found );
-		$this->assertSame( 'HEALTHY-TITLE', $found->post_title, 'FreshPost::read() refreshes first and returns the stored data.' );
 
 		$this->assertSame(
 			array(
@@ -437,8 +428,9 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 				'status' => 'publish',
 			),
 			$this->readable_post_fields( $readable ),
-			'The cache matches the row now, so the post is returned.'
+			'The stored row is returned for a cached object that does not match it.'
 		);
+		$this->assertSame( 0, (int) get_post( $readable )->post_author, 'The cache entry is left as it was.' );
 	}
 
 	public function test_a_cached_object_with_a_wrong_status_is_refused_and_the_read_returns_the_stored_row(): void {
@@ -453,16 +445,17 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->assertSame( $readable, $this->readable_post_id( $readable ), 'Once the cache matches the row, the post is readable.' );
 	}
 
-	public function test_a_cached_object_with_a_wrong_type_is_refused_and_the_read_returns_the_stored_row(): void {
+	public function test_a_cached_object_with_a_wrong_type_is_decided_by_the_stored_type(): void {
 		$this->act_as_agent();
 		$readable         = $this->admin_post();
 		$wrong            = clone get_post( $readable );
 		$wrong->post_type = self::SECRET_TYPE;
 		wp_cache_set( $readable, $wrong, 'posts' );
 
-		$this->assertNull( $this->readable_post_id( $readable ), 'A cached object whose type differs from the row is refused.' );
+		$post = $this->readable_post_object( $readable );
+		$this->assertInstanceOf( \WP_Post::class, $post, 'The stored type is post and the cached type is not the stored one, so the stored row is used.' );
+		$this->assertSame( 'post', $post->post_type );
 		$this->assertSame( 'post', FreshPost::read( $readable )->post_type, 'FreshPost::read() returns the stored type.' );
-		$this->assertSame( $readable, $this->readable_post_id( $readable ), 'Once the cache matches the row, the post is readable.' );
 	}
 
 	public function test_a_cached_attachment_with_a_wrong_parent_is_refused_and_the_read_returns_the_stored_row(): void {
@@ -502,29 +495,32 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->assertSame( 'trash', get_post( $readable )->post_status, 'The cache entry is left as it was.' );
 	}
 
-	public function test_a_cached_object_that_differs_only_in_its_modified_date_is_refused(): void {
+	public function test_a_cached_object_that_differs_only_in_its_modified_date_is_replaced_by_the_stored_row(): void {
 		$this->act_as_agent();
 		$readable = $this->admin_post();
-		$wrong    = clone get_post( $readable );
+		$this->cache_with_a_modified_date( $readable, '1999-01-01 00:00:00' );
 
-		$wrong->post_modified_gmt = '1999-01-01 00:00:00';
-		wp_cache_set( $readable, $wrong, 'posts' );
+		$stored = $this->stored_post_row( $readable )['post_modified_gmt'];
 
-		$this->assertNull( $this->readable_post_id( $readable ), 'A cached object whose modified date differs from the row is refused.' );
+		$post = $this->readable_post_object( $readable );
+		$this->assertInstanceOf( \WP_Post::class, $post );
+		$this->assertSame( $stored, $post->post_modified_gmt, 'The returned post carries the stored modified date, not the cached one.' );
+		$this->assertSame( '1999-01-01 00:00:00', get_post( $readable )->post_modified_gmt, 'The cache entry is left as it was.' );
 	}
 
-	public function test_a_cached_object_that_differs_only_in_its_password_is_refused(): void {
+	public function test_a_cached_object_that_differs_only_in_its_password_is_replaced_by_the_stored_row(): void {
 		$this->act_as_agent();
-		$readable = $this->admin_post();
-		$wrong    = clone get_post( $readable );
-
+		$readable             = $this->admin_post();
+		$wrong                = clone get_post( $readable );
 		$wrong->post_password = 'not-the-stored-password';
 		wp_cache_set( $readable, $wrong, 'posts' );
 
-		$this->assertNull( $this->readable_post_id( $readable ), 'A cached object whose password differs from the row is refused.' );
+		$post = $this->readable_post_object( $readable );
+		$this->assertInstanceOf( \WP_Post::class, $post );
+		$this->assertSame( '', $post->post_password, 'The returned post carries the stored (empty) password, not the cached one.' );
 	}
 
-	public function test_a_published_post_with_author_zero_cached_as_an_id_only_object_is_refused(): void {
+	public function test_a_published_post_with_author_zero_cached_as_an_id_only_object_is_returned_with_the_stored_row(): void {
 		global $wpdb;
 
 		$this->act_as_agent();
@@ -533,10 +529,7 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		clean_post_cache( $post );
 
 		$this->cache_id_only( $post );
-		$this->assertNull( $this->readable_post_id( $post ), 'A published post of author 0 and parent 0, cached as an ID-only object, is refused by the modified date check.' );
-
-		clean_post_cache( $post );
-		$this->assertSame( $post, $this->readable_post_id( $post ), 'Control: the post is readable once the cache matches the row.' );
+		$this->assertSame( 'ZERO-AUTHOR-TITLE', $this->readable_post_object( $post )->post_title, 'The stored row, with its title, is returned for the ID-only object.' );
 	}
 
 	public function test_the_confirmation_read_blanked_refuses_a_healthy_post_until_it_is_restored(): void {
@@ -869,5 +862,324 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->assertSame( $attachment, $this->readable_attachment_id( $attachment ), 'Control: readable_attachment() on clean reads.' );
 		$this->assertSame( $nav, (int) MenuReader::block_navigation( $nav )->ID, 'Control: block_navigation() on clean reads.' );
 		$this->assertSame( 'CLEAN-TITLE', FreshPost::read( $post )->post_title, 'Control: FreshPost::read() on clean reads.' );
+	}
+
+	/**
+	 * Core's columns of the posts table, in schema order.
+	 */
+	private const CORE_COLUMNS = array( 'ID', 'post_author', 'post_date', 'post_date_gmt', 'post_content', 'post_title', 'post_excerpt', 'post_status', 'comment_status', 'ping_status', 'post_password', 'post_name', 'to_ping', 'pinged', 'post_modified', 'post_modified_gmt', 'post_content_filtered', 'post_parent', 'guid', 'menu_order', 'post_type', 'post_mime_type', 'comment_count' );
+
+	/**
+	 * The stored row of a post, read straight from the table with every column. Call it after clear_reads().
+	 *
+	 * @param int $id Post ID.
+	 * @return array<string, mixed>
+	 */
+	private function stored_post_row( int $id ): array {
+		global $wpdb;
+
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $wpdb->posts WHERE ID = %d", $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Core's table; an uncached read on purpose.
+		$this->assertIsArray( $row, "Post $id must exist." );
+
+		return $row;
+	}
+
+	/**
+	 * The statement of the whole-row read, as FreshPost runs it, with some columns replaced by expressions or left out.
+	 *
+	 * @param int                   $id       Post ID.
+	 * @param array<string, string> $replaced Column => SQL expression that stands for it.
+	 * @param string[]              $omitted  Columns left out.
+	 */
+	private function whole_row_statement( int $id, array $replaced = array(), array $omitted = array() ): string {
+		global $wpdb;
+
+		$columns = array();
+		foreach ( self::CORE_COLUMNS as $column ) {
+			if ( ! in_array( $column, $omitted, true ) ) {
+				$columns[] = $replaced[ $column ] ?? $column;
+			}
+		}
+
+		return 'SELECT /* steadhand:post_row */ ' . implode( ', ', $columns ) . " FROM $wpdb->posts WHERE ID = $id"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, in a statement the test rewrites on purpose.
+	}
+
+	/**
+	 * The statement of the light read, as FreshPost runs it, with some columns replaced by expressions.
+	 *
+	 * @param int                   $id       Post ID.
+	 * @param array<string, string> $replaced Column => SQL expression that stands for it.
+	 */
+	private function light_row_statement( int $id, array $replaced = array() ): string {
+		global $wpdb;
+
+		$columns = array();
+		foreach ( array( 'ID', 'post_type', 'post_status', 'post_parent', 'post_author', 'post_modified_gmt', 'post_password' ) as $column ) {
+			$columns[] = $replaced[ $column ] ?? $column;
+		}
+
+		return 'SELECT /* steadhand:post_check */ ' . implode( ', ', $columns ) . " FROM $wpdb->posts WHERE ID = $id"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, in a statement the test rewrites on purpose.
+	}
+
+	/**
+	 * Caches a copy of the post's real object with another modified date.
+	 *
+	 * @param int    $id       Post ID.
+	 * @param string $modified Modified date to cache.
+	 */
+	private function cache_with_a_modified_date( int $id, string $modified ): void {
+		$wrong                    = clone get_post( $id );
+		$wrong->post_modified_gmt = $modified;
+		wp_cache_set( $id, $wrong, 'posts' );
+	}
+
+	/**
+	 * The object PostReader::readable_post() returns for the ID, inside a read call, or null.
+	 *
+	 * @param int $id Post ID.
+	 */
+	private function readable_post_object( int $id ): ?\WP_Post {
+		$captured = null;
+		$this->inside_call(
+			static function () use ( $id, &$captured ): bool {
+				$captured = PostReader::readable_post( $id );
+
+				return true;
+			}
+		);
+
+		return $captured;
+	}
+
+	/**
+	 * The number of clean_post_cache actions fired while the work runs.
+	 *
+	 * @param Closure $work The work.
+	 */
+	private function cleans_during( Closure $work ): int {
+		$cleaned = 0;
+		$hook    = static function () use ( &$cleaned ): void {
+			++$cleaned;
+		};
+		add_action( 'clean_post_cache', $hook );
+		try {
+			$work();
+		} finally {
+			remove_action( 'clean_post_cache', $hook );
+		}
+
+		return $cleaned;
+	}
+
+	public function test_an_attachment_whose_parent_was_deleted_is_read_with_the_stored_parent_zero(): void {
+		$this->act_as_agent();
+		$parent     = $this->admin_post();
+		$attachment = $this->image( $parent );
+		$this->assertSame( $parent, (int) get_post( $attachment )->post_parent, 'The cache holds the parent before the delete.' );
+
+		wp_delete_post( $parent, true );
+		$this->assertSame( $parent, (int) get_post( $attachment )->post_parent, 'The cached object still names the deleted parent.' );
+		$this->assertSame( '0', $this->stored_post_row( $attachment )['post_parent'], 'The stored row has parent 0.' );
+
+		$this->assertSame( $attachment, $this->readable_attachment_id( $attachment ), 'readable_attachment() returns the attachment under the stored parent.' );
+		$this->assertSame( 0, (int) $this->output( 'steadhand-get-media', array( 'id' => $attachment ) )['parent'], 'get-media returns the attachment with parent 0.' );
+
+		$list = $this->output( 'steadhand-list-media' );
+		$this->assertContains( $attachment, wp_list_pluck( $list['items'], 'id' ), 'list-media lists the attachment.' );
+		$this->assertSame( count( $list['items'] ), $list['total'], 'list-media has a matching total.' );
+	}
+
+	public function test_a_cached_object_published_while_the_row_is_trashed_is_refused(): void {
+		$this->act_as_agent();
+		$trashed = $this->admin_post( array( 'post_status' => 'trash' ) );
+		$cached  = clone get_post( $trashed );
+
+		$cached->post_status = 'publish';
+		wp_cache_set( $trashed, $cached, 'posts' );
+
+		$this->assertNull( $this->readable_post_id( $trashed ), 'A cached object that reads as published does not make a trashed row readable.' );
+	}
+
+	public function test_a_cached_object_of_an_allowed_type_while_the_row_is_of_a_disallowed_type_is_refused(): void {
+		$this->act_as_agent();
+		$secret = $this->admin_post(
+			array(
+				'post_type'   => self::SECRET_TYPE,
+				'post_status' => 'private',
+			)
+		);
+		$cached = clone get_post( $secret );
+
+		$cached->post_type = 'post';
+		wp_cache_set( $secret, $cached, 'posts' );
+
+		$this->assertNull( $this->readable_post_id( $secret ), 'A cached object of an allowed type does not make a post of a disallowed type readable.' );
+	}
+
+	public function test_a_cached_attachment_with_no_parent_while_the_row_has_a_trashed_parent_is_refused(): void {
+		$this->act_as_agent();
+		$parent     = $this->admin_post( array( 'post_status' => 'trash' ) );
+		$attachment = $this->image( $parent );
+
+		$cached = clone get_post( $attachment );
+
+		$cached->post_parent = 0;
+		wp_cache_set( $attachment, $cached, 'posts' );
+
+		$this->assertNull( $this->readable_attachment_id( $attachment ), 'A cached attachment with no parent does not make an attachment of a trashed parent readable.' );
+	}
+
+	public function test_a_lagging_row_that_reads_as_published_does_not_make_a_cached_trashed_post_readable(): void {
+		$this->act_as_agent();
+		$trashed = $this->admin_post( array( 'post_status' => 'trash' ) );
+		get_post( $trashed );
+
+		$publish = array( 'post_status' => "'publish' AS post_status" );
+		$this->rewrite_statements_containing( self::POST_CHECK, $this->light_row_statement( $trashed, $publish ) );
+		$this->rewrite_statements_containing( self::POST_ROW, $this->whole_row_statement( $trashed, $publish ) );
+
+		$this->assertNull( $this->readable_post_id( $trashed ), 'The stored row reads as published, but the capability check on the cached trashed object refuses the post.' );
+		$this->clear_reads();
+		$this->assertSame( 'trash', get_post( $trashed )->post_status, 'The cache entry is unchanged.' );
+	}
+
+	public function test_a_mismatch_with_the_whole_row_read_blanked_is_refused(): void {
+		$this->act_as_agent();
+		$post = $this->admin_post();
+		$this->cache_with_a_modified_date( $post, '1999-01-01 00:00:00' );
+
+		$this->blank_statements_containing( self::POST_ROW );
+		$this->assertNull( $this->readable_post_id( $post ), 'A mismatch whose stored row cannot be read is refused.' );
+		$this->clear_reads();
+		$this->assertSame( $post, $this->readable_post_id( $post ), 'Control: the stored row is returned once it can be read.' );
+	}
+
+	public function test_a_mismatch_with_a_whole_row_missing_a_core_column_is_refused(): void {
+		$this->act_as_agent();
+		$post = $this->admin_post();
+		$this->cache_with_a_modified_date( $post, '1999-01-01 00:00:00' );
+
+		$this->rewrite_statements_containing( self::POST_ROW, $this->whole_row_statement( $post, array(), array( 'post_title' ) ) );
+		$this->assertNull( $this->readable_post_id( $post ), 'A mismatch whose whole row lacks a core column is refused.' );
+		$this->clear_reads();
+		$this->assertSame( $post, $this->readable_post_id( $post ), 'Control: the stored row is returned on the honest read.' );
+	}
+
+	public function test_a_mismatch_with_a_whole_row_read_returning_two_rows_is_refused(): void {
+		global $wpdb;
+
+		$this->act_as_agent();
+		$post  = $this->admin_post();
+		$other = $this->admin_post();
+		$this->cache_with_a_modified_date( $post, '1999-01-01 00:00:00' );
+
+		$this->rewrite_statements_containing( self::POST_ROW, "SELECT /* steadhand:post_row */ * FROM $wpdb->posts WHERE ID IN ($post, $other)" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
+		$this->assertNull( $this->readable_post_id( $post ), 'A mismatch whose whole read returns two rows is refused.' );
+	}
+
+	public function test_the_object_returned_on_a_mismatch_carries_the_stored_values_and_core_types(): void {
+		$this->act_as_agent();
+		$post = $this->admin_post( array( 'post_title' => 'STORED-TITLE' ) );
+
+		$cached                    = clone get_post( $post );
+		$cached->post_modified_gmt = '1999-01-01 00:00:00';
+		$cached->post_title        = 'CACHED-TITLE';
+		wp_cache_set( $post, $cached, 'posts' );
+
+		$returned = $this->readable_post_object( $post );
+		$this->assertInstanceOf( \WP_Post::class, $returned );
+		$this->assertSame( 'STORED-TITLE', $returned->post_title, 'The returned post carries the stored title.' );
+
+		clean_post_cache( $post );
+		$fresh = get_post( $post );
+		foreach ( self::CORE_COLUMNS as $column ) {
+			$this->assertSame( (string) $fresh->$column, (string) $returned->$column, "$column must hold the stored value." );
+			$this->assertSame( gettype( $fresh->$column ), gettype( $returned->$column ), "$column must have core's type." );
+		}
+	}
+
+	public function test_a_fresh_read_of_a_healthy_cached_post_is_refused_while_cache_invalidation_is_suspended(): void {
+		$post = $this->admin_post();
+		get_post( $post );
+
+		wp_suspend_cache_invalidation( true );
+		try {
+			$found = FreshPost::read( $post );
+		} finally {
+			wp_suspend_cache_invalidation( false );
+		}
+
+		$this->assertNull( $found, 'With the cache suspended, the fresh read cannot make the post fresh, so it refuses.' );
+		$this->assertSame( $post, (int) FreshPost::read( $post )->ID, 'Control: the fresh read returns the post while the cache is not suspended.' );
+	}
+
+	public function test_a_fresh_read_refuses_a_row_whose_content_or_title_differs_from_the_stored_post(): void {
+		$post = $this->admin_post(
+			array(
+				'post_title'   => 'T',
+				'post_content' => 'C',
+			)
+		);
+		get_post( $post );
+
+		foreach ( array( 'post_content', 'post_title' ) as $column ) {
+			$this->rewrite_statements_containing( self::POST_ROW, $this->whole_row_statement( $post, array( $column => "'X' AS $column" ) ) );
+			$this->assertNull( FreshPost::read( $post ), "A whole row whose $column differs from the cached post is refused." );
+			$this->clear_reads();
+			$this->assertSame( $post, (int) FreshPost::read( $post )->ID, "Control: the honest $column is read." );
+		}
+	}
+
+	public function test_a_post_created_and_changed_in_the_same_request_is_readable(): void {
+		global $wpdb;
+
+		$this->act_as_agent( array( Capabilities::WRITE_DRAFTS => true ) );
+		$listener = static function ( int $id ) use ( $wpdb ): void {
+			$wpdb->update( $wpdb->posts, array( 'post_modified_gmt' => '2001-01-01 00:00:00' ), array( 'ID' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A change made behind the cache, on purpose.
+		};
+		add_action( 'save_post', $listener, 999 );
+		try {
+			$out = $this->output(
+				'steadhand-create-post',
+				array(
+					'title'   => 'Same request',
+					'content' => "<!-- wp:paragraph -->\n<p>Body</p>\n<!-- /wp:paragraph -->",
+				)
+			);
+		} finally {
+			remove_action( 'save_post', $listener, 999 );
+		}
+
+		$id = (int) $out['id'];
+		$this->assertNotSame( '2001-01-01 00:00:00', get_post( $id )->post_modified_gmt, 'The cached object still has the date from before the change.' );
+		$post = $this->readable_post_object( $id );
+		$this->assertInstanceOf( \WP_Post::class, $post, 'The new post is readable in the same request.' );
+		$this->assertSame( '2001-01-01 00:00:00', $post->post_modified_gmt, 'The returned post carries the stored date.' );
+	}
+
+	public function test_an_upload_changed_in_the_same_request_is_readable(): void {
+		global $wpdb;
+
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$listener = static function ( int $id ) use ( $wpdb ): void {
+			$wpdb->update( $wpdb->posts, array( 'post_modified_gmt' => '2001-01-01 00:00:00' ), array( 'ID' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A change made behind the cache, on purpose.
+		};
+		add_action( 'add_attachment', $listener, 999 );
+		try {
+			$out = $this->output(
+				'steadhand-upload-media',
+				array(
+					'filename'    => 'same-request.jpg',
+					// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode,WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Encodes a fixture image file for the upload input, as the upload tests do.
+					'data_base64' => base64_encode( (string) file_get_contents( DIR_TESTDATA . '/images/canola.jpg' ) ),
+				)
+			);
+		} finally {
+			remove_action( 'add_attachment', $listener, 999 );
+		}
+
+		$id = (int) $out['id'];
+		$this->assertSame( $id, $this->readable_attachment_id( $id ), 'The new attachment is readable in the same request.' );
+		wp_delete_attachment( $id, true );
 	}
 }
