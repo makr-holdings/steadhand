@@ -101,11 +101,11 @@ This filter is public API. The [stability policy](#stability-policy) above appli
 
 Sets the client address that an agent's IP allowlist (SPEC §4.1) is checked against. It is called in three places, and only when the check has something to decide:
 
-- for an Application Password of an agent that has a list, when the password is checked (the first layer) and again on the identity (the second layer);
-- for an identity set by other code (`wp_set_current_user()`) of an agent that has a list, when the request reaches the Steadhand endpoint (the third layer, which is `Server::can_connect()`);
+- for an Application Password of an agent that has a list, or whose list cannot be read, when the password is checked (the first layer) and again on the identity (the second layer);
+- for an identity set by other code (`wp_set_current_user()`) of an agent that has a list, or whose list cannot be read, when the request reaches the Steadhand endpoint (the third layer, which is `Server::can_connect()`);
 - when the Agents screen shows the administrator the address of their own request, with `$user_id` 0.
 
-An agent with no list never calls it.
+An agent with no list never calls it. An agent whose list cannot be read (a failed read, or a corrupt stored value) does call it, because that agent is refused from every address and the address is still reported to the refusal action.
 
 - **Since:** 0.5.0.
 - **Type:** filter.
@@ -467,7 +467,7 @@ This action is public API. The [stability policy](#stability-policy) above appli
 
 ### `steadhand_agent_ip_refused`
 
-Runs when an agent is refused because the request came from an address that is not on the agent's IP allowlist.
+Runs when an agent is refused because the request came from an address that is not on the agent's IP allowlist, or because the list is corrupt or cannot be read.
 
 - **Since:** 0.5.0.
 - **Type:** action.
@@ -476,6 +476,7 @@ Runs when an agent is refused because the request came from an address that is n
   - the first layer, in core's `wp_authenticate_application_password_errors`: the Application Password matched, and the address is not listed. Core has not yet recorded the password's last-used time and address, so a refused attempt records neither;
   - the second layer, in the identity rule: an Application-Password identity that got past the first layer and is refused on the second check. Core has already recorded the password's last-used data, because the password matched;
   - the third layer, `Server::can_connect()`: any identity on the Steadhand endpoint, including one set by other code with `wp_set_current_user()`. This layer runs without a password, so a listener must not take a call to it as proof that a valid credential was used. Only code on the site can cause that call.
+- **Corrupt or unreadable list:** the action also runs when the agent's list is corrupt or cannot be read. The agent is refused from every address then, so the address may be one that a readable list would allow. A listener should not treat the address as hostile on that alone.
 - **If a listener throws:** the exception is caught and ignored. The refusal stands.
 - **What it does not do:** it cannot allow the request, and it has no return value. Steadhand writes nothing to the database for the refusal. A site that wants an alert must send it from this action.
 

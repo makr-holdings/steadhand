@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace Steadhand;
 
+use Steadhand\Log\CheckedRead;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -87,14 +89,30 @@ final class IpAllowlist {
 	/**
 	 * The stored list of a user.
 	 *
-	 * An empty array means the list is off (no list, or an empty one). Null means the stored value is corrupt: it is not a list, it
-	 * holds more than MAX_ENTRIES entries, or an entry does not parse back to itself. Null refuses the agent from every address.
+	 * An empty array means the list is off (no list, or an empty one). Null means the list could not be read, or the stored value is
+	 * corrupt: the read failed, the user has more than one stored row, the value is not a list, it holds more than MAX_ENTRIES entries,
+	 * or an entry does not parse back to itself. Null refuses the agent from every address.
+	 *
+	 * The row is read from the database with a checked read, not from the user meta cache. A failed or partial cache load cannot turn
+	 * the list off.
 	 *
 	 * @param int $user_id The agent.
 	 * @return string[]|null
 	 */
 	public static function for_user( int $user_id ): ?array {
-		$rows = get_user_meta( $user_id, self::META_KEY, false );
+		global $wpdb;
+
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:ip_list */ meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s",
+				$user_id,
+				self::META_KEY
+			)
+		);
+		if ( null === $rows ) {
+			return null;
+		}
+
 		if ( array() === $rows ) {
 			return array();
 		}
@@ -103,7 +121,13 @@ final class IpAllowlist {
 			return null;
 		}
 
-		$value = array_values( $rows )[0];
+		$stored = array_values( $rows )[0]['meta_value'] ?? null;
+		if ( ! is_string( $stored ) ) {
+			return null;
+		}
+
+		// Core stores a list serialized, and reads it back the same way.
+		$value = maybe_unserialize( $stored );
 		if ( ! is_array( $value ) ) {
 			return null;
 		}
