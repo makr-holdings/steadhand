@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Abilities;
 
+use Steadhand\Log\CheckedRead;
 use Steadhand\PostTypes;
 use Steadhand\Pipeline\FreshPost;
 
@@ -105,6 +106,11 @@ final class MediaReader {
 	 * an allowed type, so its attachments are refused, published or private (SPEC §14.1). list-media's SQL
 	 * (ListMedia::parent_rule_clauses()) must match this method, so the total counts the same rows the rows check keeps.
 	 *
+	 * The parent is read from the object cache only when a post object under its ID is there. Otherwise it is read from the
+	 * database with a checked read, so a read that fails, or that returns another post's row, is never taken as "the parent
+	 * no longer exists". A parent that cannot be read refuses the attachment, whatever its type or status, until the read
+	 * succeeds.
+	 *
 	 * @param \WP_Post $attachment Attachment.
 	 */
 	public static function parent_permits( \WP_Post $attachment ): bool {
@@ -113,12 +119,47 @@ final class MediaReader {
 			return true;
 		}
 
-		$parent = get_post( $parent_id );
-		if ( ! $parent instanceof \WP_Post ) {
+		$cached = wp_cache_get( $parent_id, 'posts' );
+		if ( is_object( $cached ) && isset( $cached->ID, $cached->post_type, $cached->post_status ) && (int) $cached->ID === $parent_id && is_string( $cached->post_type ) && is_string( $cached->post_status ) ) {
+			return self::parent_row_permits( $cached->post_type, $cached->post_status );
+		}
+
+		global $wpdb;
+
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:media_parent */ ID, post_type, post_status FROM $wpdb->posts WHERE ID = %d",
+				$parent_id
+			)
+		);
+		if ( null === $rows ) {
+			return false;
+		}
+
+		if ( array() === $rows ) {
 			return true;
 		}
 
-		return PostTypes::is_allowed( $parent->post_type ) && 'trash' !== $parent->post_status;
+		if ( 1 !== count( $rows ) ) {
+			return false;
+		}
+
+		$row = array_values( $rows )[0];
+		if ( (int) ( $row['ID'] ?? 0 ) !== $parent_id || ! is_string( $row['post_type'] ?? null ) || ! is_string( $row['post_status'] ?? null ) ) {
+			return false;
+		}
+
+		return self::parent_row_permits( $row['post_type'], $row['post_status'] );
+	}
+
+	/**
+	 * The parent rule applied to a parent's type and status: an allowed type that is not in the trash.
+	 *
+	 * @param string $post_type   Parent post type.
+	 * @param string $post_status Parent post status.
+	 */
+	private static function parent_row_permits( string $post_type, string $post_status ): bool {
+		return PostTypes::is_allowed( $post_type ) && 'trash' !== $post_status;
 	}
 
 	/**
