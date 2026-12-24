@@ -10,6 +10,8 @@ declare( strict_types=1 );
 
 namespace Steadhand\Pipeline;
 
+use Steadhand\Log\CheckedRead;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -335,9 +337,11 @@ final class MenuRules {
 
 	/**
 	 * Whether a child of an item is visible now, decided on fresh reads: the child exists, its parent link is this item, its status is
-	 * publish, and this menu is one of its menus (in_menu()). A child whose fresh state cannot be read is not counted, and neither is a
-	 * child in no menu or only in other menus. Its status and parent are read fresh, never taken from the rows, which can come from the
-	 * object cache.
+	 * publish, and this menu is one of its menus (a checked membership read, in_member_checked()). Its status and parent are read fresh,
+	 * never taken from the rows, which can come from the object cache.
+	 *
+	 * A child that cannot be confirmed counts as visible, so its parent is not hidden: when fresh_state() is null, the stored row decides
+	 * only whether the child can be ruled out (unconfirmed_child_is_ruled_out()). A child that cannot be ruled out is visible.
 	 *
 	 * @param int $child_id  The child item's ID.
 	 * @param int $parent_id The parent item's ID.
@@ -345,12 +349,85 @@ final class MenuRules {
 	 */
 	public static function visible_child( int $child_id, int $parent_id, int $menu_id ): bool {
 		$state = self::fresh_state( $child_id );
-		if ( null === $state || $state['parent'] !== $parent_id || 'publish' !== $state['status'] ) {
+		if ( null === $state ) {
+			return ! self::unconfirmed_child_is_ruled_out( $child_id );
+		}
+
+		if ( $state['parent'] !== $parent_id || 'publish' !== $state['status'] ) {
 			return false;
 		}
 
 		// An item in several menus has no single menu in its state, so membership is read from its terms.
-		return self::in_menu( $child_id, $menu_id );
+		return self::in_member_checked( $child_id, $menu_id );
+	}
+
+	/**
+	 * Whether a child whose fresh state could not be confirmed can be ruled out as a visible child, from a checked read of its stored
+	 * ID, type and status. It is ruled out only when the read is clean and holds no row (the child no longer exists), or exactly one
+	 * row of the child whose type is not nav_menu_item or whose status is not publish. A failed read, more than one row, a row of
+	 * another ID or a value that is not a string cannot rule the child out, so it stays visible (fail closed).
+	 *
+	 * @param int $child_id The child item's ID.
+	 */
+	private static function unconfirmed_child_is_ruled_out( int $child_id ): bool {
+		global $wpdb;
+
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:menu_child */ ID, post_type, post_status FROM $wpdb->posts WHERE ID = %d",
+				$child_id
+			)
+		);
+		// A failed read rules nothing out.
+		if ( null === $rows ) {
+			return false;
+		}
+
+		// A clean read with no row: the child no longer exists.
+		if ( array() === $rows ) {
+			return true;
+		}
+
+		if ( 1 !== count( $rows ) ) {
+			return false;
+		}
+
+		$row = array_values( $rows )[0];
+		if ( (int) ( $row['ID'] ?? 0 ) !== $child_id || ! is_string( $row['post_type'] ?? null ) || ! is_string( $row['post_status'] ?? null ) ) {
+			return false;
+		}
+
+		return 'nav_menu_item' !== $row['post_type'] || 'publish' !== $row['post_status'];
+	}
+
+	/**
+	 * Whether an item is in a menu, by a checked read of its nav_menu terms. A read that does not run cleanly is taken as "in the menu",
+	 * so the child cannot be ruled out (fail closed). It reads the tables, so a filter on the term read does not change the answer.
+	 * Used by visible_child(); in_menu(), the read through core, has no caller in the plugin now.
+	 *
+	 * @param int $item_id The item's ID.
+	 * @param int $menu_id The menu's term ID.
+	 */
+	private static function in_member_checked( int $item_id, int $menu_id ): bool {
+		global $wpdb;
+
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:menu_child_terms */ tt.term_id FROM $wpdb->term_relationships tr INNER JOIN $wpdb->term_taxonomy tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy = 'nav_menu'", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names.
+				$item_id
+			)
+		);
+		if ( null === $rows ) {
+			return true;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( (int) ( $row['term_id'] ?? 0 ) === $menu_id ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -369,7 +446,8 @@ final class MenuRules {
 	/**
 	 * Whether an item has a visible child. The candidates are the published children from a fresh query (fresh_published_child_ids())
 	 * and the children the rows call published; each candidate is decided by visible_child(). At the cap, the answer is true. This is
-	 * the one rule the hide check (UpdateMenu) and the writer's tree check (MenuWriter) both use.
+	 * the one rule the hide check (UpdateMenu) and the writer's tree check (MenuWriter) both use. A child that cannot be confirmed counts as
+	 * visible (visible_child()), so the answer is true for it.
 	 *
 	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id The item's ID.
@@ -600,7 +678,8 @@ final class MenuRules {
 	 *
 	 * The keys: id, menu (the classic menu's term ID, or 0 when the item belongs to no menu or to more than one), status, title (the
 	 * stored title, raw), parent (parse_parent() of the stored value), order (menu_order), orphaned (bool), post (the WP_Post).
-	 * Null when the ID is not a nav_menu_item.
+	 * Null when the ID is not a nav_menu_item, when the item does not match its stored row, or when the row cannot be read. The item is
+	 * confirmed with FreshPost::confirmed_post() (whole-row check).
 	 *
 	 * @param int $item_id Item post ID.
 	 * @return array{id: int, menu: int, status: string, title: string, parent: int, order: int, orphaned: bool, post: \WP_Post}|null
@@ -617,7 +696,7 @@ final class MenuRules {
 		clean_object_term_cache( array( $item_id ), 'nav_menu_item' );
 		wp_cache_delete( $item_id, 'post_meta' );
 
-		$item = get_post( $item_id );
+		$item = FreshPost::confirmed_post( $item_id, true );
 		if ( ! $item instanceof \WP_Post || 'nav_menu_item' !== $item->post_type ) {
 			return null;
 		}
