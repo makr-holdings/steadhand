@@ -20,9 +20,9 @@ namespace Steadhand\Tests\Integration;
  */
 final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 
-	private const TOOL_NAME  = 'steadhand-get-rendered';
-	private const POST_CHECK = 'steadhand:post_check';
-	private const NAV_BLOCK  = 'core/navigation';
+	private const TOOL_NAME = 'steadhand-get-rendered';
+	private const POST_ROW  = 'steadhand:post_row';
+	private const NAV_BLOCK = 'core/navigation';
 
 	/**
 	 * Query filters this class adds, removed in tearDown().
@@ -186,17 +186,17 @@ final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 	}
 
 	/**
-	 * Blanks the stored-row check of one menu, and counts how many were blanked. The page's own check and core's reads still run,
-	 * so the page is still readable and only the menu's check fails.
+	 * Blanks the whole-row read of one menu (steadhand:post_row), and counts how many were blanked. The page's own reads and
+	 * core's reads still run, so the page is still readable and only the menu's row read fails.
 	 *
-	 * @param int $menu  Menu ID whose check is blanked.
+	 * @param int $menu  Menu ID whose row read is blanked.
 	 * @param int $count Incremented for each blanked statement.
 	 */
-	private function blank_post_check_of( int $menu, int &$count ): void {
+	private function blank_row_read_of( int $menu, int &$count ): void {
 		$pattern = '/WHERE ID = ' . $menu . '$/';
 		$hook    = static function ( $query ) use ( &$count, $pattern ): string {
 			$text = trim( (string) $query );
-			if ( str_contains( $text, self::POST_CHECK ) && 1 === preg_match( $pattern, $text ) ) {
+			if ( str_contains( $text, self::POST_ROW ) && 1 === preg_match( $pattern, $text ) ) {
 				++$count;
 
 				return '';
@@ -299,7 +299,7 @@ final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 		$this->assertStringContainsString( 'STORED-ROW-BLANKED-7731', $this->html_of( $page ), 'Control: unblanked, the menu renders.' );
 
 		$blanked = 0;
-		$this->blank_post_check_of( $menu, $blanked );
+		$this->blank_row_read_of( $menu, $blanked );
 		$html = $this->html_of( $page );
 
 		$this->assertGreaterThan( 0, $blanked, 'The stored-row read of the menu must have been blanked.' );
@@ -340,11 +340,163 @@ final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 		$this->assertStringContainsString( 'STORED-ROW-LEGACY-BLANKED-7731', $this->html_of( $page ), 'Control: unblanked, the menu renders.' );
 
 		$blanked = 0;
-		$this->blank_post_check_of( $menu, $blanked );
+		$this->blank_row_read_of( $menu, $blanked );
 		$html = $this->html_of( $page );
 
 		$this->assertGreaterThan( 0, $blanked, 'The stored-row read of the menu must have been blanked.' );
 		$this->assertStringNotContainsString( 'STORED-ROW-LEGACY-BLANKED-7731', $html );
 		$this->assertStringContainsString( 'CONTROL-LEGACY-BLANKED', $html );
+	}
+
+	/**
+	 * A published menu whose cached object has other post_content and post_title, with every other field unchanged, is left out.
+	 * Core prints the menu from the cached object, so neither the cached text nor the stored text renders.
+	 */
+	public function test_a_published_menu_whose_cached_content_and_title_differ_from_its_row_renders_nothing(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$menu = $this->menu( 'STORED-ROW-CONTENT-7731' );
+		$page = $this->page( $this->ref_block( $menu ) . "\n\n" . $this->control_paragraph( 'CONTROL-REF-CONTENT' ) );
+
+		$this->assertStringContainsString( 'STORED-ROW-CONTENT-7731', $this->html_of( $page ), 'Control: the stored menu renders.' );
+
+		$this->poison_cached_fields(
+			$menu,
+			array(
+				'post_title'   => 'CACHED-TITLE-7731',
+				'post_content' => '<!-- wp:navigation-link {"label":"CACHED-CONTENT-7731","url":"https://example.org/menu"} /-->',
+			)
+		);
+		$this->assertStringContainsString( 'CACHED-CONTENT-7731', (string) get_post( $menu )->post_content, 'The cached object must hold the other text.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringNotContainsString( 'CACHED-CONTENT-7731', $html );
+		$this->assertStringNotContainsString( 'CACHED-TITLE-7731', $html );
+		$this->assertStringNotContainsString( 'STORED-ROW-CONTENT-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-REF-CONTENT', $html );
+	}
+
+	/**
+	 * A published menu whose row is changed in the table with no cache clean is left out. The cached object still holds the old
+	 * text, which core would print if the check approved the row, so the old text must not render.
+	 */
+	public function test_a_published_menu_whose_row_changed_without_a_cache_clean_renders_no_cached_text(): void {
+		global $wpdb;
+
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$menu = $this->menu( 'STORED-ROW-STALE-OLD-7731' );
+		$page = $this->page( $this->ref_block( $menu ) . "\n\n" . $this->control_paragraph( 'CONTROL-REF-STALE' ) );
+
+		$this->assertStringContainsString( 'STORED-ROW-STALE-OLD-7731', $this->html_of( $page ), 'Control: the stored menu renders.' );
+		$this->assertStringContainsString( 'STORED-ROW-STALE-OLD-7731', (string) get_post( $menu )->post_content, 'The object must be cached with the old text.' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
+		$wpdb->update(
+			$wpdb->posts,
+			array(
+				'post_content'      => '<!-- wp:navigation-link {"label":"STORED-ROW-STALE-NEW-7731","url":"https://example.org/menu"} /-->',
+				'post_modified'     => '2030-01-01 00:00:00',
+				'post_modified_gmt' => '2030-01-01 00:00:00',
+			),
+			array( 'ID' => $menu )
+		);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- A test read of the stored row, which the cache must not answer.
+		$row_content = (string) $wpdb->get_var( $wpdb->prepare( "SELECT post_content FROM $wpdb->posts WHERE ID = %d", $menu ) );
+		$this->assertStringContainsString( 'STORED-ROW-STALE-NEW-7731', $row_content, 'The stored row must hold the new text.' );
+		$this->assertStringContainsString( 'STORED-ROW-STALE-OLD-7731', (string) get_post( $menu )->post_content, 'The cached object must still hold the old text.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringNotContainsString( 'STORED-ROW-STALE-OLD-7731', $html );
+		$this->assertStringNotContainsString( 'STORED-ROW-STALE-NEW-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-REF-STALE', $html );
+	}
+
+	/**
+	 * A draft menu whose stored read fails renders no other menu in its place. The draft's cache entry is cleared, and the
+	 * query filter, when it sees the read of the draft's object, first reads another published menu's row, so that row is left as
+	 * the previous query's result, and then blanks the read. get_post() would return the other menu for the draft's ID.
+	 */
+	public function test_a_draft_menu_whose_object_read_fails_renders_no_other_menu_in_its_place(): void {
+		global $wpdb;
+
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$other = $this->menu( 'STORED-ROW-FAILOVER-OTHER-7731' );
+		$draft = $this->menu( 'STORED-ROW-FAILOVER-DRAFT-7731', 'draft' );
+		$page  = $this->page( $this->ref_block( $draft ) . "\n\n" . $this->control_paragraph( 'CONTROL-REF-FAILOVER' ) );
+		wp_cache_delete( $draft, 'posts' );
+
+		$statement = "SELECT * FROM $wpdb->posts WHERE ID = $draft LIMIT 1"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, matched on purpose.
+		$fired     = 0;
+		$inside    = false;
+		$hook      = static function ( $query ) use ( &$fired, &$inside, $statement, $other, $wpdb ) {
+			if ( ! $inside && str_contains( (string) $query, $statement ) ) {
+				++$fired;
+				$inside = true;
+				// Seeds the previous query's result with another published menu's row, as a blanked statement would leave it.
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Core's table name; a fixture read that leaves another menu's row as the last result.
+				$wpdb->get_row( $wpdb->prepare( "SELECT * FROM $wpdb->posts WHERE ID = %d LIMIT 1", $other ) );
+				$inside = false;
+
+				return '';
+			}
+
+			return (string) $query;
+		};
+		add_filter( 'query', $hook );
+		$this->query_filters[] = $hook;
+
+		$html = $this->html_of( $page );
+
+		$this->assertGreaterThan( 0, $fired, 'The read of the draft object must have been blanked.' );
+		$this->assertStringNotContainsString( 'STORED-ROW-FAILOVER-OTHER-7731', $html );
+		$this->assertStringNotContainsString( 'STORED-ROW-FAILOVER-DRAFT-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-REF-FAILOVER', $html );
+	}
+
+	/**
+	 * Both keys in one block, in both orders: a good published menu under one key and a draft whose cached object says publish
+	 * under the other. The block is left out either way, so neither menu renders.
+	 */
+	public function test_a_block_with_a_good_menu_and_a_poisoned_draft_under_either_key_renders_neither(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$good  = $this->menu( 'STORED-ROW-PAIR-GOOD-7731' );
+		$draft = $this->menu( 'STORED-ROW-PAIR-DRAFT-7731', 'draft' );
+		$this->poison_cached_status( $draft, 'publish' );
+
+		$control   = $this->page( '<!-- wp:navigation {"ref":' . $good . '} /-->' . "\n\n" . $this->control_paragraph( 'CONTROL-PAIR-GOOD' ) );
+		$ref_good  = $this->page( '<!-- wp:navigation {"ref":' . $good . ',"navigationMenuId":' . $draft . '} /-->' . "\n\n" . $this->control_paragraph( 'CONTROL-PAIR-REF-GOOD' ) );
+		$ref_draft = $this->page( '<!-- wp:navigation {"ref":' . $draft . ',"navigationMenuId":' . $good . '} /-->' . "\n\n" . $this->control_paragraph( 'CONTROL-PAIR-REF-DRAFT' ) );
+
+		$this->assertStringContainsString( 'STORED-ROW-PAIR-GOOD-7731', $this->html_of( $control ), 'Control: the good menu renders alone.' );
+
+		$html_ref_good  = $this->html_of( $ref_good );
+		$html_ref_draft = $this->html_of( $ref_draft );
+
+		$this->assertStringNotContainsString( 'STORED-ROW-PAIR-GOOD-7731', $html_ref_good );
+		$this->assertStringNotContainsString( 'STORED-ROW-PAIR-DRAFT-7731', $html_ref_good );
+		$this->assertStringContainsString( 'CONTROL-PAIR-REF-GOOD', $html_ref_good );
+		$this->assertStringNotContainsString( 'STORED-ROW-PAIR-GOOD-7731', $html_ref_draft );
+		$this->assertStringNotContainsString( 'STORED-ROW-PAIR-DRAFT-7731', $html_ref_draft );
+		$this->assertStringContainsString( 'CONTROL-PAIR-REF-DRAFT', $html_ref_draft );
+	}
+
+	/**
+	 * Replaces the cached object of a post with a copy whose given fields have the given values. Every other field is unchanged.
+	 *
+	 * @param int                   $id     Post ID whose cache entry is replaced.
+	 * @param array<string, string> $fields Field name and the value the cached object gets.
+	 */
+	private function poison_cached_fields( int $id, array $fields ): void {
+		$copy = clone get_post( $id );
+		foreach ( $fields as $field => $value ) {
+			$copy->{$field} = $value;
+		}
+		wp_cache_set( $id, $copy, 'posts' );
 	}
 }
