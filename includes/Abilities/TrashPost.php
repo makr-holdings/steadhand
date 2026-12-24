@@ -335,9 +335,10 @@ final class TrashPost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, array $trashed ): array|\WP_Error {
-		// Output only, after the trash: the result of this refresh is ignored.
+		// Output only, after the trash: the result of this refresh is ignored. The read back is confirmed against its stored row
+		// (every core column), so a row that is not this post's gives the partial error, not another post's title.
 		FreshPost::refresh( array( $post_id ) );
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post || 'trash' !== (string) $post->post_status ) {
 			return new \WP_Error(
 				'steadhand_update_partial',

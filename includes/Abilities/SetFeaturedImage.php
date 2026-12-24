@@ -400,9 +400,10 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, int $stored, int $previous, bool $changed, array $warnings ): array|\WP_Error {
-		// Output only, after any write: the result of this refresh is ignored.
+		// Output only, after any write: the result of this refresh is ignored. The read back is confirmed against its stored row
+		// (every core column); a failed confirmation is the partial error when the image changed, never another post's link.
 		FreshPost::refresh( array( $post_id ) );
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return $changed ? self::partial_error() : PostReader::not_found();
 		}

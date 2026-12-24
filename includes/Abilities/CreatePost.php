@@ -11,6 +11,7 @@ namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
 use Steadhand\PostTypes;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\PostWriter;
 
 defined( 'ABSPATH' ) || exit;
@@ -275,7 +276,11 @@ final class CreatePost extends Ability {
 			);
 		}
 
-		$post = get_post( $id );
+		// The read back for the result: made fresh, then confirmed against its stored row (every core column), so a cache entry
+		// under the new ID that does not match its row is not reported. The refresh's result is ignored: a cache that cannot be
+		// cleaned is confirmed as it is, and a mismatch gives the same error as a missing post. The error code is unchanged.
+		FreshPost::refresh( array( $id ) );
+		$post = FreshPost::confirmed_post( $id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return new \WP_Error(
 				'steadhand_create_failed',

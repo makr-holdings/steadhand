@@ -522,9 +522,13 @@ final class UpdatePost extends Ability {
 			}
 		}
 
-		$post = get_post( $post_id );
+		// Output only, after the write: the result of this refresh is ignored. The read back is confirmed against its stored row
+		// (every core column). A failed confirmation after a change is the partial error, since the change may have been applied;
+		// before any change it is not found.
+		FreshPost::refresh( array( $post_id ) );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
-			return PostReader::not_found();
+			return $changed ? $this->partial_error() : PostReader::not_found();
 		}
 
 		if ( isset( $input['status'] ) ) {

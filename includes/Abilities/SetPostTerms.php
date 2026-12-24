@@ -720,9 +720,10 @@ final class SetPostTerms extends Ability {
 			return $changed ? self::partial_error() : $this->generic_error();
 		}
 
-		// Output only, after any write: the result of this refresh is ignored.
+		// Output only, after any write: the result of this refresh is ignored. The read back is confirmed against its stored row
+		// (every core column), so a failed confirmation gives the partial error when the terms changed, not another post's link.
 		FreshPost::refresh( array( $post_id ) );
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return $changed ? self::partial_error() : PostReader::not_found();
 		}

@@ -1163,7 +1163,10 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		}
 
 		$id = (int) $out['id'];
-		$this->assertNotSame( '2001-01-01 00:00:00', get_post( $id )->post_modified_gmt, 'The cached object still has the date from before the change.' );
+		// create-post makes the post fresh before its read back, so the cache now holds the stored row; the fixture is the stored date.
+		global $wpdb;
+		$stored = $wpdb->get_var( $wpdb->prepare( "SELECT post_modified_gmt FROM {$wpdb->posts} WHERE ID = %d", $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Core table name; reads the stored row, not the cache.
+		$this->assertSame( '2001-01-01 00:00:00', $stored, 'The stored row carries the date changed behind the cache.' );
 		$post = $this->readable_post_object( $id );
 		$this->assertInstanceOf( \WP_Post::class, $post, 'The new post is readable in the same request.' );
 		$this->assertSame( '2001-01-01 00:00:00', $post->post_modified_gmt, 'The returned post carries the stored date.' );

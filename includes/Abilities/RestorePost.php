@@ -402,9 +402,10 @@ final class RestorePost extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function output( int $post_id, string $previous, string $status, array $warnings ): array|\WP_Error {
-		// Output only, after the restore: the result of this refresh is ignored.
+		// Output only, after the restore: the result of this refresh is ignored. The read back is confirmed against its stored row
+		// (every core column); a failed confirmation gives the partial error, not another post's title.
 		FreshPost::refresh( array( $post_id ) );
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
