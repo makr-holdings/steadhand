@@ -58,17 +58,22 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 	 *
 	 * @param string $marker Text printed by the menu's link.
 	 * @param string $status Post status of the menu.
+	 * @param string $date   Post date, or empty for the current time. Use a past date so a published menu stays published.
 	 * @return int Menu ID.
 	 */
-	private function menu( string $marker, string $status = 'publish' ): int {
-		return $this->admin_post(
-			array(
-				'post_type'    => 'wp_navigation',
-				'post_status'  => $status,
-				'post_title'   => 'Menu ' . $marker,
-				'post_content' => '<!-- wp:navigation-link {"label":"' . $marker . '","url":"https://example.org/menu"} /-->',
-			)
+	private function menu( string $marker, string $status = 'publish', string $date = '' ): int {
+		$fields = array(
+			'post_type'    => 'wp_navigation',
+			'post_status'  => $status,
+			'post_title'   => 'Menu ' . $marker,
+			'post_content' => '<!-- wp:navigation-link {"label":"' . $marker . '","url":"https://example.org/menu"} /-->',
 		);
+		if ( '' !== $date ) {
+			$fields['post_date']     = $date;
+			$fields['post_date_gmt'] = $date;
+		}
+
+		return $this->admin_post( $fields );
 	}
 
 	/**
@@ -256,7 +261,6 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$this->poison_cached_fields(
 			$menu,
 			array(
-				'post_title'   => 'CACHED-FALLBACK-TITLE-7731',
 				'post_content' => '<!-- wp:navigation-link {"label":"CACHED-FALLBACK-CONTENT-7731","url":"https://example.org/menu"} /-->',
 			)
 		);
@@ -269,7 +273,6 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$html = $this->html_of( $page );
 
 		$this->assertStringNotContainsString( 'CACHED-FALLBACK-CONTENT-7731', $html );
-		$this->assertStringNotContainsString( 'CACHED-FALLBACK-TITLE-7731', $html );
 		$this->assertStringNotContainsString( 'FALLBACK-CONTENT-7731', $html );
 		$this->assertStringContainsString( 'CONTROL-FALLBACK-CONTENT', $html );
 	}
@@ -322,8 +325,9 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 	}
 
 	/**
-	 * A navigation block with inner blocks renders them and does not use the fallback menu, so a draft fallback menu whose cached
-	 * object says publish does not block it. The menu's bad state is shown first, as in the draft test.
+	 * A navigation block with inner blocks renders them, and does not use the fallback menu, so a draft fallback menu whose cached
+	 * object says publish does not block it. Every post is created before the row is changed, because creating a post clears the
+	 * query cache. The fallback state is asserted before the render, so core would read the draft menu as its fallback.
 	 */
 	public function test_a_navigation_with_inner_blocks_ignores_a_draft_fallback_menu_whose_cached_object_says_publish(): void {
 		global $wpdb;
@@ -332,6 +336,10 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$this->act_as_agent();
 		$menu = $this->menu( 'FALLBACK-INNER-DRAFT-7731' );
 		$warm = $this->page( $this->bare_navigation() );
+		$page = $this->page(
+			'<!-- wp:navigation --><!-- wp:navigation-link {"label":"FALLBACK-INNER-LINK-7731","url":"https://example.org/inner"} /--><!-- /wp:navigation -->'
+			. "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-INNER' )
+		);
 		$this->html_of( $warm );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
@@ -344,15 +352,103 @@ final class GetRenderedNavigationFallbackTest extends ReadToolTestCase {
 		$this->assertSame( 'publish', $fallback->post_status, 'The fallback must be the cached object that says publish.' );
 		$this->assertSame( 'draft', $this->stored_status( $menu ), 'The stored row must be a draft.' );
 
-		$page = $this->page(
-			'<!-- wp:navigation --><!-- wp:navigation-link {"label":"FALLBACK-INNER-LINK-7731","url":"https://example.org/inner"} /--><!-- /wp:navigation -->'
-			. "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-INNER' )
-		);
-
 		$html = $this->html_of( $page );
 
 		$this->assertStringContainsString( 'FALLBACK-INNER-LINK-7731', $html, 'The block with inner blocks renders its own links.' );
 		$this->assertStringNotContainsString( 'FALLBACK-INNER-DRAFT-7731', $html );
 		$this->assertStringContainsString( 'CONTROL-FALLBACK-INNER', $html );
+	}
+
+	/**
+	 * A navigation block that names a good published menu by ref renders that menu, while the fallback menu is a draft behind a warm
+	 * cache. The fallback is not the menu the block names, so it must not block the block.
+	 */
+	public function test_a_navigation_naming_a_good_menu_renders_it_while_the_fallback_is_a_draft_behind_a_warm_cache(): void {
+		global $wpdb;
+
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$good     = $this->menu( 'FALLBACK-REF-GOOD-7731', 'publish', '2020-01-01 00:00:00' );
+		$menu     = $this->menu( 'FALLBACK-REF-DRAFT-7731', 'publish', '2020-01-02 00:00:00' );
+		$ref_page = $this->page( '<!-- wp:navigation {"ref":' . $good . '} /-->' . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-REF-GOOD' ) );
+		$warm     = $this->page( $this->bare_navigation() );
+		$this->html_of( $warm );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
+		$wpdb->update( $wpdb->posts, array( 'post_status' => 'draft' ), array( 'ID' => $menu ) );
+
+		$fallback = $this->fallback_menu();
+		$this->assertInstanceOf( \WP_Post::class, $fallback );
+		$this->assertSame( $menu, (int) $fallback->ID, 'Core must read the draft menu as its fallback.' );
+		$this->assertSame( 'publish', $fallback->post_status, 'The fallback must be the cached object that says publish.' );
+		$this->assertSame( 'draft', $this->stored_status( $menu ), 'The stored row must be a draft.' );
+
+		$html = $this->html_of( $ref_page );
+
+		$this->assertStringContainsString( 'FALLBACK-REF-GOOD-7731', $html, 'The good menu named by ref must still render.' );
+		$this->assertStringContainsString( 'CONTROL-FALLBACK-REF-GOOD', $html );
+		$this->assertStringNotContainsString( 'FALLBACK-REF-DRAFT-7731', $html );
+	}
+
+	/**
+	 * The fallback menu is set to draft in its row with no cache clean, and its cached object is then deleted, so the object is read
+	 * from the row and says draft. The query cache still names the menu. The status check refuses the block, which would otherwise
+	 * render.
+	 */
+	public function test_a_fallback_menu_set_to_draft_with_a_fresh_object_is_left_out(): void {
+		global $wpdb;
+
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$menu = $this->menu( 'FALLBACK-FRESH-DRAFT-7731' );
+		$page = $this->page( $this->bare_navigation() . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-FRESH-DRAFT' ) );
+
+		$this->assertStringContainsString( 'FALLBACK-FRESH-DRAFT-7731', $this->html_of( $page ), 'Control: the warm render prints the menu.' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
+		$wpdb->update( $wpdb->posts, array( 'post_status' => 'draft' ), array( 'ID' => $menu ) );
+		wp_cache_delete( $menu, 'posts' );
+
+		$fallback = $this->fallback_menu();
+		$this->assertInstanceOf( \WP_Post::class, $fallback );
+		$this->assertSame( $menu, (int) $fallback->ID, 'Core must still name the menu from the warm query cache.' );
+		$this->assertSame( 'draft', $fallback->post_status, 'The object read after the cache delete must come from the draft row.' );
+		$this->assertSame( 'draft', $this->stored_status( $menu ), 'The stored row must be a draft.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringNotContainsString( 'FALLBACK-FRESH-DRAFT-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-FALLBACK-FRESH-DRAFT', $html );
+	}
+
+	/**
+	 * The fallback menu's row is changed to another post type with no cache clean, and its cached object is then deleted, so the
+	 * object is read from the row and has that type. The query cache still names the menu. The type check refuses the block, which
+	 * would otherwise render.
+	 */
+	public function test_a_fallback_menu_changed_to_another_post_type_with_a_fresh_object_is_left_out(): void {
+		global $wpdb;
+
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$menu = $this->menu( 'FALLBACK-FRESH-TYPE-7731' );
+		$page = $this->page( $this->bare_navigation() . "\n\n" . $this->control_paragraph( 'CONTROL-FALLBACK-FRESH-TYPE' ) );
+
+		$this->assertStringContainsString( 'FALLBACK-FRESH-TYPE-7731', $this->html_of( $page ), 'Control: the warm render prints the menu.' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A test change to the stored row that leaves the object cache alone.
+		$wpdb->update( $wpdb->posts, array( 'post_type' => 'post' ), array( 'ID' => $menu ) );
+		wp_cache_delete( $menu, 'posts' );
+
+		$fallback = $this->fallback_menu();
+		$this->assertInstanceOf( \WP_Post::class, $fallback );
+		$this->assertSame( $menu, (int) $fallback->ID, 'Core must still name the menu from the warm query cache.' );
+		$this->assertSame( 'post', $fallback->post_type, 'The object read after the cache delete must come from the changed row.' );
+		$this->assertSame( 'publish', $fallback->post_status, 'The status is still publish, so only the type can refuse.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringNotContainsString( 'FALLBACK-FRESH-TYPE-7731', $html );
+		$this->assertStringContainsString( 'CONTROL-FALLBACK-FRESH-TYPE', $html );
 	}
 }

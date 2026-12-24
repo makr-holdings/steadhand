@@ -1101,8 +1101,12 @@ final class GetRendered extends Ability {
 	 *
 	 * Null means there is no such post. Core then renders its page-list fallback, which has its own guards: the page type
 	 * check in omit_block() and the page query cap (pages_query_args()). No menu is printed in that case, so the block is
-	 * allowed. Within one request, core's call and this one read the same caches, and nothing between them writes to those
-	 * caches, so the post confirmed here is the post core renders.
+	 * allowed.
+	 *
+	 * What is confirmed is the cached object of the ID that get_fallback() returns: FreshPost::confirmed_post() reads that
+	 * object with get_post() and compares it with the stored row. Core prints the object the query returned, which is that same
+	 * cached object unless a site's filter on the query (for example the_posts) rewrites it. This check does not see such a
+	 * filter's changes.
 	 */
 	private static function fallback_menu_is_readable(): bool {
 		$fallback = \WP_Navigation_Fallback::get_fallback();
