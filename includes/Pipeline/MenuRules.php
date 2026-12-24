@@ -600,7 +600,8 @@ final class MenuRules {
 	 *
 	 * The keys: id, menu (the classic menu's term ID, or 0 when the item belongs to no menu or to more than one), status, title (the
 	 * stored title, raw), parent (parse_parent() of the stored value), order (menu_order), orphaned (bool), post (the WP_Post).
-	 * Null when the ID is not a nav_menu_item.
+	 * Null when the ID is not a nav_menu_item, when the item does not match its stored row, or when the row cannot be read. The item is
+	 * confirmed with FreshPost::confirmed_post() (whole-row check).
 	 *
 	 * @param int $item_id Item post ID.
 	 * @return array{id: int, menu: int, status: string, title: string, parent: int, order: int, orphaned: bool, post: \WP_Post}|null
@@ -617,7 +618,7 @@ final class MenuRules {
 		clean_object_term_cache( array( $item_id ), 'nav_menu_item' );
 		wp_cache_delete( $item_id, 'post_meta' );
 
-		$item = get_post( $item_id );
+		$item = FreshPost::confirmed_post( $item_id, true );
 		if ( ! $item instanceof \WP_Post || 'nav_menu_item' !== $item->post_type ) {
 			return null;
 		}

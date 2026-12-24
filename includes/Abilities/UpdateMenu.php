@@ -408,7 +408,7 @@ final class UpdateMenu extends Ability {
 		}
 
 		if ( array_key_exists( 'item', $input ) ) {
-			$item = get_post( (int) $input['item'] );
+			$item = FreshPost::checked_post( (int) $input['item'] );
 			if ( ! $item instanceof \WP_Post || 'nav_menu_item' !== $item->post_type || ! in_array( (string) $item->post_status, array( 'publish', 'draft' ), true ) ) {
 				return false;
 			}
@@ -1040,7 +1040,7 @@ final class UpdateMenu extends Ability {
 			return self::partial();
 		}
 
-		$post = get_post( $item_id );
+		$post = FreshPost::confirmed_post( $item_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return self::partial();
 		}
