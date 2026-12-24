@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Abilities;
 
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MenuRules;
 
 defined( 'ABSPATH' ) || exit;
@@ -67,13 +68,14 @@ final class MenuReader {
 	}
 
 	/**
-	 * Returns a block navigation post, or null. It must be the post asked for (a read that returns another row is refused), a wp_navigation post in one of BLOCK_STATUSES.
+	 * Returns a block navigation post, or null. It must be the post asked for (a read that returns another row is refused), match its stored row
+	 * (FreshPost::confirmed_post()), and be a wp_navigation post in one of BLOCK_STATUSES.
 	 *
 	 * @param int $id Post ID.
 	 */
 	public static function block_navigation( int $id ): ?\WP_Post {
-		$post = get_post( $id );
-		if ( ! $post instanceof \WP_Post || (int) $post->ID !== $id || 'wp_navigation' !== $post->post_type || ! in_array( $post->post_status, self::BLOCK_STATUSES, true ) ) {
+		$post = FreshPost::confirmed_post( $id );
+		if ( null === $post || 'wp_navigation' !== $post->post_type || ! in_array( $post->post_status, self::BLOCK_STATUSES, true ) ) {
 			return null;
 		}
 
