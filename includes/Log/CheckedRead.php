@@ -1,6 +1,6 @@
 <?php
 /**
- * A checked database read for the change log and the snapshots table.
+ * A checked database read, shared by the reads that must not take a failed read for an empty result.
  *
  * @package Steadhand
  */
@@ -12,8 +12,8 @@ namespace Steadhand\Log;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Runs one prepared read and returns its rows only when the read ran cleanly. The change-log and snapshot reads use it, so a
- * failed read is never taken for an empty or an unrelated result.
+ * Runs one prepared read and returns its rows only when the read ran cleanly. The change-log, snapshot, agent-identity, grant-guard, IP
+ * allowlist and media parent reads use it, so a failed read is never taken for an empty or an unrelated result.
  *
  * The check is needed because $wpdb->query() returns false on paths that set no error: a query filter that blanks the
  * statement, and a connection that is not ready. On those paths the get_* helpers return the rows of an earlier query, or an

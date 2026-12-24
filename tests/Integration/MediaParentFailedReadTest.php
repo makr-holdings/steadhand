@@ -62,8 +62,8 @@ final class MediaParentFailedReadTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * Blanks every read of these parents' rows. query() then returns false and sets no error, and get_row() returns the
-	 * leftover row of the previous query.
+	 * Blanks every read of these parents' rows. query() then returns false, sets no error and leaves the result of the
+	 * previous query in place.
 	 *
 	 * @param int ...$parent_ids Parent IDs.
 	 */
@@ -381,5 +381,67 @@ final class MediaParentFailedReadTest extends MediaToolTestCase {
 		$this->restore_reads();
 
 		$this->assertSame( self::NOT_FOUND, $this->refusal_text( $result ) );
+	}
+
+	/**
+	 * Leaves an empty result in last_result, which is what a read that is not checked would take for "no such parent".
+	 */
+	private function leave_an_empty_result(): void {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A fixture read that leaves an empty result behind.
+		$wpdb->get_results( "SELECT ID FROM $wpdb->posts WHERE 1 = 0" );
+	}
+
+	public function test_a_blanked_parent_read_after_an_empty_result_is_not_taken_for_a_missing_parent(): void {
+		$parents = array(
+			'trashed'         => $this->trashed_post(),
+			'disallowed type' => $this->secret_post(),
+		);
+		foreach ( $parents as $label => $parent ) {
+			$post = $this->attachment( $this->plain( 'application/pdf', $parent ) );
+			$this->forget( $parent );
+
+			$this->leave_an_empty_result();
+			$this->blank_parent_reads( $parent );
+			$permits = MediaReader::parent_permits( $post );
+			$this->restore_reads();
+
+			$this->assertFalse( $permits, "A $label parent whose read is blanked after an empty result must refuse." );
+		}
+	}
+
+	public function test_a_parent_read_on_a_connection_that_is_not_ready_is_not_taken_for_a_missing_parent(): void {
+		global $wpdb;
+
+		$parents = array(
+			'trashed'         => $this->trashed_post(),
+			'disallowed type' => $this->secret_post(),
+		);
+		foreach ( $parents as $label => $parent ) {
+			$post = $this->attachment( $this->plain( 'application/pdf', $parent ) );
+			$this->forget( $parent );
+
+			$this->leave_an_empty_result();
+			$ready = $wpdb->ready;
+			try {
+				$wpdb->ready = false;
+				$permits     = MediaReader::parent_permits( $post );
+			} finally {
+				$wpdb->ready = $ready;
+			}
+
+			$this->assertFalse( $permits, "A $label parent read on a connection that is not ready must refuse." );
+		}
+	}
+
+	public function test_a_cached_object_with_only_the_parent_id_is_not_trusted(): void {
+		$parent = $this->trashed_post();
+		$post   = $this->attachment( $this->plain( 'application/pdf', $parent ) );
+
+		$this->forget( $parent );
+		wp_cache_set( $parent, (object) array( 'ID' => $parent ), 'posts' );
+
+		$this->assertFalse( MediaReader::parent_permits( $post ), 'The stored row of the trashed parent decides.' );
 	}
 }
