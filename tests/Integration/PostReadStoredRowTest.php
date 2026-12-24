@@ -1077,6 +1077,18 @@ final class PostReadStoredRowTest extends MediaToolTestCase {
 		$this->assertNull( $this->readable_post_id( $post ), 'A mismatch whose whole read returns two rows is refused.' );
 	}
 
+	public function test_a_mismatch_with_a_whole_row_read_returning_another_posts_row_is_refused(): void {
+		$this->act_as_agent();
+		$post  = $this->admin_post();
+		$other = $this->admin_post();
+		$this->cache_with_a_modified_date( $post, '1999-01-01 00:00:00' );
+
+		$this->rewrite_statements_containing( self::POST_ROW, $this->whole_row_statement( $other ) );
+		$this->assertNull( $this->readable_post_id( $post ), 'A mismatch whose whole read returns the row of another readable post is refused.' );
+		$this->clear_reads();
+		$this->assertSame( $post, $this->readable_post_id( $post ), 'Control: the stored row is returned on the honest read.' );
+	}
+
 	public function test_the_object_returned_on_a_mismatch_carries_the_stored_values_and_core_types(): void {
 		$this->act_as_agent();
 		$post = $this->admin_post( array( 'post_title' => 'STORED-TITLE' ) );
