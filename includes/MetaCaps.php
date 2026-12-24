@@ -436,9 +436,12 @@ final class MetaCaps {
 		}
 
 		$post = get_post( $post_id );
+		if ( $post instanceof \WP_Post && (int) $post->ID !== $post_id ) {
+			$post = null;
+		}
 
 		if ( 'delete_post' === $cap ) {
-			return self::map_delete( $post instanceof \WP_Post ? $post : null, $caps, Pipeline::current_ability_name(), $user_id );
+			return self::map_delete( $post, $caps, Pipeline::current_ability_name(), $user_id );
 		}
 
 		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status ) {
@@ -549,6 +552,11 @@ final class MetaCaps {
 
 		$post_id = (int) ( $args[0] ?? 0 );
 		$post    = $post_id > 0 ? get_post( $post_id ) : null;
+
+		// A read that returns a row other than the post asked for is refused as do_not_allow: the row cannot be checked.
+		if ( $post_id > 0 && $post instanceof \WP_Post && (int) $post->ID !== $post_id ) {
+			return array( 'do_not_allow' );
+		}
 
 		if ( $post instanceof \WP_Post && 'nav_menu_item' === $post->post_type ) {
 			return array( 'do_not_allow' );

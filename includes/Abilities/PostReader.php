@@ -66,8 +66,8 @@ final class PostReader {
 
 	/**
 	 * The one per-object read check for the post tools (SPEC §14.1). Returns the post only when every rule holds: it
-	 * exists, it is not in the trash, its type is allowed (PostTypes::is_allowed()), and the current user passes
-	 * read_post. Every single-post tool gets its post here, in authorize_object() and in execute(), and list-posts
+	 * exists, it is the post asked for (a read that returns another row is refused), it is not in the trash, its type is
+	 * allowed (PostTypes::is_allowed()), and the current user passes read_post. Every single-post tool gets its post here, in authorize_object() and in execute(), and list-posts
 	 * checks each row here.
 	 *
 	 * The type and trash rules are checked here and not only in MetaCaps. A post type registered with map_meta_cap off
@@ -80,7 +80,7 @@ final class PostReader {
 	 */
 	public static function readable_post( int $post_id ): ?\WP_Post {
 		$post = get_post( $post_id );
-		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status || ! PostTypes::is_allowed( $post->post_type ) ) {
+		if ( ! $post instanceof \WP_Post || (int) $post->ID !== $post_id || 'trash' === $post->post_status || ! PostTypes::is_allowed( $post->post_type ) ) {
 			return null;
 		}
 

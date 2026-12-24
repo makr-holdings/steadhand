@@ -55,7 +55,7 @@ final class FreshPost {
 
 	/**
 	 * Reads a post from the database, not from the object cache. Null when the post cannot be read fresh (the cache is suspended)
-	 * or does not exist. Callers that need the row's trash or type rules check those on the returned post.
+	 * or does not exist. A read that returns a row other than the post asked for is refused. Callers that need the row's trash or type rules check those on the returned post.
 	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Post|null
@@ -67,6 +67,6 @@ final class FreshPost {
 
 		$post = get_post( $post_id );
 
-		return $post instanceof \WP_Post ? $post : null;
+		return $post instanceof \WP_Post && (int) $post->ID === $post_id ? $post : null;
 	}
 }
