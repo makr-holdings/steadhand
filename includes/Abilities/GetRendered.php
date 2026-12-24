@@ -613,6 +613,8 @@ final class GetRendered extends Ability {
 	 * - core/navigation with a ref prints the title of the referenced post. Core checks only that the post is
 	 *   published, so the ref must also be a published wp_navigation post. The legacy navigationMenuId attribute is
 	 *   copied into ref by core, so it gets the same test. Either key must be a JSON integer, or the block is omitted.
+	 *   A core/navigation with neither key and no inner blocks renders the menu WordPress falls back to, so that menu must
+	 *   be confirmed the same way, or the block is omitted (navigation_menus_are_readable()).
 	 * - core/calendar writes the wp_calendar_block_has_published_posts option when that option is missing (a write
 	 *   during rendering). It is omitted at the top level, and inside a wrapper block its render still runs, so
 	 *   pre_update_option_wp_calendar_block_has_published_posts (render_guards()) keeps the option unchanged.
@@ -745,7 +747,7 @@ final class GetRendered extends Ability {
 				return ! empty( $attrs['taxonomy'] ) && ! self::is_allowed_taxonomy_value( $attrs['taxonomy'] );
 
 			case 'core/navigation':
-				return ! self::navigation_menus_are_readable( $attrs );
+				return ! self::navigation_menus_are_readable( $attrs, $block );
 
 			default:
 				return false;
@@ -1046,24 +1048,32 @@ final class GetRendered extends Ability {
 	}
 
 	/**
-	 * Whether every navigation menu a core/navigation block names is a published wp_navigation post. Core reads the
-	 * legacy navigationMenuId attribute as ref, so both keys are checked, and each one that is present must pass. A key
-	 * whose value is not a JSON integer (a string, an array, null) fails, because core would read it some other way.
-	 * With neither key there is no menu to check, and no fallback menu may be created (the filter in render_guards()).
-	 * Each menu is read with FreshPost::confirmed_post( $id, true ), which compares every core column of the cached object with
-	 * its stored row. Core prints the menu's content and title from the cached object with no later check, so a menu whose object
-	 * does not match its row in any of those columns, or whose row cannot be read, fails: a cached object that says published
-	 * cannot make a draft menu render, and a cached object with other content cannot print its text.
+	 * Whether the navigation menu a core/navigation block renders is readable. Core reads the legacy navigationMenuId
+	 * attribute as ref, so both keys are checked, and each one that is present must pass. A key whose value is not a JSON
+	 * integer (a string, an array, null) fails, because core would read it some other way. Each menu is read with
+	 * FreshPost::confirmed_post( $id, true ), which compares every core column of the cached object with its stored row.
+	 * Core prints the menu's content and title from the cached object with no later check, so a menu whose object does not
+	 * match its row in any of those columns, or whose row cannot be read, fails: a cached object that says published cannot
+	 * make a draft menu render, and a cached object with other content cannot print its text.
+	 *
+	 * With neither key, core renders the fallback menu only when the block has no inner blocks: core's
+	 * get_inner_blocks() keeps a block's own inner blocks, and reads the fallback only when there are none
+	 * (wp-includes/blocks/navigation.php). A block with inner blocks is therefore passed as it was. Without inner blocks,
+	 * the fallback menu is checked by fallback_menu_is_readable(). No fallback menu may be created (the filter in
+	 * render_guards()).
 	 *
 	 * @param array<string, mixed> $attrs Block attributes.
+	 * @param array<string, mixed> $block Parsed block, whose innerBlocks decide whether core uses the fallback menu.
 	 */
-	private static function navigation_menus_are_readable( array $attrs ): bool {
+	private static function navigation_menus_are_readable( array $attrs, array $block ): bool {
+		$named = false;
 		foreach ( array( 'ref', 'navigationMenuId' ) as $key ) {
 			if ( ! array_key_exists( $key, $attrs ) ) {
 				continue;
 			}
 
-			$id = $attrs[ $key ];
+			$named = true;
+			$id    = $attrs[ $key ];
 			if ( ! is_int( $id ) || $id < 1 ) {
 				return false;
 			}
@@ -1074,7 +1084,39 @@ final class GetRendered extends Ability {
 			}
 		}
 
-		return true;
+		if ( $named || ! empty( $block['innerBlocks'] ) ) {
+			return true;
+		}
+
+		return self::fallback_menu_is_readable();
+	}
+
+	/**
+	 * Whether the menu core falls back to, for a navigation block that names no menu and has no inner blocks, is readable.
+	 * Core makes the same call (block_core_navigation_get_fallback_blocks() calls WP_Navigation_Fallback::get_fallback()): it
+	 * returns the most recently published wp_navigation post, found by a WP_Query from the query cache and the object cache, and
+	 * creates nothing, because render_guards() sets wp_navigation_should_create_fallback to false while the render runs (this
+	 * check runs only inside that render). The post is then confirmed with FreshPost::confirmed_post( $id, true ), and must be a
+	 * published wp_navigation post, or the block is omitted.
+	 *
+	 * Null means there is no such post. Core then renders its page-list fallback, which has its own guards: the page type
+	 * check in omit_block() and the page query cap (pages_query_args()). No menu is printed in that case, so the block is
+	 * allowed. Within one request, core's call and this one read the same caches, and nothing between them writes to those
+	 * caches, so the post confirmed here is the post core renders.
+	 */
+	private static function fallback_menu_is_readable(): bool {
+		$fallback = \WP_Navigation_Fallback::get_fallback();
+		if ( null === $fallback ) {
+			return true;
+		}
+
+		if ( ! $fallback instanceof \WP_Post ) {
+			return false;
+		}
+
+		$menu = FreshPost::confirmed_post( (int) $fallback->ID, true );
+
+		return $menu instanceof \WP_Post && 'wp_navigation' === $menu->post_type && 'publish' === $menu->post_status;
 	}
 
 	/**
