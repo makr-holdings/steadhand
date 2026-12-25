@@ -28,7 +28,7 @@ defined( 'ABSPATH' ) || exit;
  * - id:       int, the nav_menu_item post ID.
  * - parent:   int, the stored _menu_item_menu_item_parent, read by parse_parent(): 0 at top level, the parent's ID otherwise.
  *             A stored value that is not a whole number is -1, which matches no item, so the rule functions treat that item
- *             as broken.
+ *             as broken. A parent link that cannot be read is -1 too; fresh_state() is null for that item.
  * - order:    int, the stored menu_order. Core never renumbers siblings, so these may have gaps or repeats.
  * - status:   string, publish or draft.
  * - orphaned: bool, whether the item carries core's orphan mark (ORPHANED_META).
@@ -224,7 +224,7 @@ final class MenuRules {
 			update_menu_item_cache( $items );
 		}
 
-		return self::rows( $items );
+		return self::rows( $items, self::stored_parents( $ids ) );
 	}
 
 	/**
@@ -248,15 +248,17 @@ final class MenuRules {
 	/**
 	 * The rows of a list of menu items, in the list's order, as items_raw() documents them.
 	 *
-	 * @param \WP_Post[] $items The items.
+	 * @param \WP_Post[]           $items         The items.
+	 * @param array<int, int>|null $fresh_parents The parent of each item from stored_parents(), for a decision; null for the cached parents.
 	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
 	 */
-	private static function rows( array $items ): array {
+	private static function rows( array $items, ?array $fresh_parents = null ): array {
 		$rows = array();
 		foreach ( $items as $item ) {
+			// A parent link that cannot be read is -1, which matches no item, as a malformed value is. fresh_state() refuses such an item.
 			$rows[] = array(
 				'id'       => (int) $item->ID,
-				'parent'   => self::parent_of( (int) $item->ID ),
+				'parent'   => null === $fresh_parents ? self::cached_parent_of( (int) $item->ID ) : ( $fresh_parents[ (int) $item->ID ] ?? -1 ),
 				'order'    => (int) $item->menu_order,
 				'status'   => (string) $item->post_status,
 				'orphaned' => self::is_orphaned( (int) $item->ID ),
@@ -268,12 +270,98 @@ final class MenuRules {
 	}
 
 	/**
-	 * The stored parent of an item, read by parse_parent().
+	 * The stored parent and orphan mark of an item, from one checked read of its meta rows: the parent link and core's orphan key. The
+	 * parent is parse_parent() of the first parent row by meta ID, as get_post_meta() returns it, and 0 with no row (top level). The
+	 * orphan mark is any row of its key. Null when the read does not run cleanly, so a failed read is never taken for top level or for an
+	 * unmarked item. The read goes to the meta table, not to the meta cache.
+	 *
+	 * @param int $item_id Item post ID.
+	 * @return array{parent: int, orphaned: bool}|null
+	 */
+	private static function fresh_links( int $item_id ): ?array {
+		global $wpdb;
+
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:menu_item_links */ meta_key, meta_value FROM $wpdb->postmeta WHERE post_id = %d AND meta_key IN (%s, %s) ORDER BY meta_id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
+				$item_id,
+				self::PARENT_META,
+				self::ORPHANED_META
+			)
+		);
+		if ( null === $rows ) {
+			return null;
+		}
+
+		$parent   = null;
+		$orphaned = false;
+		foreach ( $rows as $row ) {
+			if ( self::ORPHANED_META === ( $row['meta_key'] ?? '' ) ) {
+				$orphaned = true;
+			} elseif ( null === $parent ) {
+				$parent = self::parse_parent( $row['meta_value'] ?? null );
+			}
+		}
+
+		return array(
+			'parent'   => $parent ?? 0,
+			'orphaned' => $orphaned,
+		);
+	}
+
+	/**
+	 * The stored parent of an item from the post meta cache (get_post_meta()), for the rows of items_raw(), which decides nothing and
+	 * reads through the cache on purpose. The decisions use stored_parents() or fresh_links().
 	 *
 	 * @param int $item_id Item post ID.
 	 */
-	private static function parent_of( int $item_id ): int {
+	private static function cached_parent_of( int $item_id ): int {
 		return self::parse_parent( get_post_meta( $item_id, self::PARENT_META, true ) );
+	}
+
+	/**
+	 * The parent links of several items from one checked read of their parent rows, for the rows that a decision uses (items_fresh()).
+	 * One query, however many items there are. An item with no row is top level (0). When the read does not run cleanly every item is
+	 * -1, which matches no item, so no item is taken for top level.
+	 *
+	 * @param int[] $item_ids Item post IDs.
+	 * @return array<int, int> The parent of each item ID.
+	 */
+	private static function stored_parents( array $item_ids ): array {
+		global $wpdb;
+
+		$item_ids = array_values( array_unique( array_map( 'intval', $item_ids ) ) );
+		if ( array() === $item_ids ) {
+			return array();
+		}
+
+		$placeholders = implode( ',', array_fill( 0, count( $item_ids ), '%d' ) );
+		$args         = array_merge( array( self::PARENT_META ), $item_ids );
+		$rows         = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:menu_links */ post_id, meta_value FROM $wpdb->postmeta WHERE meta_key = %s AND post_id IN ($placeholders) ORDER BY meta_id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; the placeholders are %d.
+				$args
+			)
+		);
+		if ( null === $rows ) {
+			return array_fill_keys( $item_ids, -1 );
+		}
+
+		$parents = array();
+		foreach ( $rows as $row ) {
+			$id = (int) ( $row['post_id'] ?? 0 );
+			// The first row by meta ID, as get_post_meta() gives it.
+			if ( ! array_key_exists( $id, $parents ) ) {
+				$parents[ $id ] = self::parse_parent( $row['meta_value'] ?? null );
+			}
+		}
+
+		$result = array();
+		foreach ( $item_ids as $id ) {
+			$result[ $id ] = $parents[ $id ] ?? 0;
+		}
+
+		return $result;
 	}
 
 	/**
@@ -403,7 +491,7 @@ final class MenuRules {
 	/**
 	 * Whether an item is in a menu, by a checked read of its nav_menu terms. A read that does not run cleanly is taken as "in the menu",
 	 * so the child cannot be ruled out (fail closed). It reads the tables, so a filter on the term read does not change the answer.
-	 * Used by visible_child(); in_menu(), the read through core, has no caller in the plugin now.
+	 * Used by visible_child().
 	 *
 	 * @param int $item_id The item's ID.
 	 * @param int $menu_id The menu's term ID.
@@ -431,23 +519,11 @@ final class MenuRules {
 	}
 
 	/**
-	 * Whether an item is in a menu, by its nav_menu terms read now. Call it after fresh_state() for the item, which clears the item's
-	 * cached terms. An item in no menu, or only in other menus, is not in this one.
-	 *
-	 * @param int $item_id The item's ID.
-	 * @param int $menu_id The menu's term ID.
-	 */
-	public static function in_menu( int $item_id, int $menu_id ): bool {
-		$terms = wp_get_object_terms( $item_id, 'nav_menu', array( 'fields' => 'ids' ) );
-
-		return ! is_wp_error( $terms ) && in_array( $menu_id, array_map( 'intval', $terms ), true );
-	}
-
-	/**
 	 * Whether an item has a visible child. The candidates are the published children from a fresh query (fresh_published_child_ids())
-	 * and the children the rows call published; each candidate is decided by visible_child(). At the cap, the answer is true. This is
-	 * the one rule the hide check (UpdateMenu) and the writer's tree check (MenuWriter) both use. A child that cannot be confirmed counts as
-	 * visible (visible_child()), so the answer is true for it.
+	 * and the children the rows call published; each candidate is decided by visible_child(). At the cap, the answer is true, and so
+	 * is the answer when the child query cannot be read (fresh_published_child_ids() is null). This is the one rule the hide check
+	 * (UpdateMenu) and the writer's tree check (MenuWriter) both use. A child that cannot be confirmed counts as visible
+	 * (visible_child()), so the answer is true for it.
 	 *
 	 * @param array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}> $rows    Rows from items_raw() or items_fresh().
 	 * @param int                                                                                                 $item_id The item's ID.
@@ -456,8 +532,8 @@ final class MenuRules {
 	public static function has_visible_child( array $rows, int $item_id, int $menu_id ): bool {
 		$published = self::fresh_published_child_ids( $item_id );
 
-		// At the cap the menu cannot be checked in full, so the hide is refused (fail closed).
-		if ( count( $published ) >= self::MAX_ITEMS + 1 ) {
+		// A child query that cannot be read, and the cap, where the menu cannot be checked in full: the hide is refused (fail closed).
+		if ( null === $published || count( $published ) >= self::MAX_ITEMS + 1 ) {
 			return true;
 		}
 
@@ -480,41 +556,38 @@ final class MenuRules {
 	}
 
 	/**
-	 * The IDs of the published nav_menu_item posts whose stored parent link is this item. The query does not read the query cache
-	 * (cache_results false), so a child moved under this item behind the object cache, or published behind it, is found too. The
-	 * rows from items_raw() find children through cached parent links and cached post objects, so they can miss such a child; the rows from
-	 * items_fresh() do not depend on those caches.
-	 * Each returned ID is only a candidate: has_visible_child() decides it with visible_child(). Returns at most MAX_ITEMS + 1 IDs. Read-only.
+	 * The IDs of the published nav_menu_item posts whose stored parent link is this item, from a checked read of the posts table
+	 * joined to their parent meta rows. The read is not cached, so a child moved under this item behind the object cache, or published
+	 * behind it, is found too. The rows from items_raw() find children through cached parent links and cached post objects, so they can
+	 * miss such a child; the rows from items_fresh() do not depend on those caches.
+	 * Each returned ID is only a candidate: has_visible_child() decides it with visible_child(). Returns at most MAX_ITEMS + 1 IDs, in ID
+	 * order. Null when the read does not run cleanly, so a failed read is never taken for "no children". Read-only.
 	 *
 	 * @param int $item_id The parent item's ID.
-	 * @return int[]
+	 * @return int[]|null
 	 */
-	public static function fresh_published_child_ids( int $item_id ): array {
+	public static function fresh_published_child_ids( int $item_id ): ?array {
 		if ( $item_id < 1 ) {
 			return array();
 		}
 
-		// suppress_filters is not set: get_posts() defaults it to true, as query_args() relies on for items_raw(). Setting it explicitly is
-		// prohibited by the Plugin Check rules.
-		$ids = get_posts(
-			array(
-				'post_type'              => 'nav_menu_item',
-				'post_status'            => 'publish',
-				'meta_key'               => self::PARENT_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- One lookup of the children of one item.
-				'meta_value'             => (string) $item_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The same lookup.
-				'fields'                 => 'ids',
-				'posts_per_page'         => self::MAX_ITEMS + 1,
-				'orderby'                => 'ID',
-				'order'                  => 'ASC',
-				'cache_results'          => false,
-				'update_post_meta_cache' => false,
-				'update_post_term_cache' => false,
-				'no_found_rows'          => true,
-				'ignore_sticky_posts'    => true,
+		global $wpdb;
+
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:menu_children */ DISTINCT p.ID FROM $wpdb->posts p INNER JOIN $wpdb->postmeta pm ON pm.post_id = p.ID WHERE pm.meta_key = %s AND pm.meta_value = %s AND p.post_type = %s AND p.post_status = %s ORDER BY p.ID ASC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names.
+				self::PARENT_META,
+				(string) $item_id,
+				'nav_menu_item',
+				'publish',
+				self::MAX_ITEMS + 1
 			)
 		);
+		if ( null === $rows ) {
+			return null;
+		}
 
-		return array_values( array_map( 'intval', $ids ) );
+		return array_values( array_map( static fn( array $row ): int => (int) ( $row['ID'] ?? 0 ), $rows ) );
 	}
 
 	/**
@@ -678,8 +751,8 @@ final class MenuRules {
 	 *
 	 * The keys: id, menu (the classic menu's term ID, or 0 when the item belongs to no menu or to more than one), status, title (the
 	 * stored title, raw), parent (parse_parent() of the stored value), order (menu_order), orphaned (bool), post (the WP_Post).
-	 * Null when the ID is not a nav_menu_item, when the item does not match its stored row, or when the row cannot be read. The item is
-	 * confirmed with FreshPost::confirmed_post() (whole-row check).
+	 * Null when the ID is not a nav_menu_item, when the item does not match its stored row, when the row cannot be read, or when the
+	 * parent link or orphan mark cannot be read (fresh_links()). The item is confirmed with FreshPost::confirmed_post() (whole-row check).
 	 *
 	 * @param int $item_id Item post ID.
 	 * @return array{id: int, menu: int, status: string, title: string, parent: int, order: int, orphaned: bool, post: \WP_Post}|null
@@ -701,6 +774,11 @@ final class MenuRules {
 			return null;
 		}
 
+		$links = self::fresh_links( $item_id );
+		if ( null === $links ) {
+			return null;
+		}
+
 		$menu = self::menu_of( $item );
 		wp_cache_delete( $item_id, 'post_meta' );
 
@@ -709,9 +787,9 @@ final class MenuRules {
 			'menu'     => null === $menu ? 0 : (int) $menu->term_id,
 			'status'   => (string) $item->post_status,
 			'title'    => (string) $item->post_title,
-			'parent'   => self::parent_of( $item_id ),
+			'parent'   => $links['parent'],
 			'order'    => (int) $item->menu_order,
-			'orphaned' => self::is_orphaned( $item_id ),
+			'orphaned' => $links['orphaned'],
 			'post'     => $item,
 		);
 	}

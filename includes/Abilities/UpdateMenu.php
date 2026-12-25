@@ -1059,7 +1059,21 @@ final class UpdateMenu extends Ability {
 	 * @return array{item: \WP_Post}|\WP_Error
 	 */
 	private function item_after( int $item_id ): array|\WP_Error {
-		return $this->read_back( $item_id, (int) ( MenuRules::fresh_state( $item_id )['menu'] ?? 0 ) );
+		$after = $this->read_back( $item_id, (int) ( MenuRules::fresh_state( $item_id )['menu'] ?? 0 ) );
+
+		return is_wp_error( $after ) ? self::unchanged_partial() : $after;
+	}
+
+	/**
+	 * The failure for a call that changed nothing, whose item could not be read back. Nothing was written by the call, so the text
+	 * does not say that the item was changed.
+	 */
+	private static function unchanged_partial(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_update_partial',
+			__( 'The menu item could not be read back, so Steadhand cannot confirm its state. This call made no change. Call steadhand/get-menu to check the menu before you continue.', 'steadhand' ),
+			array( 'status' => 500 )
+		);
 	}
 
 	/**
@@ -1543,7 +1557,8 @@ final class UpdateMenu extends Ability {
 			return false;
 		}
 
-		// PostReader::readable_post() reads through the cache, so the linked post is made fresh first. A failed refresh is not publishable.
+		// PostReader::readable_post() reads the post through the cache and confirms it against its stored row (FreshPost::checked_post()),
+		// so the linked post is made fresh first. A failed refresh is not publishable.
 		if ( ! FreshPost::refresh( array( $object ) ) ) {
 			return false;
 		}

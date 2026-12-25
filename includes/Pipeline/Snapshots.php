@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace Steadhand\Pipeline;
 
+use Steadhand\Log\CheckedRead;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -58,7 +60,8 @@ final class Snapshots {
 
 		self::open_capture( $post_id );
 
-		$post = get_post( $post_id );
+		// The post is confirmed against its stored row: a cached object that differs from it cannot name the text to snapshot.
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return 0;
 		}
@@ -172,7 +175,7 @@ final class Snapshots {
 		}
 
 		// The before-revision may have been removed by core during the save, so it is looked up again.
-		$before = get_post( $before_id );
+		$before = FreshPost::confirmed_post( $before_id, true );
 		if ( ! $before instanceof \WP_Post || 'revision' !== $before->post_type || (int) $before->post_parent !== $post_id || wp_is_post_autosave( $before ) ) {
 			return 0;
 		}
@@ -255,16 +258,24 @@ final class Snapshots {
 	 * @return \WP_Post|null The revision, or null when there is none.
 	 */
 	private static function newest_revision( \WP_Post $post ): ?\WP_Post {
-		$revisions = wp_get_post_revisions(
-			$post->ID,
-			array(
-				'posts_per_page' => self::LOOKUP_LIMIT,
-				'check_enabled'  => false,
-			)
-		);
+		global $wpdb;
 
-		foreach ( $revisions as $revision ) {
-			if ( ! $revision instanceof \WP_Post || 'revision' !== $revision->post_type || wp_is_post_autosave( $revision ) ) {
+		// The IDs come from a checked read, so a failed listing is null and never an empty list. Each revision is then confirmed against
+		// its stored row. Both a failed listing and a failed confirmation give null, and the callers return 0, so nothing is named.
+		$rows = CheckedRead::rows(
+			$wpdb->prepare( "SELECT /* steadhand:snapshot_revisions */ ID FROM $wpdb->posts WHERE post_type = %s AND post_parent = %d ORDER BY ID DESC LIMIT %d", 'revision', $post->ID, self::LOOKUP_LIMIT ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is core's; every value is bound by prepare().
+		);
+		if ( null === $rows ) {
+			return null;
+		}
+
+		foreach ( $rows as $row ) {
+			$revision = FreshPost::confirmed_post( (int) $row['ID'], true );
+			if ( null === $revision ) {
+				return null;
+			}
+
+			if ( 'revision' !== $revision->post_type || wp_is_post_autosave( $revision ) ) {
 				continue;
 			}
 

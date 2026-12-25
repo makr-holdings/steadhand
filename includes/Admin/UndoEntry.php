@@ -276,7 +276,7 @@ final class UndoEntry extends Ability implements AdminAction {
 		}
 
 		// The post's status must be one the agent path edits (UpdatePost::authorize_object), so a post in another status is not changed.
-		$post = get_post( (int) $row['object_id'] );
+		$post = FreshPost::confirmed_post( (int) $row['object_id'], true );
 		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status || ! PostTypes::is_allowed( (string) $post->post_type ) || ! current_user_can( 'edit_post', $post->ID ) || ! in_array( (string) $post->post_status, PostFields::EDITABLE_STATUSES, true ) ) {
 			return $this->forbidden();
 		}
@@ -319,9 +319,10 @@ final class UndoEntry extends Ability implements AdminAction {
 	 * @return bool|\WP_Error
 	 */
 	private function text_decision( array $row, \WP_Post $post ): bool|\WP_Error {
-		$before = get_post( (int) $row['snapshot_id'] );
-		$after  = get_post( (int) $row['after_snapshot_id'] );
-		if ( ! UndoRules::is_revision_of( $before, $post->ID ) || ! UndoRules::is_revision_of( $after, $post->ID ) ) {
+		// Both revisions are confirmed against their stored rows and must be revisions of this post (UndoRules::saved_revision()).
+		$before = UndoRules::saved_revision( (int) $row['snapshot_id'], $post->ID );
+		$after  = UndoRules::saved_revision( (int) $row['after_snapshot_id'], $post->ID );
+		if ( null === $before || null === $after ) {
 			return $this->no_saved_state();
 		}
 
@@ -371,7 +372,7 @@ final class UndoEntry extends Ability implements AdminAction {
 		// count and the uniqueness of the IDs are already checked by UndoRules::valid_state().
 		foreach ( $states['before']['term_ids'] as $term_id ) {
 			$term = get_term( (int) $term_id, $taxonomy );
-			if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy ) {
+			if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy || (int) $term->term_id !== (int) $term_id ) {
 				return $this->restore_blocked();
 			}
 		}
@@ -418,7 +419,7 @@ final class UndoEntry extends Ability implements AdminAction {
 			return true;
 		}
 
-		$image = get_post( $before );
+		$image = FreshPost::confirmed_post( $before, true );
 		if ( ! $image instanceof \WP_Post || 'attachment' !== $image->post_type || 'trash' === $image->post_status || ! wp_attachment_is_image( $image ) ) {
 			return $this->restore_blocked();
 		}
@@ -436,9 +437,9 @@ final class UndoEntry extends Ability implements AdminAction {
 	 */
 	private function restore_text( int $entry_id, array $row ): array|\WP_Error {
 		$post_id = (int) $row['object_id'];
-		$before  = get_post( (int) $row['snapshot_id'] );
-		$after   = get_post( (int) $row['after_snapshot_id'] );
-		if ( ! $before instanceof \WP_Post || ! $after instanceof \WP_Post ) {
+		$before  = UndoRules::saved_revision( (int) $row['snapshot_id'], $post_id );
+		$after   = UndoRules::saved_revision( (int) $row['after_snapshot_id'], $post_id );
+		if ( null === $before || null === $after ) {
 			return $this->no_saved_state();
 		}
 

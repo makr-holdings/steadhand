@@ -526,8 +526,10 @@ final class MetaCaps {
 			return $caps;
 		}
 
-		$term = get_term( (int) ( $args[0] ?? 0 ) );
-		if ( ! $term instanceof \WP_Term || 'nav_menu' !== $term->taxonomy ) {
+		$term_id = (int) ( $args[0] ?? 0 );
+		$term    = get_term( $term_id );
+		// The term must be the menu asked for: the same ID, and a nav_menu term. A cached object for another term keeps core's answer.
+		if ( ! $term instanceof \WP_Term || 'nav_menu' !== $term->taxonomy || (int) $term->term_id !== $term_id ) {
 			return $caps;
 		}
 
@@ -586,11 +588,24 @@ final class MetaCaps {
 
 		$comment_id = (int) ( $args[0] ?? 0 );
 		$comment    = $comment_id > 0 ? get_comment( $comment_id ) : null;
+
+		// A read that returns a comment other than the one asked for is refused as do_not_allow: the comment cannot be checked.
+		if ( $comment instanceof \WP_Comment && (int) $comment->comment_ID !== $comment_id ) {
+			return array( 'do_not_allow' );
+		}
+
 		if ( ! $comment instanceof \WP_Comment ) {
 			return $caps;
 		}
 
-		$post = get_post( (int) $comment->comment_post_ID );
+		$post_id = (int) $comment->comment_post_ID;
+		$post    = get_post( $post_id );
+
+		// The same for the comment's post: a post other than the one the comment belongs to is refused.
+		if ( $post instanceof \WP_Post && (int) $post->ID !== $post_id ) {
+			return array( 'do_not_allow' );
+		}
+
 		if ( $post instanceof \WP_Post && 'nav_menu_item' === $post->post_type ) {
 			return array( 'do_not_allow' );
 		}

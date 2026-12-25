@@ -257,9 +257,9 @@ final class MenuWriter {
 				$menu_id,
 				null === $back
 					/* translators: %d: the new menu item's ID. */
-					? sprintf( __( 'Menu item %d was created and published, but its parent item was hidden at the same time, so Steadhand put the new item back to hidden.', 'steadhand' ), $id )
+					? sprintf( __( 'Menu item %d was created and published, but its parent item was hidden at the same time, or could not be read, so Steadhand put the new item back to hidden.', 'steadhand' ), $id )
 					/* translators: %d: the new menu item's ID. */
-					: sprintf( __( 'Menu item %d was created and published under a parent item that was hidden at the same time, and Steadhand could not put it back to hidden.', 'steadhand' ), $id )
+					: sprintf( __( 'Menu item %d was created and published under a parent item that was hidden at the same time, or could not be read, and Steadhand could not put it back to hidden.', 'steadhand' ), $id )
 			);
 		}
 
@@ -556,7 +556,7 @@ final class MenuWriter {
 		if ( 'publish' === $now['status'] && ! self::parent_is_visible( $now, $menu_id ) ) {
 			if ( $old_parent === $parent_id ) {
 				// The parent was visible when the plan was made and was hidden in the gap. Nothing here moved it, so the item stays where it is.
-				return self::tree_partial( __( 'The menu item is visible under its parent item, which was hidden at the same time, and Steadhand did not move it. Check the menu with steadhand/get-menu, and hide the item with op hide.', 'steadhand' ) );
+				return self::tree_partial( __( 'The menu item is visible under its parent item, which was hidden at the same time, or could not be read, and Steadhand did not move it. Check the menu with steadhand/get-menu, and hide the item with op hide.', 'steadhand' ) );
 			}
 
 			update_post_meta( $item_id, MenuRules::PARENT_META, (string) $old_parent );
@@ -564,15 +564,15 @@ final class MenuWriter {
 			// The put-back, then one correction: the old parent must be visible (or the top level), or the item is hidden instead.
 			$back = MenuRules::fresh_state( $item_id );
 			if ( null !== $back && self::parent_is_visible( $back, $menu_id ) ) {
-				return self::tree_partial( __( 'The menu item was moved, but its new parent item was hidden at the same time, so Steadhand moved it back under its previous parent. The order of the menu may also have changed. Check the menu with steadhand/get-menu, and fix the order in Appearance > Menus if it is wrong.', 'steadhand' ) );
+				return self::tree_partial( __( 'The menu item was moved, but its new parent item was hidden at the same time, or could not be read, so Steadhand moved it back under its previous parent. The order of the menu may also have changed. Check the menu with steadhand/get-menu, and fix the order in Appearance > Menus if it is wrong.', 'steadhand' ) );
 			}
 
 			if ( null === $back ) {
-				return self::tree_partial( __( 'The menu item was moved, but its new parent item was hidden at the same time, and Steadhand could not check the menu afterwards. Check the menu with steadhand/get-menu.', 'steadhand' ) );
+				return self::tree_partial( __( 'The menu item was moved, but its new parent item was hidden at the same time, or could not be read, and Steadhand could not check the menu afterwards. Check the menu with steadhand/get-menu.', 'steadhand' ) );
 			}
 
 			if ( self::has_visible_child( $item_id, $menu ) ) {
-				return self::tree_partial( __( 'The menu item was moved under a parent item that is hidden now, and Steadhand moved it back, but the old parent is hidden too. Steadhand did not hide the item, because it has visible children, or children that could not be ruled out. The item may be visible under a hidden parent. Check the menu with steadhand/get-menu.', 'steadhand' ) );
+				return self::tree_partial( __( 'The menu item was moved under a parent item that is hidden now or could not be read, and Steadhand moved it back, but the old parent is hidden too, or could not be read. Steadhand did not hide the item, because it has visible children, or children that could not be ruled out. The item may be visible under a hidden parent. Check the menu with steadhand/get-menu.', 'steadhand' ) );
 			}
 
 			$hidden = self::write_status( $back, 'draft' );
@@ -580,8 +580,8 @@ final class MenuWriter {
 
 			return self::tree_partial(
 				null === $hidden
-					? __( 'The menu item was moved, but its new parent item was hidden at the same time. Its old parent is hidden too, so Steadhand hid the moved item instead. Show the parent first, then show the item with op show. Check the menu with steadhand/get-menu.', 'steadhand' )
-					: __( 'The menu item was moved, but its new parent item was hidden at the same time, and Steadhand could neither move it back nor hide it, so it may be visible under a hidden parent. Check the menu with steadhand/get-menu.', 'steadhand' )
+					? __( 'The menu item was moved, but its new parent item was hidden at the same time, or could not be read. Its old parent is hidden too, or could not be read, so Steadhand hid the moved item instead. Show the parent first, then show the item with op show. Check the menu with steadhand/get-menu.', 'steadhand' )
+					: __( 'The menu item was moved, but its new parent item was hidden at the same time, or could not be read, and Steadhand could neither move it back nor hide it, so it may be visible under a hidden parent. Check the menu with steadhand/get-menu.', 'steadhand' )
 			);
 		}
 
@@ -1276,28 +1276,28 @@ final class MenuWriter {
 	 * The text for a show put-back that did not work, where the item is still visible under its hidden parent.
 	 */
 	private static function show_stuck(): string {
-		return __( 'The item was shown, but its parent item was hidden at the same time, and Steadhand could not hide it again, so the item may be visible under a hidden parent. Check the menu with steadhand/get-menu, and hide the item with op hide.', 'steadhand' );
+		return __( 'The item was shown, but its parent item was hidden at the same time, or could not be read, and Steadhand could not hide it again, so the item may be visible under a hidden parent. Check the menu with steadhand/get-menu, and hide the item with op hide.', 'steadhand' );
 	}
 
 	/**
 	 * The text for a show put-back that worked: the item is hidden again.
 	 */
 	private static function show_put_back(): string {
-		return __( 'The item was shown, but its parent item was hidden at the same time, so Steadhand hid it again. Show the parent first, then show this item. Nothing else was changed.', 'steadhand' );
+		return __( 'The item was shown, but its parent item was hidden at the same time, or could not be read, so Steadhand hid it again. Show the parent first, then show this item. Nothing else was changed.', 'steadhand' );
 	}
 
 	/**
 	 * The text for a show put-back that hid the item, but whose text check failed. The hide record is stored, so show can bring it back.
 	 */
 	private static function show_half_text(): string {
-		return __( 'The item was shown, but its parent item was hidden at the same time, and Steadhand hid it again. Another change altered its text during that save, so the hide did not complete cleanly. The item IS hidden, and it can be shown again with op show once its parent is visible. Check it with steadhand/get-menu.', 'steadhand' );
+		return __( 'The item was shown, but its parent item was hidden at the same time, or could not be read, and Steadhand hid it again. Another change altered its text during that save, so the hide did not complete cleanly. The item IS hidden, and it can be shown again with op show once its parent is visible. Check it with steadhand/get-menu.', 'steadhand' );
 	}
 
 	/**
 	 * The text for a show put-back that hid the item, but did not store the record that lets show bring it back.
 	 */
 	private static function show_half_record(): string {
-		return __( 'The item was shown, but its parent item was hidden at the same time, and Steadhand hid it again without storing the record it needs to show the item later, so op show will refuse it. The item IS hidden. An administrator can publish it in Appearance > Menus.', 'steadhand' );
+		return __( 'The item was shown, but its parent item was hidden at the same time, or could not be read, and Steadhand hid it again without storing the record it needs to show the item later, so op show will refuse it. The item IS hidden. An administrator can publish it in Appearance > Menus.', 'steadhand' );
 	}
 
 	/**
@@ -1325,13 +1325,13 @@ final class MenuWriter {
 	 * The text for a hide put-back whose item stayed hidden because its own parent is hidden.
 	 */
 	private static function hide_parent_hidden(): string {
-		return __( 'The item was hidden, but a visible child item was found under it at the same time, or one that could not be ruled out. Steadhand tried to show it again, but its parent item is hidden, so the item stayed hidden. Show the parent first. The child item may show at the top level until then. Check the menu with steadhand/get-menu.', 'steadhand' );
+		return __( 'The item was hidden, but a visible child item was found under it at the same time, or one that could not be ruled out. Steadhand tried to show it again, but its parent item is hidden or could not be read, so the item stayed hidden. Show the parent first. The child item may show at the top level until then. Check the menu with steadhand/get-menu.', 'steadhand' );
 	}
 
 	/**
 	 * The text for a hide put-back that showed the item under a hidden parent, and could not hide it again.
 	 */
 	private static function hide_parent_stuck(): string {
-		return __( 'The item was hidden, but a visible child item was found under it at the same time, or one that could not be ruled out. Steadhand showed it again, but its parent item is hidden, and it could not hide it again, so the item is visible under a hidden parent. Check the menu with steadhand/get-menu, and hide the item in Appearance > Menus.', 'steadhand' );
+		return __( 'The item was hidden, but a visible child item was found under it at the same time, or one that could not be ruled out. Steadhand showed it again, but its parent item is hidden or could not be read, and it could not hide it again, so the item is visible under a hidden parent. Check the menu with steadhand/get-menu, and hide the item in Appearance > Menus.', 'steadhand' );
 	}
 }
