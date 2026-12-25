@@ -14,6 +14,7 @@ use Steadhand\Abilities\UndoRules;
 use Steadhand\Agents;
 use Steadhand\Log\DbLogger;
 use Steadhand\Log\Schema;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\OptionRules;
 
 defined( 'ABSPATH' ) || exit;
@@ -197,11 +198,11 @@ final class LogScreen {
 		foreach ( $ids as $user_id ) {
 			$user = get_userdata( $user_id );
 
-			$options[ (string) $user_id ] = $user instanceof \WP_User
+			$options[ (string) $user_id ] = $user instanceof \WP_User && (int) $user->ID === $user_id
 				? $user->user_login
 				: sprintf(
-					/* translators: %d: ID of a user that no longer exists. */
-					__( 'User #%d (deleted)', 'steadhand' ),
+					/* translators: %d: ID of a user that is deleted, or whose record could not be read. */
+					__( 'User #%d (not available)', 'steadhand' ),
 					$user_id
 				);
 		}
@@ -377,9 +378,9 @@ final class LogScreen {
 		$created = (string) $row['created_at'];
 		$user_id = (int) $row['user_id'];
 		$user    = get_userdata( $user_id );
-		$login   = $user instanceof \WP_User ? $user->user_login : sprintf(
-			/* translators: %d: ID of a user that no longer exists. */
-			__( 'User #%d (deleted)', 'steadhand' ),
+		$login   = $user instanceof \WP_User && (int) $user->ID === $user_id ? $user->user_login : sprintf(
+			/* translators: %d: ID of a user that is deleted, or whose record could not be read. */
+			__( 'User #%d (not available)', 'steadhand' ),
 			$user_id
 		);
 
@@ -716,11 +717,11 @@ final class LogScreen {
 	 */
 	private function agent_name( int $user_id, string $label ): string {
 		$user = get_userdata( $user_id );
-		$name = $user instanceof \WP_User
+		$name = $user instanceof \WP_User && (int) $user->ID === $user_id
 			? $user->user_login
 			: sprintf(
-				/* translators: %d: ID of a user that no longer exists. */
-				__( 'User #%d (deleted)', 'steadhand' ),
+				/* translators: %d: ID of a user that is deleted, or whose record could not be read. */
+				__( 'User #%d (not available)', 'steadhand' ),
 				$user_id
 			);
 
@@ -780,7 +781,15 @@ final class LogScreen {
 			return true;
 		}
 
-		if ( ! get_post( $object_id ) instanceof \WP_Post ) {
+		// The post must be the one the entry names. A cached object that differs from its stored row is read from the row (checked_post()),
+		// so a stale cache does not hide the entry; a read that returns another post, or a row that cannot be read, is not shown.
+		if ( null === FreshPost::checked_post( $object_id, true ) ) {
+			return false;
+		}
+
+		// current_user_can() reads the cached object, so its author, status, type and parent must be confirmed against the stored row
+		// first (the light check). A cached object that differs in them is not the post the capability is about: the entry is hidden.
+		if ( null === FreshPost::confirmed_post( $object_id ) ) {
 			return false;
 		}
 

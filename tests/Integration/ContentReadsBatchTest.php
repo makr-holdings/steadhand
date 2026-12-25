@@ -466,7 +466,22 @@ final class ContentReadsBatchTest extends PostWriteTestCase {
 		$this->act_as_agent();
 		$post = $this->draft( 'Batch update target' );
 
-		$this->fail_the_read_back_of( UpdatePost::class, 'execute' );
+		// Only the reads after the write are made to fail: the stored row read before the write is confirmed, and a row that
+		// cannot be confirmed before the write is refused, not changed (see test_an_update_whose_stored_row_cannot_be_read...).
+		$seen = 0;
+		$hook = static function ( $query ) use ( &$seen ): string {
+			$query = (string) $query;
+			if ( ! str_contains( $query, self::POST_ROW ) || ! self::called_from( UpdatePost::class, 'execute' ) ) {
+				return $query;
+			}
+
+			++$seen;
+
+			return $seen > 1 ? '' : $query;
+		};
+		add_filter( 'query', $hook );
+		$this->fault_hooks[] = $hook;
+
 		$args   = array(
 			'id'    => $post,
 			'title' => 'Batch updated title',

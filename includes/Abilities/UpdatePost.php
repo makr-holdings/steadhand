@@ -359,6 +359,17 @@ final class UpdatePost extends Ability {
 		$changes  = $this->changes( $input );
 		$metadata = $this->sets_metadata( $input );
 
+		// A stored row that cannot be confirmed decides nothing: the call is refused here and no revision is saved. Null is never
+		// read as "nothing to change".
+		if ( null === $changes ) {
+			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, PostReader::not_found(), false );
+
+			return array(
+				'id'       => 0,
+				'undoable' => false,
+			);
+		}
+
 		if ( array() === $changes ) {
 			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, false );
 
@@ -369,9 +380,10 @@ final class UpdatePost extends Ability {
 		}
 
 		// The post is checked again on the fresh copy before any revision is saved. A call that no longer passes the object check
-		// saves nothing, and so does a post that cannot be made fresh (see FreshPost).
+		// saves nothing, and so does a post that cannot be made fresh (see FreshPost). The refusal is recorded, not null: a read
+		// that failed here must not let execute() authorize again, see no refusal, and write.
 		if ( ! $fresh || ! $this->authorize_object( $input ) ) {
-			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, false );
+			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, PostReader::not_found(), false );
 
 			return array(
 				'id'       => 0,
@@ -379,7 +391,19 @@ final class UpdatePost extends Ability {
 			);
 		}
 
-		$refusal = self::refuse_before_write( $post_id );
+		// The stored row is confirmed once. The template check and the revision check use that same post, so the revision check
+		// cannot fail on a second read and be taken for a site that keeps too few revisions.
+		$post = FreshPost::confirmed_post( $post_id );
+		if ( null === $post ) {
+			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, PostReader::not_found(), false );
+
+			return array(
+				'id'       => 0,
+				'undoable' => false,
+			);
+		}
+
+		$refusal = self::refusal_for( $post );
 		if ( null !== $refusal ) {
 			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, $refusal, false );
 
@@ -389,7 +413,7 @@ final class UpdatePost extends Ability {
 			);
 		}
 
-		if ( ! self::keeps_enough_revisions( $post_id ) ) {
+		if ( ! self::keeps_for( $post ) ) {
 			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, true );
 
 			return array(
@@ -470,9 +494,18 @@ final class UpdatePost extends Ability {
 			return PostReader::not_found();
 		}
 
-		$before   = get_post( $post_id );
-		$stored   = $this->resaved_values( $before );
-		$changes  = $this->changes( $input );
+		// The stored row, confirmed: the values it compares and reports are the ones WordPress holds. A row that cannot be confirmed is refused.
+		$before = FreshPost::confirmed_post( $post_id, true );
+		if ( null === $before ) {
+			return PostReader::not_found();
+		}
+
+		$stored  = $this->resaved_values( $before );
+		$changes = $this->changes( $input, $before );
+		if ( null === $changes ) {
+			return PostReader::not_found();
+		}
+
 		$changed  = array() !== $changes;
 		$differs  = false;
 		$warnings = array();
@@ -710,8 +743,20 @@ final class UpdatePost extends Ability {
 	 * @return \WP_Error|null
 	 */
 	public static function refuse_before_write( int $post_id ): ?\WP_Error {
-		$post = get_post( $post_id );
-		if ( $post instanceof \WP_Post && self::template_unavailable( $post ) ) {
+		// A post that cannot be confirmed against its stored row is refused: the template it has is not known.
+		$post = FreshPost::confirmed_post( $post_id );
+
+		return null === $post ? PostReader::not_found() : self::refusal_for( $post );
+	}
+
+	/**
+	 * The refusal for a confirmed post, or null when the call may be made. See refuse_before_write().
+	 *
+	 * @param \WP_Post $post The post, confirmed against its stored row.
+	 * @return \WP_Error|null
+	 */
+	private static function refusal_for( \WP_Post $post ): ?\WP_Error {
+		if ( self::template_unavailable( $post ) ) {
 			return new \WP_Error(
 				'steadhand_refused_invalid_template',
 				__( 'This post uses a page template that the active theme does not have. WordPress would save the change and then report an error. Nothing was changed. An administrator must set a valid template for this post.', 'steadhand' ),
@@ -749,11 +794,18 @@ final class UpdatePost extends Ability {
 	 * @return bool
 	 */
 	public static function keeps_enough_revisions( int $post_id ): bool {
-		$post = get_post( $post_id );
-		if ( ! $post instanceof \WP_Post ) {
-			return false;
-		}
+		$post = FreshPost::confirmed_post( $post_id );
 
+		return null !== $post && self::keeps_for( $post );
+	}
+
+	/**
+	 * Whether a confirmed post's site keeps enough revisions to undo a change (see keeps_enough_revisions()).
+	 *
+	 * @param \WP_Post $post The post, confirmed against its stored row.
+	 * @return bool
+	 */
+	private static function keeps_for( \WP_Post $post ): bool {
 		$keep = (int) wp_revisions_to_keep( $post );
 
 		return -1 === $keep || $keep >= 2;
@@ -807,27 +859,31 @@ final class UpdatePost extends Ability {
 		}
 
 		$changes = $this->changes( $input );
+		if ( null === $changes ) {
+			$refusal = PostReader::not_found();
+		} else {
+			$refusal = array() === $changes ? null : self::refuse_before_write( $post_id );
+		}
 
-		return $this->state_for(
-			0,
-			false,
-			$this->sets_metadata( $input ),
-			array() === $changes ? null : self::refuse_before_write( $post_id ),
-			false
-		);
+		return $this->state_for( 0, false, $this->sets_metadata( $input ), $refusal, false );
 	}
 
 	/**
 	 * The post fields the call would change: only those sent, and only where they differ from what is stored. Empty when
-	 * nothing would change, or when the post is missing.
+	 * nothing would change.
+	 *
+	 * Null when the stored row cannot be confirmed (or the post is missing): nothing can be decided, so the caller refuses and
+	 * writes nothing. Null is never the same as empty. A caller that has already confirmed the post passes it in, so the row is
+	 * not read a second time.
 	 *
 	 * @param array<string, mixed> $input Validated, sanitized input.
-	 * @return array<string, string> Post field name => new value.
+	 * @param \WP_Post|null        $post  The post, confirmed by the caller, or null to confirm it here.
+	 * @return array<string, string>|null Post field name => new value, or null.
 	 */
-	private function changes( array $input ): array {
-		$post = get_post( (int) $input['id'] );
-		if ( ! $post instanceof \WP_Post ) {
-			return array();
+	private function changes( array $input, ?\WP_Post $post = null ): ?array {
+		$post ??= FreshPost::confirmed_post( (int) $input['id'], true );
+		if ( null === $post ) {
+			return null;
 		}
 
 		$changes = array();

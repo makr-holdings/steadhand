@@ -174,8 +174,8 @@ final class Lockdown {
 		}
 
 		$user = new \WP_User( (int) $user_id );
-		if ( ! $user->exists() ) {
-			// Cannot evaluate the account: fail closed.
+		if ( ! $user->exists() || (int) $user->ID !== (int) $user_id ) {
+			// Cannot evaluate the account, or the object is another user's: fail closed.
 			return 0;
 		}
 

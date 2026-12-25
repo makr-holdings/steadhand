@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Admin;
 
 use Steadhand\Log\SnapshotStore;
+use Steadhand\Pipeline\FreshPost;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -71,8 +72,13 @@ final class EntryDiff {
 
 		try {
 			$object_id = (int) ( $row['object_id'] ?? 0 );
-			$post      = $object_id > 0 ? get_post( $object_id ) : null;
+			$post      = $object_id > 0 ? FreshPost::checked_post( $object_id, true ) : null;
 			if ( ! $post instanceof \WP_Post ) {
+				return self::result( self::STATUS_UNAVAILABLE, $kind, array() );
+			}
+
+			// The capability below reads the cached object, so it must be confirmed against the stored row first (the light check).
+			if ( null === FreshPost::confirmed_post( $object_id ) ) {
 				return self::result( self::STATUS_UNAVAILABLE, $kind, array() );
 			}
 
@@ -162,7 +168,7 @@ final class EntryDiff {
 			return null;
 		}
 
-		$revision = get_post( $id );
+		$revision = FreshPost::checked_post( $id, true );
 		if ( ! $revision instanceof \WP_Post || 'revision' !== $revision->post_type || $object_id !== (int) $revision->post_parent ) {
 			return null;
 		}
@@ -247,7 +253,8 @@ final class EntryDiff {
 			$term    = get_term( $term_id, $taxonomy );
 			$named[] = array(
 				'id'   => $term_id,
-				'name' => $term instanceof \WP_Term ? $term->name : null,
+				// A term read that returns another term's object shows no name.
+				'name' => $term instanceof \WP_Term && (int) $term->term_id === $term_id ? $term->name : null,
 			);
 		}
 
@@ -304,7 +311,7 @@ final class EntryDiff {
 	 * @return array{id: int, title: string|null}
 	 */
 	private static function image( int $id ): array {
-		$post = $id > 0 ? get_post( $id ) : null;
+		$post = $id > 0 ? FreshPost::checked_post( $id, true ) : null;
 
 		// Only an attachment's title is shown. Any other post that the meta points at is treated as missing.
 		$is_attachment = $post instanceof \WP_Post && 'attachment' === $post->post_type;

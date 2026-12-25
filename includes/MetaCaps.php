@@ -427,8 +427,20 @@ final class MetaCaps {
 		}
 
 		$user = get_userdata( $user_id );
-		if ( ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
+		// A user object for another ID cannot be checked: the call is refused, as the post and comment reads below are.
+		if ( $user instanceof \WP_User && (int) $user->ID !== $user_id ) {
+			return array( 'do_not_allow' );
+		}
+
+		if ( ! $user instanceof \WP_User ) {
 			return $caps;
+		}
+
+		// A user that is not the dedicated agent is still refused when Lockdown treats it as an agent: no roles, and a stored map that
+		// holds the agent role or cannot be read (Agents::is_locked_agent()). Core's answer is not given to such a user. Healthy
+		// non-agents are not locked, so they keep core's answer.
+		if ( ! Agents::is_agent( $user ) ) {
+			return Agents::is_locked_agent( $user ) ? array( 'do_not_allow' ) : $caps;
 		}
 
 		$post_id = (int) ( $args[0] ?? 0 );
@@ -518,6 +530,10 @@ final class MetaCaps {
 		}
 
 		$user = get_userdata( $user_id );
+		if ( $user instanceof \WP_User && (int) $user->ID !== $user_id ) {
+			return array( 'do_not_allow' );
+		}
+
 		if ( ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
 			return $caps;
 		}
@@ -550,6 +566,10 @@ final class MetaCaps {
 	 */
 	private function map_menu_item_meta( array $caps, int $user_id, array $args ): array {
 		$user = get_userdata( $user_id );
+		if ( $user instanceof \WP_User && (int) $user->ID !== $user_id ) {
+			return array( 'do_not_allow' );
+		}
+
 		if ( ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
 			return $caps;
 		}
@@ -582,6 +602,10 @@ final class MetaCaps {
 	 */
 	private function map_menu_comment( array $caps, int $user_id, array $args ): array {
 		$user = get_userdata( $user_id );
+		if ( $user instanceof \WP_User && (int) $user->ID !== $user_id ) {
+			return array( 'do_not_allow' );
+		}
+
 		if ( ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
 			return $caps;
 		}

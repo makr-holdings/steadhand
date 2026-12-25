@@ -493,7 +493,7 @@ final class AgentsIpAllowlistTest extends TestCase {
 
 		$html = $this->render();
 
-		$this->assertStringContainsString( 'refused from every address until the list is saved again', $html );
+		$this->assertStringContainsString( 'refused from every address while the list cannot be read', $html );
 		$this->assertStringNotContainsString( '<script>x</script>', $html );
 	}
 
