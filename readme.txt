@@ -154,6 +154,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 * Security: undo, by an agent or an administrator, confirms the post and the revisions it restores against their stored rows, and snapshots do the same; set-post-terms checks that each term read is the term asked for.
 * Changed: the slug warning for a taken slug now also says that Steadhand could not check it.
 * Fixed: restore-post no longer refuses an agent that holds steadhand_publish when the restored page has a live child. It is refused, as before, without steadhand_publish. A restore to draft or pending that cannot check the page's slug while it has a published child is refused before the write and the page stays in the trash; if the slug is lost during the write, the call says an administrator should set it.
+* Security: a user or post object read from the cache is used only for the ID asked for, and a failed read is never taken as no agent, no passwords, no content or no table. Uninstall takes the agent role out of a stored map that it can read, revoke, disable and delete refuse when the stored Application Passwords cannot be read, and the change-log screen and the Agents screen refuse or say so when a read fails.
 
 = 0.5.8 =
 * Security: redaction now masks the values of sensitive keys in var_dump output, and a quoted value on the line after a sensitive key.

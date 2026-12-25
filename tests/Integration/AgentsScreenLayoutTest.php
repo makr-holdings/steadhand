@@ -291,7 +291,7 @@ final class AgentsScreenLayoutTest extends TestCase {
 
 		$notice = '<div class="notice notice-error"><p>That user is not a dedicated agent.</p></div>';
 		$this->assertStringContainsString( $notice, $html );
-		$this->assertStringContainsString( $login . ': This user also has another role', $html, 'The list prints its normal warning for the mixed-role holder.' );
+		$this->assertStringContainsString( $login . ': This user holds the agent role, but it is not an agent', $html, 'The list prints its normal warning for the mixed-role holder.' );
 		$this->assertSame( $list, str_replace( $notice, '', $html ), 'The fallback is the normal list output plus the fixed notice, and nothing else.' );
 		$this->assertStringNotContainsString( '<h2>', $html );
 		$this->assertStringNotContainsString( '<form', $html );

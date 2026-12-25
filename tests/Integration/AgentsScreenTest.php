@@ -908,7 +908,7 @@ final class AgentsScreenTest extends TestCase {
 		$html = $this->render();
 
 		$this->assertStringContainsString( 'mixedrole', $html );
-		$this->assertStringContainsString( 'This user also has another role, so it is not an agent and cannot connect (see D14).', $html );
+		$this->assertStringContainsString( 'This user holds the agent role, but it is not an agent: it also holds another role or capability, is a super admin, or its roles could not be read, so it cannot connect (see D14).', $html );
 		$this->assertStringNotContainsString( 'name="user_id" value="' . $mixed . '"', $html );
 	}
 

@@ -13,6 +13,7 @@ use Steadhand\Abilities\Registry;
 use Steadhand\Agents;
 use Steadhand\Capabilities;
 use Steadhand\IpAllowlist;
+use Steadhand\Log\CheckedRead;
 use Steadhand\Roles;
 
 defined( 'ABSPATH' ) || exit;
@@ -527,7 +528,17 @@ final class AgentsHandler {
 			return $this->result( 'not_agent' );
 		}
 
-		if ( 1 !== preg_match( self::UUID_PATTERN, $uuid ) || null === \WP_Application_Passwords::get_user_application_password( $user_id, $uuid ) ) {
+		if ( 1 !== preg_match( self::UUID_PATTERN, $uuid ) ) {
+			return $this->result( 'password_not_found', $user_id );
+		}
+
+		// Ownership is decided from the stored password row, read with a checked read. A failed read is not a password that is missing.
+		$uuids = $this->stored_password_uuids( $user_id );
+		if ( null === $uuids ) {
+			return $this->result( 'revoke_failed', $user_id );
+		}
+
+		if ( ! in_array( $uuid, $uuids, true ) ) {
 			return $this->result( 'password_not_found', $user_id );
 		}
 
@@ -781,7 +792,8 @@ final class AgentsHandler {
 		self::quietly( fn(): bool => $this->revoke_every_password( $user_id ) );
 
 		$fresh = $this->fresh_user( $user_id );
-		if ( null === $fresh || ! self::connect_is( $fresh, false ) || array() !== \WP_Application_Passwords::get_user_application_passwords( $user_id ) ) {
+		// The passwords are read with a checked read: a failed read is not a list with no passwords in it.
+		if ( null === $fresh || ! self::connect_is( $fresh, false ) || array() !== $this->stored_password_uuids( $user_id ) ) {
 			return $this->result( 'disable_failed', $user_id );
 		}
 
@@ -1035,11 +1047,12 @@ final class AgentsHandler {
 	private function agent( int $user_id ): ?\WP_User {
 		$user = $user_id > 0 ? get_userdata( $user_id ) : false;
 
-		return $user instanceof \WP_User && Agents::is_agent( $user ) ? $user : null;
+		// A user object for another ID is refused: it cannot be checked as this agent.
+		return $user instanceof \WP_User && (int) $user->ID === $user_id && Agents::is_agent( $user ) ? $user : null;
 	}
 
 	/**
-	 * The user, read again from the database (the user cache is cleared first), or null when it does not exist.
+	 * The user, read again from the database (the user cache is cleared first), or null when it does not exist or is not the user asked for.
 	 *
 	 * @param int $user_id The user ID.
 	 * @return \WP_User|null
@@ -1048,7 +1061,7 @@ final class AgentsHandler {
 		clean_user_cache( $user_id );
 		$user = get_userdata( $user_id );
 
-		return $user instanceof \WP_User && $user->exists() ? $user : null;
+		return $user instanceof \WP_User && $user->exists() && (int) $user->ID === $user_id ? $user : null;
 	}
 
 	/**
@@ -1217,14 +1230,63 @@ final class AgentsHandler {
 	public function holds_attributed_content( int $user_id ): bool {
 		global $wpdb;
 
-		$posts = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_author = %d", $user_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Counts the rows attributed to one user; the table name is core's.
-		$links = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->links} WHERE link_owner = %d", $user_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Counts the links attributed to one user; the table name is core's.
+		// Both counts are checked reads: a failed read of get_var() would return the rows of an earlier query, so a count could read as zero.
+		$posts = self::count_of( CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:content_posts */ COUNT(*) AS n FROM {$wpdb->posts} WHERE post_author = %d", $user_id ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared -- Counts the rows attributed to one user; the table name is core's.
+		$links = self::count_of( CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:content_links */ COUNT(*) AS n FROM {$wpdb->links} WHERE link_owner = %d", $user_id ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared -- Counts the links attributed to one user; the table name is core's.
 
-		if ( ! is_numeric( $posts ) || ! is_numeric( $links ) ) {
+		if ( null === $posts || null === $links ) {
 			return true;
 		}
 
-		return (int) $posts > 0 || (int) $links > 0;
+		return $posts > 0 || $links > 0;
+	}
+
+	/**
+	 * The value of a one-row COUNT(*) read, or null when the read failed or did not return exactly one count.
+	 *
+	 * @param array<int, array<string, mixed>>|null $rows The rows from CheckedRead::rows().
+	 * @return int|null
+	 */
+	private static function count_of( ?array $rows ): ?int {
+		if ( null === $rows || 1 !== count( $rows ) || ! is_numeric( $rows[0]['n'] ?? null ) ) {
+			return null;
+		}
+
+		return (int) $rows[0]['n'];
+	}
+
+	/**
+	 * The UUIDs of the Application Passwords stored for a user, read with a checked read of the user's password row. Null when the read
+	 * did not run cleanly, or a stored row is not a list of passwords with UUIDs: the caller then cannot tell which passwords exist.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return string[]|null
+	 */
+	private function stored_password_uuids( int $user_id ): ?array {
+		global $wpdb;
+
+		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:password_uuids */ meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared above; the table is core's.
+		if ( null === $rows ) {
+			return null;
+		}
+
+		$uuids = array();
+		foreach ( $rows as $row ) {
+			$list = maybe_unserialize( $row['meta_value'] ?? null );
+			if ( ! is_array( $list ) ) {
+				return null;
+			}
+
+			foreach ( $list as $item ) {
+				if ( ! is_array( $item ) || ! is_string( $item['uuid'] ?? null ) ) {
+					return null;
+				}
+
+				$uuids[] = $item['uuid'];
+			}
+		}
+
+		return $uuids;
 	}
 
 	/**
@@ -1295,7 +1357,8 @@ final class AgentsHandler {
 	private function revoke_every_password( int $user_id ): bool {
 		$deleted = \WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
-		return ! is_wp_error( $deleted ) && array() === \WP_Application_Passwords::get_user_application_passwords( $user_id );
+		// A failed read of the stored passwords is not an empty list: the revoke is then not confirmed.
+		return ! is_wp_error( $deleted ) && array() === $this->stored_password_uuids( $user_id );
 	}
 
 	/**
@@ -1397,7 +1460,32 @@ final class AgentsHandler {
 		$user->remove_all_caps();
 		$after = $this->fresh_user( $user_id );
 
-		return null !== $after && empty( $after->roles ) && empty( $after->caps );
+		// An empty object is not proof: a failed meta read gives one too. The stored capability map must also read cleanly and be empty.
+		return null !== $after && empty( $after->roles ) && empty( $after->caps ) && $this->stored_map_is_empty( $user_id );
+	}
+
+	/**
+	 * Whether the user's stored capability map for this site is read cleanly and holds nothing: no row, or one row whose map is empty.
+	 * A failed read, or more than one row, is not proof of an empty map.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return bool
+	 */
+	private function stored_map_is_empty( int $user_id ): bool {
+		global $wpdb;
+
+		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:strip_map */ meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user_id, $wpdb->get_blog_prefix() . 'capabilities' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared above; the table is core's.
+		if ( null === $rows || count( $rows ) > 1 ) {
+			return false;
+		}
+
+		if ( array() === $rows ) {
+			return true;
+		}
+
+		$map = maybe_unserialize( $rows[0]['meta_value'] ?? null );
+
+		return is_array( $map ) && array() === $map;
 	}
 
 	/**

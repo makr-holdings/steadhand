@@ -14,6 +14,7 @@ use Steadhand\Abilities\UndoRules;
 use Steadhand\Agents;
 use Steadhand\Log\DbLogger;
 use Steadhand\Log\Schema;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\OptionRules;
 
 defined( 'ABSPATH' ) || exit;
@@ -197,7 +198,7 @@ final class LogScreen {
 		foreach ( $ids as $user_id ) {
 			$user = get_userdata( $user_id );
 
-			$options[ (string) $user_id ] = $user instanceof \WP_User
+			$options[ (string) $user_id ] = $user instanceof \WP_User && (int) $user->ID === $user_id
 				? $user->user_login
 				: sprintf(
 					/* translators: %d: ID of a user that no longer exists. */
@@ -377,7 +378,7 @@ final class LogScreen {
 		$created = (string) $row['created_at'];
 		$user_id = (int) $row['user_id'];
 		$user    = get_userdata( $user_id );
-		$login   = $user instanceof \WP_User ? $user->user_login : sprintf(
+		$login   = $user instanceof \WP_User && (int) $user->ID === $user_id ? $user->user_login : sprintf(
 			/* translators: %d: ID of a user that no longer exists. */
 			__( 'User #%d (deleted)', 'steadhand' ),
 			$user_id
@@ -716,7 +717,7 @@ final class LogScreen {
 	 */
 	private function agent_name( int $user_id, string $label ): string {
 		$user = get_userdata( $user_id );
-		$name = $user instanceof \WP_User
+		$name = $user instanceof \WP_User && (int) $user->ID === $user_id
 			? $user->user_login
 			: sprintf(
 				/* translators: %d: ID of a user that no longer exists. */
@@ -780,7 +781,8 @@ final class LogScreen {
 			return true;
 		}
 
-		if ( ! get_post( $object_id ) instanceof \WP_Post ) {
+		// The post must be the one the entry names, and its row must match the object: a read that returns another post is not shown.
+		if ( null === FreshPost::confirmed_post( $object_id, true ) ) {
 			return false;
 		}
 

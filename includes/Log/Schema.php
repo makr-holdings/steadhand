@@ -231,17 +231,19 @@ final class Schema {
 	 * @return bool
 	 */
 	private static function columns_ready( string $table, array $required ): bool {
-		global $wpdb;
-
 		if ( ! self::table_exists( $table ) ) {
 			return false;
 		}
 
-		$columns = self::quietly(
-			static fn(): mixed => $wpdb->get_col( "SHOW COLUMNS FROM {$table}" ) // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed (see table()); SHOW COLUMNS cannot bind an identifier.
-		);
+		// A checked read: a failed SHOW COLUMNS must not read as the columns of an earlier query, or as no columns.
+		$rows = CheckedRead::rows( "SHOW COLUMNS FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared -- The table name is fixed (see table()); SHOW COLUMNS cannot bind an identifier.
+		if ( null === $rows ) {
+			return false;
+		}
 
-		return is_array( $columns ) && array() === array_diff( $required, $columns );
+		$columns = array_map( static fn( array $row ): string => (string) ( $row['Field'] ?? '' ), $rows );
+
+		return array() === array_diff( $required, $columns );
 	}
 
 	/**
@@ -263,13 +265,22 @@ final class Schema {
 	private static function table_exists( string $table ): bool {
 		global $wpdb;
 
-		$found = self::quietly(
-			static fn(): mixed => $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A table check must not be cached.
-				$wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) )
-			)
-		);
+		// A checked read: get_var() of a failed query would return the value of an earlier query, which can be any non-empty string.
+		$rows = CheckedRead::rows( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared above.
+		if ( null === $rows ) {
+			return false;
+		}
 
-		return is_string( $found ) && '' !== $found;
+		foreach ( $rows as $row ) {
+			foreach ( $row as $value ) {
+				// Compared without case: a server with lower_case_table_names returns the name in lower case.
+				if ( 0 === strcasecmp( (string) $value, $table ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**

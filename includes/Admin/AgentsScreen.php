@@ -607,7 +607,7 @@ final class AgentsScreen {
 		);
 
 		if ( null === $stored ) {
-			$this->notice( 'warning', __( 'The saved list of addresses could not be read, so this agent is refused from every address until the list is saved again.', 'steadhand' ) );
+			$this->notice( 'warning', __( 'The saved list of addresses could not be read, so this agent is refused from every address while the list cannot be read. If the list stays unreadable, save it again.', 'steadhand' ) );
 		}
 
 		// The administrator's own request, so the filter gets user ID 0 (docs/HOOKS.md), not the agent's ID.
@@ -784,7 +784,7 @@ final class AgentsScreen {
 					'warning',
 					sprintf(
 						/* translators: %s: the login name of the account. */
-						__( '%s: This user also has another role, so it is not an agent and cannot connect (see D14). Remove the agent role from this account on the Users screen.', 'steadhand' ),
+						__( '%s: This user holds the agent role, but it is not an agent: it also holds another role or capability, is a super admin, or its roles could not be read, so it cannot connect (see D14). Check its roles on the Users screen.', 'steadhand' ),
 						$user->user_login
 					)
 				);
