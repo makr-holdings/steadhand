@@ -296,6 +296,11 @@ final class CreatePost extends Ability {
 				return $id;
 			}
 
+			// The post was created, and its slug could not be checked during the write. The partial error carries the new ID.
+			if ( 'steadhand_update_partial' === $id->get_error_code() ) {
+				return $id;
+			}
+
 			return new \WP_Error(
 				'steadhand_create_failed',
 				__( 'WordPress could not create the post, so nothing was saved. Try again.', 'steadhand' ),

@@ -759,7 +759,7 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 			$faults
 		);
 		try {
-			$out = $this->output_of(
+			$result = $this->tool_result(
 				self::UPDATE_TOOL,
 				array(
 					'id'   => $mine,
@@ -770,9 +770,12 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 			$this->stop_blanking();
 		}
 
+		// The write's own answer could not be read, so the slug is the one the check verified before the save. The save is reported
+		// as partial, not as a success: the fault is recorded, and the message names the slug that was stored.
 		$this->assertSame( 1, $faults, 'The write\'s read was blanked.' );
-		$this->assertSame( 'dupe-target-2', $out['slug'] );
+		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ) );
 		$this->assertSame( 'dupe-target-2', $this->state_of( $mine )['slug'] );
+		$this->assertStringContainsString( 'dupe-target-2', $this->refusal_text( $result ) );
 	}
 
 	// The trash rollback to a live status: held to draft, reported as partial.
@@ -825,5 +828,127 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'steadhand_update_partial', $result->get_error_code() );
 		$this->assertSame( 'draft', $this->state_of( $post )['status'], 'The post is not left live with an unchecked slug.' );
+	}
+
+	/**
+	 * The number of live posts (publish, future or private) that store the given slug, whatever their type.
+	 *
+	 * @param string $slug The slug.
+	 */
+	private function live_posts_with_slug( string $slug ): int {
+		global $wpdb;
+
+		return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- A test that reads or sets the stored row directly, on purpose.
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_name = %s AND post_status IN ('publish', 'future', 'private')", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Only the table name is interpolated; it is WordPress's own.
+				$slug
+			)
+		);
+	}
+
+	/**
+	 * A live create from a title alone, whose slug core's in-write read cannot check, is not stored as a duplicate. The check's own
+	 * read, made before the write, still gives the post the suffix; the in-write fault is recorded, so the save is not a clean success.
+	 */
+	public function test_a_live_create_from_a_title_is_not_stored_as_a_duplicate_when_the_write_read_is_blanked(): void {
+		$this->live( 'plain-title' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_starts_with( $query, self::CORE_READ ) && str_contains( $query, "post_name = 'plain-title'" ) && self::on_stack( 'wp_insert_post' ),
+			$faults
+		);
+		try {
+			$result = $this->tool_result(
+				self::CREATE_TOOL,
+				array(
+					'title'  => 'Plain Title',
+					'status' => 'publish',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		// The post exists, under the suffix the check verified before the save, and the result is partial: the fault is recorded.
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ) );
+		$this->assertStringContainsString( 'plain-title-2', $this->refusal_text( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'plain-title' ), 'Only the fixture has the slug that is taken.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'plain-title-2' ), 'The new post has the slug the check verified.' );
+	}
+
+	/**
+	 * A draft published onto a taken slug, whose in-write read is blanked, is not stored as a duplicate.
+	 */
+	public function test_a_draft_published_onto_a_taken_slug_is_not_stored_as_a_duplicate_when_the_write_read_is_blanked(): void {
+		$this->live( 'dupe-target' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'my-draft',
+				'post_title'  => 'Draft title',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_starts_with( $query, self::CORE_READ ) && str_contains( $query, "post_name = 'dupe-target'" ) && self::on_stack( 'wp_insert_post' ),
+			$faults
+		);
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'     => $draft,
+					'slug'   => 'dupe-target',
+					'status' => 'publish',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'The published draft did not take the slug that is taken.' );
+		$this->assertSame( 'dupe-target-2', $this->state_of( $draft )['slug'] );
+	}
+
+	/**
+	 * A restore whose post has a real name again deletes the desired slug the trash stored. WordPress deletes that meta when its value is
+	 * not empty, but not when it is empty, so an empty value would stay and a later trash would add another row beside it.
+	 */
+	public function test_a_restore_that_already_has_its_slug_deletes_the_stale_desired_slug(): void {
+		$post = $this->live_without_slug( 'Stale title' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+				Capabilities::TRASH   => true,
+			)
+		);
+		$this->trash( $post );
+		$this->assertTrue( metadata_exists( 'post', $post, '_wp_desired_post_slug' ), 'The trash stored the desired slug, which is empty.' );
+
+		// The first save of a restore stored a real slug, so the name is no longer the trash marker when the restore runs.
+		global $wpdb;
+		$wpdb->update( $wpdb->posts, array( 'post_name' => 'real-slug' ), array( 'ID' => $post ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- A test that reads or sets the stored row directly, on purpose.
+		clean_post_cache( $post );
+
+		$this->restore( $post );
+
+		$this->assertFalse( metadata_exists( 'post', $post, '_wp_desired_post_slug' ), 'The stale desired slug is deleted.' );
 	}
 }
