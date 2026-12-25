@@ -111,7 +111,7 @@ final class MediaReader {
 	 * object cache under the parent's ID is not used: it is not confirmed against the row, and it may be a default-valued
 	 * object (WP_Post's defaults are type post and status publish) or another post's. A checked read that fails, or that
 	 * returns another post's row, refuses the attachment, so a read that fails is never taken as "the parent no longer
-	 * exists". The cost is one statement per attachment, cached parent or not (list-media runs it once per row).
+	 * exists". Each check makes one read of the parent, so it is one read per check; the rule and the capability mapping are both checks.
 	 *
 	 * @param \WP_Post $attachment Attachment.
 	 */

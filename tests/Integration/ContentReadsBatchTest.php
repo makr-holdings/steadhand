@@ -16,6 +16,8 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Abilities\CreatePost;
 use Steadhand\Abilities\MediaReader;
+use Steadhand\Abilities\RestorePost;
+use Steadhand\Abilities\UndoChange;
 use Steadhand\Abilities\SetFeaturedImage;
 use Steadhand\Abilities\SetPostTerms;
 use Steadhand\Abilities\TrashPost;
@@ -35,6 +37,8 @@ final class ContentReadsBatchTest extends PostWriteTestCase {
 	private const FEATURED_TOOL  = 'steadhand-set-featured-image';
 	private const TERMS_TOOL     = 'steadhand-set-post-terms';
 	private const UPDATE_TOOL    = 'steadhand-update-post';
+	private const RESTORE_TOOL   = 'steadhand-restore-post';
+	private const UNDO_TOOL      = 'steadhand-undo-change';
 	private const POST_ROW       = 'steadhand:post_row';
 	private const MEDIA_PARENT   = 'steadhand:media_parent';
 	private const POST_CHECK     = 'steadhand:post_check';
@@ -474,20 +478,62 @@ final class ContentReadsBatchTest extends PostWriteTestCase {
 		$this->assertSame( 'Batch updated title', $this->row( $post )['post_title'], 'The title is stored, even though the result is partial.' );
 	}
 
-	public function test_create_post_reports_a_failed_read_back_as_create_failed_and_the_post_is_stored(): void {
+	public function test_create_post_reports_a_partial_result_naming_the_new_post_when_the_read_back_fails(): void {
 		global $wpdb;
 
-		$this->act_as_agent( array( Capabilities::WRITE_DRAFTS => true ) );
+		$agent = $this->act_as_agent( array( Capabilities::WRITE_DRAFTS => true ) );
 
 		$this->fail_the_read_back_of( CreatePost::class, 'execute' );
 		$result = $this->tool_result( 'steadhand-create-post', array( 'title' => 'Batch created title' ) );
 		$this->clear_faults();
 
-		$this->assertSame( 'steadhand_create_failed', $this->refusal_code( $result ), 'A read back that cannot be confirmed is not reported as a created post.' );
+		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ), 'A created post whose read back fails is a partial result, not a failed create.' );
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Core table name; reads the stored rows, not the cache.
-		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_title = %s", 'Batch created title' ) );
-		$this->assertCount( 1, $ids, 'The post is stored, so the result must not say that nothing was saved.' );
+		$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_title = %s", 'Batch created title' ) ) );
+		$this->assertCount( 1, $ids, 'The post is stored, once.' );
+		$this->assertStringContainsString( (string) $ids[0], $this->refusal_text( $result ), 'The message names the new post ID.' );
+
+		$row = $this->latest_row( $agent );
+		$this->assertSame( $ids[0], (int) $row['object_id'], 'The change log names the new post, not 0.' );
+	}
+
+	public function test_restore_post_reports_a_partial_result_when_the_read_back_fails_and_the_restore_is_stored(): void {
+		$this->act_as_agent( array( Capabilities::TRASH => true ) );
+		$post = $this->draft( 'Batch restore target' );
+		$this->assertFalse( $this->tool_result( self::TRASH_TOOL, array( 'id' => $post ) )['isError'], 'The fixture: the agent trashes its draft.' );
+		$this->assertSame( 'trash', $this->row( $post )['post_status'] );
+
+		$this->fail_the_read_back_of( RestorePost::class, 'output' );
+		$result = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		$this->clear_faults();
+
+		$this->assert_partial( $result, 'Batch restore target' );
+		$this->assertSame( 'draft', $this->row( $post )['post_status'], 'The restore is stored, even though the result is partial.' );
+	}
+
+	public function test_undo_of_set_post_terms_reports_a_partial_result_when_the_read_back_fails_and_the_undo_is_stored(): void {
+		$agent = $this->act_as_agent();
+		$post  = $this->draft( 'Batch undo target' );
+		$cat   = $this->term( 'category', 'Batch undo category' );
+
+		$before = $this->stored_term_ids( $post, 'category' );
+
+		$args = array(
+			'id'       => $post,
+			'taxonomy' => 'category',
+			'terms'    => array( $cat ),
+		);
+		$this->output_of( self::TERMS_TOOL, $args );
+		$entry = (int) $this->latest_row( $agent )['id'];
+		$this->assertSame( array( $cat ), $this->stored_term_ids( $post, 'category' ), 'The fixture: the terms were set.' );
+
+		$this->fail_the_read_back_of( UndoChange::class, 'restore_terms' );
+		$result = $this->tool_result( self::UNDO_TOOL, array( 'id' => $entry ) );
+		$this->clear_faults();
+
+		$this->assert_partial( $result, 'Batch undo target' );
+		$this->assertSame( $before, $this->stored_term_ids( $post, 'category' ), 'The undo is stored, even though the result is partial.' );
 	}
 
 	public function test_control_the_read_backs_with_clean_reads_report_the_posts_own_data(): void {

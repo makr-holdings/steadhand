@@ -188,14 +188,15 @@ final class GetRendered extends Ability {
 		$attached   = array();
 		$wrapped    = array();
 		$loop_depth = 0;
+		$patterns   = array();
 
 		ob_start();
 		try {
-			foreach ( self::render_guards( (int) $target->ID ) as $guard ) {
+			foreach ( self::render_guards( (int) $target->ID, $patterns ) as $guard ) {
 				add_filter( $guard[0], $guard[1], $guard[2], $guard[3] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core filters, attached for this render only.
 				$attached[] = $guard;
 			}
-			self::wrap_render_callbacks( $wrapped, $loop_depth );
+			self::wrap_render_callbacks( $wrapped, $loop_depth, $patterns );
 
 			// setup_postdata() alone does not set the global $post when the main query exists (WP_Query::setup_postdata
 			// sets the template globals only), so the global is set here. Filters read it through get_the_ID() and friends.
@@ -229,10 +230,11 @@ final class GetRendered extends Ability {
 	 * calls the block's own render_callback, and passes the parent to pre_render_block for each child. So a child of an
 	 * omitted block is refused here, before its own code runs, even when the parent's wrapper would drop everything after.
 	 *
-	 * @param mixed $enclosing Parent block passed to pre_render_block, or null for a top-level block.
+	 * @param mixed            $enclosing Parent block passed to pre_render_block, or null for a top-level block.
+	 * @param array<int, bool> &$patterns Synced-pattern verdicts of this render (synced_pattern_is_readable()).
 	 */
-	private static function parent_is_omitted( mixed $enclosing ): bool {
-		return $enclosing instanceof \WP_Block && is_array( $enclosing->parsed_block ) && self::omit_block( $enclosing->parsed_block );
+	private static function parent_is_omitted( mixed $enclosing, array &$patterns ): bool {
+		return $enclosing instanceof \WP_Block && is_array( $enclosing->parsed_block ) && self::omit_block( $enclosing->parsed_block, $patterns );
 	}
 
 	/**
@@ -279,10 +281,11 @@ final class GetRendered extends Ability {
 	 * loops and listed blocks in one render is bounded only by the content size. A term template, comment template, page
 	 * list or latest comments block outside a loop is not capped by this change.
 	 *
-	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure, skip?: array{set: bool, value: mixed}}> $wrapped    Filled in place.
+	 * @param array<int, array{type: \WP_Block_Type, original: callable, wrapper: \Closure, skip?: array{set: bool, value: mixed}}> $wrapped       Filled in place.
 	 * @param int                                                                                                                   $loop_depth Count of loop blocks running in this render, updated by the wrappers.
+	 * @param array<int, bool>                                                                                                      &$patterns  Synced-pattern verdicts of this render, shared with the render guards.
 	 */
-	private static function wrap_render_callbacks( array &$wrapped, int &$loop_depth ): void {
+	private static function wrap_render_callbacks( array &$wrapped, int &$loop_depth, array &$patterns ): void {
 		foreach ( \WP_Block_Type_Registry::get_instance()->get_all_registered() as $type ) {
 			if ( ! is_callable( $type->render_callback ) ) {
 				continue;
@@ -290,16 +293,17 @@ final class GetRendered extends Ability {
 
 			$original = $type->render_callback;
 			$is_loop  = in_array( $type->name, self::LOOP_BLOCKS, true );
-			$wrapper  = static function ( mixed ...$args ) use ( $original, &$loop_depth ): mixed {
+			$wrapper  = static function ( mixed ...$args ) use ( $original, &$loop_depth, &$patterns ): mixed {
 				$block = $args[2] ?? null;
 
-				// Both checks return '' the same way, so the cheaper loop check runs first: a block refused inside a loop
-				// does not make omit_block()'s confirmation reads (core/block, core/navigation) at all.
+				// Both checks return '' the same way. The loop check runs first, so a block refused inside a loop is refused
+				// before the wrapper calls omit_block(). Core's pre_render_block and render_block layers still run for it, and
+				// they make omit_block()'s confirmation reads (core/block, core/navigation) for that block.
 				if ( $block instanceof \WP_Block && $loop_depth > 0 && self::refused_in_loop( $block ) ) {
 					return '';
 				}
 
-				if ( $block instanceof \WP_Block && is_array( $block->parsed_block ) && self::omit_block( $block->parsed_block ) ) {
+				if ( $block instanceof \WP_Block && is_array( $block->parsed_block ) && self::omit_block( $block->parsed_block, $patterns ) ) {
 					return '';
 				}
 
@@ -395,6 +399,9 @@ final class GetRendered extends Ability {
 	 *   not covered (see wrap_render_callbacks()). wrap_render_callbacks() also sets skip_inner_blocks to true on the four
 	 *   LOOP_BLOCKS types while the render runs, so WP_Block::render() does not render a loop's inner blocks before the
 	 *   loop's own callback.
+	 * - The verdicts of the synced patterns a render confirms are kept in $patterns for that one render (render() makes it, and
+	 *   it goes with the render). Each child of a core/block omits its parent, so without this a pattern with many children
+	 *   would read its row once per child.
 	 * - pre_render_block (PHP_INT_MAX), layer 2: blocks whose output is site data the agent could not read directly are
 	 *   omitted before they render (see omit_block()). It covers top-level blocks, and inner blocks that a parent renders
 	 *   through WP_Block::render(). It also omits every child of an omitted block (parent_is_omitted()), because
@@ -462,6 +469,10 @@ final class GetRendered extends Ability {
 	 *   not returned by the query. This covers the query loop, latest posts, page lists (get_pages() is a WP_Query), the template
 	 *   part and the navigation overlay template part lookups, and the navigation fallback's query. It does not cover a post
 	 *   read by ID with get_post(): core/block is checked by omit_block() for that reason (synced_pattern_is_readable()).
+	 * - the_posts (PHP_INT_MAX): primed_posts() loads the row, meta and terms caches of the posts a query returned, in one batch.
+	 *   With cache_results off (uncached_query()), WP_Query does not do this, so without it a loop of posts loads each post's data
+	 *   one statement at a time. update_post_caches() only adds the objects that are not cached (wp_cache_add), so an object
+	 *   already in the cache is kept, stale or not. The posts the query returns are the rows it read.
 	 * - pre_get_avatar_data and get_avatar_data: the avatar URL is empty and found_avatar is false. A set 'url' in
 	 *   pre_get_avatar_data returns early (link-template.php, get_avatar_data()); get_avatar_data is the last filter on
 	 *   every path, so it has the final word. Both cover get_avatar_url() and any code that builds its own markup.
@@ -469,10 +480,11 @@ final class GetRendered extends Ability {
 	 * The avatar filters run at PHP_INT_MAX, so a callback added by another plugin at a lower priority runs first and
 	 * cannot put a URL or markup back.
 	 *
-	 * @param int $target_id ID of the post being rendered.
+	 * @param int              $target_id ID of the post being rendered.
+	 * @param array<int, bool> &$patterns Synced-pattern verdicts of this render, shared with the guards that read them.
 	 * @return array<int, array{0: string, 1: callable, 2: int, 3: int}>
 	 */
-	private static function render_guards( int $target_id ): array {
+	private static function render_guards( int $target_id, array &$patterns ): array {
 		return array(
 			array(
 				'pre_http_request',
@@ -500,13 +512,17 @@ final class GetRendered extends Ability {
 			),
 			array(
 				'pre_render_block',
-				static fn( mixed $pre, mixed $block, mixed $enclosing = null ): mixed => is_array( $block ) && ( self::omit_block( $block ) || self::parent_is_omitted( $enclosing ) ) ? '' : $pre,
+				static function ( mixed $pre, mixed $block, mixed $enclosing = null ) use ( &$patterns ): mixed {
+					return is_array( $block ) && ( self::omit_block( $block, $patterns ) || self::parent_is_omitted( $enclosing, $patterns ) ) ? '' : $pre;
+				},
 				PHP_INT_MAX,
 				3,
 			),
 			array(
 				'render_block',
-				static fn( mixed $content, mixed $block ): mixed => is_array( $block ) && self::omit_block( $block ) ? '' : $content,
+				static function ( mixed $content, mixed $block ) use ( &$patterns ): mixed {
+					return is_array( $block ) && self::omit_block( $block, $patterns ) ? '' : $content;
+				},
 				PHP_INT_MAX,
 				2,
 			),
@@ -526,6 +542,7 @@ final class GetRendered extends Ability {
 			array( 'widget_archives_dropdown_args', static fn( mixed $args ): mixed => self::archives_args( $args ), PHP_INT_MAX, 1 ),
 			array( 'query_loop_block_query_vars', static fn( mixed $query ): mixed => self::query_loop_query_vars( $query ), PHP_INT_MAX, 3 ),
 			array( 'pre_get_posts', static fn( mixed $query ): mixed => self::uncached_query( $query ), PHP_INT_MAX, 1 ),
+			array( 'the_posts', static fn( mixed $posts ): mixed => self::primed_posts( $posts ), PHP_INT_MAX, 1 ),
 			array( 'split_the_query', static fn(): bool => false, PHP_INT_MAX, 1 ),
 			array( 'pre_get_avatar', static fn(): string => '', PHP_INT_MAX, 3 ),
 			array( 'get_avatar', static fn(): string => '', PHP_INT_MAX, 6 ),
@@ -550,7 +567,7 @@ final class GetRendered extends Ability {
 	 * agent can already read. Anything that does not parse to a positive ID is refused, and so is a value that is not
 	 * a string or integer, because core would then read something this check did not.
 	 *
-	 * @param mixed $tag  Shortcode name.
+	 * @param mixed $tag   Shortcode name.
 	 * @param mixed $attr Shortcode attributes; a non-array (no attributes) counts as none.
 	 */
 	private static function media_shortcode_refused( mixed $tag, mixed $attr ): bool {
@@ -697,9 +714,10 @@ final class GetRendered extends Ability {
 	 *
 	 * Blocks that do not exist in the running WordPress version simply never match the switch below.
 	 *
-	 * @param array<string, mixed> $block Parsed block.
+	 * @param array<string, mixed> $block     Parsed block.
+	 * @param array<int, bool>     &$patterns Synced-pattern verdicts of this render (synced_pattern_is_readable()).
 	 */
-	private static function omit_block( array $block ): bool {
+	private static function omit_block( array $block, array &$patterns ): bool {
 		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
 
 		if ( self::has_binding_from( $attrs, array( 'core/post-meta' ) ) ) {
@@ -769,7 +787,7 @@ final class GetRendered extends Ability {
 				return ! self::navigation_menus_are_readable( $attrs, $block );
 
 			case 'core/block':
-				return ! self::synced_pattern_is_readable( $attrs );
+				return ! self::synced_pattern_is_readable( $attrs, $patterns );
 
 			default:
 				return false;
@@ -1120,17 +1138,44 @@ final class GetRendered extends Ability {
 	 * row in every core column, so a pattern set to draft, or one whose cached object has other content, is refused. A ref that
 	 * is not a JSON integer from 1 is refused. A missing ref is refused too, and core renders nothing for it either.
 	 *
-	 * @param array<string, mixed> $attrs Block attributes.
+	 * @param array<string, mixed> $attrs     Block attributes.
+	 * @param array<int, bool>     &$patterns Synced-pattern verdicts of this render, filled in place.
 	 */
-	private static function synced_pattern_is_readable( array $attrs ): bool {
+	private static function synced_pattern_is_readable( array $attrs, array &$patterns ): bool {
 		$ref = $attrs['ref'] ?? null;
 		if ( ! is_int( $ref ) || $ref < 1 ) {
 			return false;
 		}
 
-		$pattern = FreshPost::confirmed_post( $ref, true );
+		// One confirmation per pattern for the whole render: every child of a core/block is checked through its parent, and each
+		// check would otherwise read the pattern's whole row again. $patterns belongs to render() and is discarded with it.
+		if ( ! array_key_exists( $ref, $patterns ) ) {
+			$pattern = FreshPost::confirmed_post( $ref, true );
 
-		return $pattern instanceof \WP_Post && 'wp_block' === $pattern->post_type && 'publish' === $pattern->post_status && empty( $pattern->post_password );
+			$patterns[ $ref ] = $pattern instanceof \WP_Post && 'wp_block' === $pattern->post_type && 'publish' === $pattern->post_status && empty( $pattern->post_password );
+		}
+
+		return $patterns[ $ref ];
+	}
+
+	/**
+	 * The the_posts callback for a WP_Query made during a render. uncached_query() sets cache_results to false, so WP_Query::get_posts()
+	 * does not prime the caches of the posts it returns, and the row, meta and terms of each post then load one at a time. This
+	 * primes them in one batch with update_post_caches(). That function only adds an object that is not cached yet (wp_cache_add),
+	 * so an object already in the cache, stale or not, is kept as it is, and the posts returned are the rows the query read. Only a
+	 * non-empty list whose first item is a WP_Post is primed; the list is returned unchanged.
+	 *
+	 * @param mixed $posts The posts from the the_posts filter.
+	 */
+	private static function primed_posts( mixed $posts ): mixed {
+		if ( ! is_array( $posts ) || array() === $posts || ! $posts[ array_key_first( $posts ) ] instanceof \WP_Post ) {
+			return $posts;
+		}
+
+		$batch = array_values( array_filter( $posts, static fn( mixed $post ): bool => $post instanceof \WP_Post ) );
+		update_post_caches( $batch, 'any', true, true );
+
+		return $posts;
 	}
 
 	/**
@@ -1233,8 +1278,8 @@ final class GetRendered extends Ability {
 	 * null default (the attribute is then required) makes an absent attribute fail. The value must be a string that
 	 * Taxonomies::is_allowed() accepts.
 	 *
-	 * @param array<string, mixed> $attrs    Block attributes.
-	 * @param string               $key      Attribute name.
+	 * @param array<string, mixed> $attrs       Block attributes.
+	 * @param string               $key           Attribute name.
 	 * @param string|null          $fallback Block default, or null when there is none.
 	 */
 	private static function taxonomy_attribute_is_allowed( array $attrs, string $key, ?string $fallback ): bool {
@@ -1356,7 +1401,7 @@ final class GetRendered extends Ability {
 	 * Whether a block's metadata has a binding whose source is one of the given sources. A non-array metadata or bindings
 	 * value, and a binding that is not an array or has no string source, count as no binding.
 	 *
-	 * @param array<string, mixed> $attrs   Block attributes.
+	 * @param array<string, mixed> $attrs     Block attributes.
 	 * @param string[]             $sources Binding sources, e.g. core/post-meta.
 	 */
 	private static function has_binding_from( array $attrs, array $sources ): bool {
