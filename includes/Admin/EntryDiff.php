@@ -72,7 +72,7 @@ final class EntryDiff {
 
 		try {
 			$object_id = (int) ( $row['object_id'] ?? 0 );
-			$post      = $object_id > 0 ? FreshPost::confirmed_post( $object_id, true ) : null;
+			$post      = $object_id > 0 ? FreshPost::checked_post( $object_id, true ) : null;
 			if ( ! $post instanceof \WP_Post ) {
 				return self::result( self::STATUS_UNAVAILABLE, $kind, array() );
 			}
@@ -163,7 +163,7 @@ final class EntryDiff {
 			return null;
 		}
 
-		$revision = FreshPost::confirmed_post( $id, true );
+		$revision = FreshPost::checked_post( $id, true );
 		if ( ! $revision instanceof \WP_Post || 'revision' !== $revision->post_type || $object_id !== (int) $revision->post_parent ) {
 			return null;
 		}
@@ -306,7 +306,7 @@ final class EntryDiff {
 	 * @return array{id: int, title: string|null}
 	 */
 	private static function image( int $id ): array {
-		$post = $id > 0 ? FreshPost::confirmed_post( $id, true ) : null;
+		$post = $id > 0 ? FreshPost::checked_post( $id, true ) : null;
 
 		// Only an attachment's title is shown. Any other post that the meta points at is treated as missing.
 		$is_attachment = $post instanceof \WP_Post && 'attachment' === $post->post_type;

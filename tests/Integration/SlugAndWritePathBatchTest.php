@@ -185,13 +185,15 @@ final class SlugAndWritePathBatchTest extends TrashTestCase {
 	}
 
 	/**
-	 * Whether a post keeps enough revisions is decided on the confirmed row. A failed row read is not taken for a site that keeps
-	 * enough revisions.
+	 * A post whose stored row cannot be confirmed is refused by update-post before any write. The failed read is not taken for a site that
+	 * keeps too few revisions: the call changes nothing, saves no revision and gives no revision warning. The undo paths still use
+	 * keeps_enough_revisions() directly, and a row that cannot be read is still not counted there.
 	 */
 	public function test_a_post_whose_row_cannot_be_read_does_not_count_as_keeping_enough_revisions(): void {
-		$post = $this->published( 'Revisions' );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 		$this->on( 'wp_revisions_to_keep', static fn(): int => 5, 10, 2 );
 
+		$post = $this->published( 'Revisions' );
 		$this->blank_reads_from( 'steadhand:post_check', UpdatePost::class, 'keeps_enough_revisions' );
 		$kept    = UpdatePost::keeps_enough_revisions( $post );
 		$blanked = $this->blanked;
@@ -200,6 +202,38 @@ final class SlugAndWritePathBatchTest extends TrashTestCase {
 		$this->assertFalse( $kept, 'A row that cannot be confirmed does not count as keeping enough revisions.' );
 		$this->assertGreaterThan( 0, $blanked, 'The fault must really have happened.' );
 		$this->assertTrue( UpdatePost::keeps_enough_revisions( $post ), 'Control: the same post keeps enough revisions when its row reads.' );
+
+		// Control: a healthy call on a second post changes it and saves a revision.
+		$control = $this->published( 'Control' );
+		$healthy = $this->tool_result(
+			'steadhand-update-post',
+			array(
+				'id'    => $control,
+				'title' => 'Changed',
+			)
+		);
+		$this->assertFalse( $healthy['isError'], 'Control: a healthy call changes the post.' );
+		$this->assertNotSame( array(), $this->revision_ids( $control ), 'Control: a healthy call saves a revision.' );
+
+		// The fault is in the confirmation the write path makes before the revision check. The call is refused, and nothing is written.
+		$before    = $this->published( 'Before' );
+		$revisions = $this->revision_ids( $before );
+		$this->blank_reads_from( 'steadhand:post_check', UpdatePost::class, 'snapshot' );
+		$result  = $this->tool_result(
+			'steadhand-update-post',
+			array(
+				'id'    => $before,
+				'title' => 'After',
+			)
+		);
+		$refused = $this->blanked;
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $refused, 'The fault must really have happened in the revision check\'s confirmation.' );
+		$this->assertTrue( $result['isError'], 'A post whose row cannot be confirmed is refused.' );
+		$this->assertStringNotContainsString( 'too few revisions', (string) ( $result['content'][0]['text'] ?? '' ) );
+		$this->assertSame( 'Before', $this->stored_column( $before, 'post_title' ), 'The title is not written.' );
+		$this->assertSame( $revisions, $this->revision_ids( $before ), 'No revision is saved.' );
 	}
 
 	/**

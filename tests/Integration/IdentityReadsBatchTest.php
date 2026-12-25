@@ -426,7 +426,8 @@ final class IdentityReadsBatchTest extends MenuWriteTestCase {
 		$this->as_admin();
 		$agent = $this->agent( 1 );
 		$reads = 0;
-		$this->blank_shape( self::password_row_fragment(), AgentsHandler::class, 'revoke_every_password', null, $reads );
+		// Only the checked read of the stored passwords is blanked. Core's own statements in the revoke are left as they are.
+		$this->blank_shape( 'steadhand:password_uuids', AgentsHandler::class, 'revoke_every_password', null, $reads );
 
 		$result = $this->handler->delete( $this->nonce( AgentsHandler::ACTION_DELETE, $agent ), $agent, true );
 
@@ -580,5 +581,313 @@ final class IdentityReadsBatchTest extends MenuWriteTestCase {
 		$this->assertGreaterThan( 0, $objects, 'The fault must have hit the user object read.' );
 		$this->assertStringContainsString( $login . ': This user holds the agent role, but it is not an agent', $html );
 		$this->assertStringContainsString( 'its roles could not be read', $html, 'The wording must cover a holder whose roles are unreadable.' );
+	}
+
+	// Review fixes: the stored-map rule of uninstall, the surviving cases, a password row that is not a list, and the checked reads.
+
+	/**
+	 * The raw stored values of every capability row of a user, as the database holds them, in row order.
+	 *
+	 * @param int $user The user ID.
+	 * @return string[]
+	 */
+	private function capability_values( int $user ): array {
+		global $wpdb;
+
+		return array_map( 'strval', $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s ORDER BY umeta_id", $user, $wpdb->get_blog_prefix() . 'capabilities' ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Test fixture: the rows are read as the database holds them.
+	}
+
+	/**
+	 * Whether the Application Passwords row of a user is stored at all, read from the database.
+	 *
+	 * @param int $user The user ID.
+	 * @return bool
+	 */
+	private function password_row_exists( int $user ): bool {
+		global $wpdb;
+
+		return null !== $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Test fixture: the stored row is read as the database holds it.
+	}
+
+	/**
+	 * Uninstalls with the agent role unregistered, for a user with the given stored map and one Application Password. Returns the user, the
+	 * number of Application Passwords left (-1 when the stored value is not a list), and the stored map afterwards. The role is registered again.
+	 *
+	 * @param array<string, mixed> $map The stored capability map.
+	 * @return array{0: int, 1: int, 2: array<string, mixed>}
+	 */
+	private function uninstall_with_unregistered_role( array $map ): array {
+		global $wpdb;
+
+		$user = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		update_user_meta( $user, $wpdb->get_blog_prefix() . 'capabilities', $map );
+		\WP_Application_Passwords::create_new_application_password( $user, array( 'name' => 'Agent app' ) );
+		clean_user_cache( $user );
+
+		remove_role( Roles::ROLE );
+		try {
+			Roles::uninstall();
+		} finally {
+			Roles::install();
+		}
+
+		return array( $user, $this->stored_password_count( $user ), $this->stored_map( $user ) ?? array() );
+	}
+
+	// Uninstall: the stored map is changed only when every key is the agent role or a Steadhand capability. The agent role is unregistered,
+	// so every holder is read from its stored map.
+
+	/**
+	 * A key that is not Steadhand's keeps the passwords, even a key that is not a registered role. The agent role and the Steadhand keys
+	 * are removed, and the other key is untouched.
+	 */
+	public function test_uninstall_keeps_the_passwords_of_an_agent_that_also_holds_an_inactive_plugin_role(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				Roles::ROLE             => true,
+				'shop_manager_inactive' => true,
+			)
+		);
+
+		$this->assertSame( 1, $passwords, 'A key that is not a Steadhand key keeps the passwords.' );
+		$this->assertSame( array( 'shop_manager_inactive' => true ), $map, 'The agent role is removed; the other key is untouched.' );
+	}
+
+	/**
+	 * A direct capability that is not a Steadhand one keeps the passwords.
+	 */
+	public function test_uninstall_keeps_the_passwords_of_an_agent_that_also_holds_a_direct_core_capability(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				Roles::ROLE  => true,
+				'edit_posts' => true,
+			)
+		);
+
+		$this->assertSame( 1, $passwords, 'edit_posts is not a Steadhand key, so the passwords stay.' );
+		$this->assertSame( array( 'edit_posts' => true ), $map, 'The agent role is removed; edit_posts is untouched.' );
+	}
+
+	/**
+	 * A key that is switched off still counts as a key: a role granted false is another key, and keeps the passwords.
+	 */
+	public function test_uninstall_keeps_the_passwords_of_an_agent_whose_other_role_is_granted_false(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				Roles::ROLE     => true,
+				'administrator' => false,
+			)
+		);
+
+		$this->assertSame( 1, $passwords, 'A key granted false is still a key the map holds, so the passwords stay.' );
+		$this->assertSame( array( 'administrator' => false ), $map, 'The agent role is removed; the other key is untouched.' );
+	}
+
+	/**
+	 * A map of the agent role and Steadhand capabilities only is the agent's own: its passwords go, and the map is emptied of Steadhand keys.
+	 */
+	public function test_uninstall_deletes_the_passwords_of_an_agent_whose_map_holds_only_steadhand_keys(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				Roles::ROLE        => true,
+				Capabilities::READ => true,
+			)
+		);
+
+		$this->assertSame( 0, $passwords, 'A map of the agent role and Steadhand keys only is the agent\'s own, so its passwords are deleted.' );
+		$this->assertSame( array(), $map, 'No Steadhand key or agent role key is left.' );
+	}
+
+	/**
+	 * An administrator who also holds the agent role keeps the passwords, and keeps the role's other key.
+	 */
+	public function test_uninstall_keeps_the_passwords_of_an_administrator_who_also_holds_the_agent_role(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				'administrator'    => true,
+				Roles::ROLE        => true,
+				Capabilities::READ => true,
+			)
+		);
+
+		$this->assertSame( 1, $passwords, 'A person who also holds administrator keeps the passwords.' );
+		$this->assertSame( array( 'administrator' => true ), $map, 'Only the agent role and the Steadhand key are removed.' );
+	}
+
+	/**
+	 * A user whose object does not show the agent role is an object another user's (the cache returns the sole agent for this ID): the
+	 * user is read from its stored map, where it holds an administrator key, so its passwords stay.
+	 */
+	public function test_uninstall_keeps_the_passwords_of_a_person_whose_cache_entry_holds_another_agent(): void {
+		$sole = $this->agent( 1 );
+		// The uninstall reads the users in login order. The person's login sorts first, so the person is read before the sole agent's
+		// role is removed from the database, while the cached object still lists the agent role.
+		$person = self::factory()->user->create(
+			array(
+				'role'       => 'administrator',
+				'user_login' => 'aaperson' . strtolower( wp_generate_password( 8, false ) ),
+			)
+		);
+		get_userdata( $person )->add_role( Roles::ROLE );
+		\WP_Application_Passwords::create_new_application_password( $person, array( 'name' => 'Admin app' ) );
+		clean_user_cache( $person );
+		// The cache returns the sole agent's own user data under the person's ID.
+		$this->poison( $person, 'users', get_userdata( $sole )->data );
+
+		try {
+			Roles::uninstall();
+		} finally {
+			$this->clear_faults();
+			Roles::install();
+		}
+
+		$map = $this->stored_map( $person ) ?? array();
+		$this->assertSame( 1, $this->stored_password_count( $person ), 'The person keeps its passwords; the object of another user does not decide that.' );
+		$this->assertArrayNotHasKey( Roles::ROLE, $map, 'The agent role is taken out of the stored map.' );
+		$this->assertArrayHasKey( 'administrator', $map, 'The other role stays.' );
+	}
+
+	/**
+	 * Two stored capability rows are not read as one map: nothing is written to either, and the passwords stay.
+	 */
+	public function test_uninstall_writes_nothing_to_a_user_with_two_stored_capability_rows(): void {
+		global $wpdb;
+
+		$agent   = $this->agent( 1 );
+		$objects = 0;
+		add_user_meta( $agent, $wpdb->get_blog_prefix() . 'capabilities', array( 'administrator' => true ) );
+		clean_user_cache( $agent );
+		$values = $this->capability_values( $agent );
+		$this->assertCount( 2, $values, 'Control: two stored rows before the uninstall.' );
+		$this->blank_user_object_loads( $objects );
+
+		try {
+			Roles::uninstall();
+		} finally {
+			$this->clear_faults();
+			Roles::install();
+		}
+
+		$this->assertGreaterThan( 0, $objects, 'The fault must have hit the user object read.' );
+		$this->assertSame( $values, $this->capability_values( $agent ), 'Both stored rows are left exactly as they were.' );
+		$this->assertSame( 1, $this->stored_password_count( $agent ), 'Nothing is written without one readable map, so the passwords stay.' );
+	}
+
+	/**
+	 * A user who never held the agent role loses the Steadhand capabilities in its stored map, as before, and keeps its passwords.
+	 */
+	public function test_uninstall_strips_steadhand_capabilities_from_a_user_who_never_held_the_agent_role(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				'subscriber'       => true,
+				Capabilities::READ => true,
+			)
+		);
+
+		$this->assertSame( 1, $passwords, 'A user without the agent key is not an agent, so its passwords stay.' );
+		$this->assertSame( array( 'subscriber' => true ), $map, 'The Steadhand capability is stripped, and nothing else is.' );
+	}
+
+	// Password rows that are not a list, and the checked reads of the revoke.
+
+	/**
+	 * A stored password row that is not a list (an empty string) is deleted by disable, so the disable is reported as done.
+	 */
+	public function test_disable_removes_a_stored_password_row_that_is_not_a_list(): void {
+		$this->as_admin();
+		$control = $this->agent( 0 );
+		update_user_meta( $control, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, '' );
+		$this->assertSame( 'agent_disabled', $this->handler->disable( $this->nonce( AgentsHandler::ACTION_DISABLE, $control ), $control )['code'], 'The row is removed and the disable is reported.' );
+		$this->assertFalse( $this->password_row_exists( $control ), 'The row that is not a list is gone.' );
+
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, '' );
+		$this->assertSame( 'agent_disabled', $this->handler->disable( $this->nonce( AgentsHandler::ACTION_DISABLE, $agent ), $agent )['code'] );
+	}
+
+	/**
+	 * A stored password row that is not a list is deleted by delete, so the agent is deleted.
+	 */
+	public function test_delete_removes_a_stored_password_row_that_is_not_a_list(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, '' );
+
+		$result = $this->handler->delete( $this->nonce( AgentsHandler::ACTION_DELETE, $agent ), $agent, true );
+
+		$this->assertSame( 'agent_deleted', $result['code'], 'The row that is not a list does not stop the delete.' );
+		$this->assertFalse( get_userdata( $agent ) instanceof WP_User, 'The agent is gone.' );
+	}
+
+	/**
+	 * With the passwords unreadable, a disable of a row that is not a list still reports the failure.
+	 */
+	public function test_disable_still_reports_failure_when_the_stored_passwords_cannot_be_read_and_the_row_is_not_a_list(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, '' );
+		$reads = 0;
+		$this->blank_shape( 'steadhand:password_uuids', AgentsHandler::class, 'stored_password_uuids', null, $reads );
+
+		$result = $this->handler->disable( $this->nonce( AgentsHandler::ACTION_DISABLE, $agent ), $agent );
+
+		$this->clear_faults();
+		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked the password read.' );
+		$this->assertSame( 'disable_failed', $result['code'], 'A failed read is not a confirmed revoke.' );
+	}
+
+	/**
+	 * The revoke of every password reports failure when its checked read of the stored passwords fails, and the fault is only that read.
+	 */
+	public function test_revoke_all_reports_failure_when_the_checked_read_of_the_stored_passwords_fails(): void {
+		$this->as_admin();
+		$agent = $this->agent( 1 );
+		$reads = 0;
+		$this->blank_shape( 'steadhand:password_uuids', '', '', null, $reads );
+
+		$result = $this->handler->revoke_all( $this->nonce( AgentsHandler::ACTION_REVOKE_ALL, $agent ), $agent );
+
+		$this->clear_faults();
+		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked the checked read.' );
+		$this->assertSame( 'revoke_failed', $result['code'], 'A failed checked read after the revoke is not a confirmed revoke.' );
+	}
+
+	/**
+	 * A failed read of the attributed links does not count as "no links": the delete is refused, and the agent is kept. The leftover
+	 * value is the 0 an earlier query could leave behind.
+	 */
+	public function test_delete_is_refused_when_the_content_links_count_cannot_be_read(): void {
+		$this->as_admin();
+		$control = $this->agent( 0 );
+		$this->assertSame( 'agent_deleted', $this->handler->delete( $this->nonce( AgentsHandler::ACTION_DELETE, $control ), $control, true )['code'], 'Control: an agent with no content is deleted.' );
+
+		$agent = $this->agent( 1 );
+		$reads = 0;
+		$this->blank_shape( 'steadhand:content_links', AgentsHandler::class, 'holds_attributed_content', '0', $reads );
+
+		$result = $this->handler->delete( $this->nonce( AgentsHandler::ACTION_DELETE, $agent ), $agent, true );
+
+		$this->clear_faults();
+		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked the links read.' );
+		$this->assertSame( 'delete_has_content', $result['code'], 'A failed links read refuses the delete.' );
+		$this->assertInstanceOf( WP_User::class, get_userdata( $agent ), 'The agent still exists.' );
+		$this->assertSame( 1, $this->stored_password_count( $agent ), 'The agent keeps its password.' );
+	}
+
+	/**
+	 * The Agents screen shows an agent only when the object read is the user asked for. An object of another user in the cache is refused.
+	 */
+	public function test_the_agents_screen_refuses_an_agent_whose_cached_object_is_another_user(): void {
+		$this->as_admin();
+		$agent  = $this->agent( 0 );
+		$other  = $this->agent( 0 );
+		$method = new \ReflectionMethod( AgentsScreen::class, 'agent_for' );
+		$screen = new AgentsScreen( $this->handler );
+
+		$this->assertInstanceOf( WP_User::class, $method->invoke( $screen, $agent ), 'Control: the agent is shown.' );
+
+		// The cache returns another dedicated agent's user data under this agent's ID: a user that would pass the agent check on its own.
+		$this->poison( $agent, 'users', get_userdata( $other )->data );
+		$this->assertNull( $method->invoke( $screen, $agent ), 'A user object for another ID is not the agent asked for.' );
 	}
 }

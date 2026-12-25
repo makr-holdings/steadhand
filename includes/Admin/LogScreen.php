@@ -781,8 +781,9 @@ final class LogScreen {
 			return true;
 		}
 
-		// The post must be the one the entry names, and its row must match the object: a read that returns another post is not shown.
-		if ( null === FreshPost::confirmed_post( $object_id, true ) ) {
+		// The post must be the one the entry names. A cached object that differs from its stored row is read from the row (checked_post()),
+		// so a stale cache does not hide the entry; a read that returns another post, or a row that cannot be read, is not shown.
+		if ( null === FreshPost::checked_post( $object_id, true ) ) {
 			return false;
 		}
 

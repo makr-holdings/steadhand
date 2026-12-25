@@ -196,16 +196,20 @@ final class FreshPost {
 	}
 
 	/**
-	 * The post of an ID for the read checks. The cached object is used when its light columns match the stored row. When the row
-	 * is read cleanly and they differ, the post is built from the stored row, and the cache is not changed. Null when the post does
-	 * not exist, or when its row cannot be read or is not the post's.
+	 * The post of an ID for the read checks. The cached object is used when its columns match the stored row. When the row is read
+	 * cleanly and they differ, the post is built from the stored row, and the cache is not changed. Null when the post does not exist,
+	 * or when its row cannot be read or is not the post's.
+	 *
+	 * With $whole false only the light columns (CHECK_COLUMNS) are compared, which is enough to decide the post's type, status and
+	 * parent. A display read of the post's text passes $whole true, so a cached title or content that differs from the row is not shown.
 	 *
 	 * Nothing is decided here on the post's type, status or parent; the callers do that on the returned object.
 	 *
-	 * @param int $post_id Post ID.
+	 * @param int  $post_id Post ID.
+	 * @param bool $whole   Whether to compare every core column (POST_COLUMNS), or only CHECK_COLUMNS.
 	 * @return \WP_Post|null
 	 */
-	public static function checked_post( int $post_id ): ?\WP_Post {
+	public static function checked_post( int $post_id, bool $whole = false ): ?\WP_Post {
 		if ( $post_id < 1 ) {
 			return null;
 		}
@@ -215,7 +219,7 @@ final class FreshPost {
 			return null;
 		}
 
-		$outcome = self::outcome( $post, false );
+		$outcome = self::outcome( $post, $whole );
 		if ( self::MATCHES === $outcome ) {
 			return $post;
 		}

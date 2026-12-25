@@ -349,7 +349,8 @@ final class AgentsScreen {
 
 		$user = get_userdata( $id );
 
-		return $user instanceof \WP_User && Agents::is_agent( $user ) ? $user : null;
+		// A user object for another ID is refused: it cannot be shown as the agent asked for.
+		return $user instanceof \WP_User && (int) $user->ID === $id && Agents::is_agent( $user ) ? $user : null;
 	}
 
 	/**

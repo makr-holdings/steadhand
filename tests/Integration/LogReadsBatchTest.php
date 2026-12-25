@@ -384,4 +384,56 @@ final class LogReadsBatchTest extends PostWriteTestCase {
 		$this->assertSame( $alpha, $diff['sections'][0]['removed'][0]['id'], 'The ID of the term is the one the snapshot names.' );
 		$this->assertNull( $diff['sections'][0]['removed'][0]['name'], 'A term read that returns another term names nothing.' );
 	}
+
+	// Display reads: a cached copy that differs from its stored row is read from the row. A cached copy of another post is still refused.
+
+	/**
+	 * A cached copy of the post that differs only in its menu order is not another post: the entry is still shown, and so is its diff.
+	 */
+	public function test_a_stale_cached_menu_order_still_shows_the_entry_and_its_diff(): void {
+		[ $post, $entry ] = $this->updated_post();
+		$id               = (int) $entry['id'];
+		wp_set_current_user( $this->admin_id() );
+
+		$control = EntryDiff::for_entry( $entry )['status'];
+		$this->assertNotSame( EntryDiff::STATUS_UNAVAILABLE, $control, 'Control: the diff is available.' );
+		$this->assertStringNotContainsString( 'Hidden: you are not allowed', $this->render_entry( $id ), 'Control: the entry is shown.' );
+
+		$stale             = clone get_post( $post );
+		$stale->menu_order = 7;
+		wp_cache_set( $post, $stale, 'posts' );
+
+		$this->assertSame( $control, EntryDiff::for_entry( $entry )['status'], 'A cached copy that differs only in its menu order gives the same diff.' );
+		$html = $this->render_entry( $id );
+		$this->assertStringNotContainsString( 'Hidden: you are not allowed', $html, 'A stale cached copy of the entry\'s own post does not hide the entry.' );
+		$this->assertStringContainsString( 'After title', $html, 'The change is shown.' );
+	}
+
+	/**
+	 * A cached attachment whose title differs from its stored row shows the stored title in the featured-image diff, not the cached one.
+	 */
+	public function test_a_stale_cached_attachment_title_shows_the_stored_title(): void {
+		$image = (int) self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', 0 );
+
+		$agent = $this->act_as_agent( array( Capabilities::MEDIA => true ) );
+		$post  = $this->admin_post( array( 'post_status' => 'draft' ) );
+		$this->execute_ability(
+			self::FEATURED,
+			array(
+				'id'       => $post,
+				'media_id' => $image,
+			)
+		);
+
+		wp_set_current_user( $this->admin_id() );
+		$entry = $this->entry_of( $agent );
+		$title = get_post( $image )->post_title;
+
+		$stale             = clone get_post( $image );
+		$stale->post_title = 'Stale cached title';
+		wp_cache_set( $image, $stale, 'posts' );
+
+		$diff = EntryDiff::for_entry( $entry );
+		$this->assertSame( $title, $diff['sections'][0]['after']['title'], 'A cached copy whose title differs from its row shows the stored title.' );
+	}
 }

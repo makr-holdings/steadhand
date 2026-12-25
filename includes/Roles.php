@@ -44,8 +44,9 @@ final class Roles {
 	 *
 	 * Users are never deleted. An account whose only role is the agent role loses its
 	 * application passwords, because those credentials were issued for an agent. An
-	 * account that also holds another role keeps them, and loses only the agent role
-	 * and the Steadhand capabilities.
+	 * account whose stored capability map holds any key other than the agent role and
+	 * the Steadhand capabilities (another role, a direct capability, or a role granted
+	 * false) keeps them, and loses only the agent role and the Steadhand capabilities.
 	 *
 	 * @return void
 	 */
@@ -81,16 +82,15 @@ final class Roles {
 					\WP_Application_Passwords::delete_all_application_passwords( $user_id );
 				}
 				$user->remove_role( self::ROLE );
-			} else {
-				// The object is missing, is another user's, or was built without its roles (a failed meta read). The user is not
-				// skipped: the agent role is taken out of the stored capability map.
-				self::strip_stored_role( $user_id );
-			}
 
-			if ( $loaded ) {
 				foreach ( Capabilities::all() as $capability ) {
 					$user->remove_cap( $capability );
 				}
+			} else {
+				// The object is missing, is another user's, or was built without its roles (a failed meta read), or the agent role is not
+				// registered so the object does not list it. The user is not skipped: the stored map is changed directly. The object is
+				// not written afterwards: its map still holds the keys that were just removed, and a write would put them back.
+				self::strip_stored_role( $user_id );
 			}
 		}
 
@@ -98,9 +98,12 @@ final class Roles {
 	}
 
 	/**
-	 * Removes the agent role and the Steadhand capabilities from a user's stored capability map, for a user whose object does not show the
-	 * role. The row is read with a checked read, which is retried once. A map that cannot be read is left alone: nothing is written without
-	 * it. When the agent role is the only role stored, the user's Application Passwords go too, as they do on the object path.
+	 * Removes the agent role and the Steadhand capabilities from a user's stored capability map. The row is read with a checked read, which
+	 * is retried once. A map that cannot be read is left alone: nothing is written without it. A map with no Steadhand key is left alone too.
+	 *
+	 * The Application Passwords go only when the agent role is in the map and every key of the map is the agent role or a Steadhand
+	 * capability (holds_only_steadhand_keys()). Any other key, whatever its value, keeps them: that user is a person who also holds
+	 * something else. The passwords are revoked before the map is written, so a failed revoke leaves the agent role in place.
 	 *
 	 * Best-effort: a listener that throws stops this user's clean-up and nothing else. Uninstall must not fail on it.
 	 *
@@ -124,11 +127,11 @@ final class Roles {
 			}
 
 			$map = maybe_unserialize( $rows[0]['meta_value'] ?? null );
-			if ( ! is_array( $map ) || ! array_key_exists( self::ROLE, $map ) ) {
+			if ( ! is_array( $map ) || ! self::holds_a_steadhand_key( $map ) ) {
 				return;
 			}
 
-			if ( ! self::holds_another_role( $map ) ) {
+			if ( array_key_exists( self::ROLE, $map ) && self::holds_only_steadhand_keys( $map ) ) {
 				self::revoke_stored_passwords( $user_id );
 			}
 
@@ -163,15 +166,33 @@ final class Roles {
 	}
 
 	/**
-	 * Whether a stored capability map holds a role other than the agent role. Only a key that is a registered role and is truthy counts,
-	 * as WordPress decides a user's roles.
+	 * Whether every key of a stored capability map is the agent role or a Steadhand capability (Capabilities::all()). The value of a key
+	 * does not matter: a key that is any other name, even one granted false or one that is not a registered role, makes the map a person's.
 	 *
 	 * @param array<mixed> $map The stored capability map.
 	 * @return bool
 	 */
-	private static function holds_another_role( array $map ): bool {
-		foreach ( $map as $name => $granted ) {
-			if ( $granted && self::ROLE !== $name && is_string( $name ) && wp_roles()->is_role( $name ) ) {
+	private static function holds_only_steadhand_keys( array $map ): bool {
+		$own = array_merge( array( self::ROLE ), Capabilities::all() );
+
+		foreach ( array_keys( $map ) as $key ) {
+			if ( ! in_array( (string) $key, $own, true ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether a stored capability map holds the agent role or a Steadhand capability as a key, whatever its value.
+	 *
+	 * @param array<mixed> $map The stored capability map.
+	 * @return bool
+	 */
+	private static function holds_a_steadhand_key( array $map ): bool {
+		foreach ( array_keys( $map ) as $key ) {
+			if ( in_array( (string) $key, array_merge( array( self::ROLE ), Capabilities::all() ), true ) ) {
 				return true;
 			}
 		}

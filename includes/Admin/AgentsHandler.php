@@ -1349,7 +1349,8 @@ final class AgentsHandler {
 	}
 
 	/**
-	 * Revokes every Application Password of a user, and checks that none is left. A throw counts as a failure.
+	 * Revokes every Application Password of a user, and checks that none is left. A throw counts as a failure. The passwords are checked with
+	 * a checked read. A stored row that is not a list is deleted when that read shows it, since core's delete leaves such a row in place.
 	 *
 	 * @param int $user_id The user ID.
 	 * @return bool True when the user holds no Application Password afterwards.
@@ -1357,8 +1358,38 @@ final class AgentsHandler {
 	private function revoke_every_password( int $user_id ): bool {
 		$deleted = \WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
+		// Core deletes a list of passwords only. A stored value that is not a list is left in place by its delete, so the row
+		// is deleted here, when a checked read has shown it. A failed read deletes nothing.
+		if ( ! is_wp_error( $deleted ) && $this->stored_password_row_is_not_a_list( $user_id ) ) {
+			delete_user_meta( $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS );
+		}
+
 		// A failed read of the stored passwords is not an empty list: the revoke is then not confirmed.
 		return ! is_wp_error( $deleted ) && array() === $this->stored_password_uuids( $user_id );
+	}
+
+	/**
+	 * Whether a stored Application Passwords row holds a value that is not a list, read with a checked read. False when the read
+	 * fails, so an unreadable row is never taken for a bad one.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return bool
+	 */
+	private function stored_password_row_is_not_a_list( int $user_id ): bool {
+		global $wpdb;
+
+		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:password_rows */ meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared above; the table is core's.
+		if ( null === $rows ) {
+			return false;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( ! is_array( maybe_unserialize( $row['meta_value'] ?? null ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
