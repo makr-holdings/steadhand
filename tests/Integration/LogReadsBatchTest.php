@@ -316,6 +316,30 @@ final class LogReadsBatchTest extends PostWriteTestCase {
 		$this->assertSame( EntryDiff::STATUS_UNAVAILABLE, EntryDiff::for_entry( $entry )['status'], 'A revision read that returns another revision is unavailable.' );
 	}
 
+	/**
+	 * A cached revision whose parent and text belong to another post does not change the diff. The revision is read from its stored row, which
+	 * is this post's revision, so the diff is the one the stored rows give. A plain cache read would take the cached revision for this one and
+	 * give an unavailable diff.
+	 */
+	public function test_a_cached_revision_of_another_post_does_not_change_the_text_diff(): void {
+		[ $post, $entry ] = $this->updated_post();
+		wp_set_current_user( $this->admin_id() );
+
+		$control = EntryDiff::for_entry( $entry );
+		$this->assertSame( EntryDiff::STATUS_OK, $control['status'], 'Control: the text change is shown.' );
+
+		$other = $this->admin_post( array( 'post_status' => 'draft' ) );
+		$after = get_post( (int) $entry['after_snapshot_id'] );
+		$this->assertSame( $post, (int) $after->post_parent, 'Control: the after-state is a revision of the post.' );
+
+		$foreign              = clone $after;
+		$foreign->post_parent = (string) $other;
+		$foreign->post_title  = 'Another post\'s revision';
+		$this->poison( (int) $entry['after_snapshot_id'], 'posts', $foreign );
+
+		$this->assertSame( $control, EntryDiff::for_entry( $entry ), 'A cached revision of another post is replaced by the stored revision, so the diff is unchanged.' );
+	}
+
 	public function test_a_featured_image_title_is_not_shown_when_the_attachment_read_returns_another_attachment(): void {
 		$first  = (int) self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', 0 );
 		$second = (int) self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', 0 );
@@ -407,6 +431,37 @@ final class LogReadsBatchTest extends PostWriteTestCase {
 		$html = $this->render_entry( $id );
 		$this->assertStringNotContainsString( 'Hidden: you are not allowed', $html, 'A stale cached copy of the entry\'s own post does not hide the entry.' );
 		$this->assertStringContainsString( 'After title', $html, 'The change is shown.' );
+	}
+
+	/**
+	 * A cached copy whose author differs from the stored row is not the post the capability is about. The capability is read from the cached
+	 * object, so a viewer who may edit only its own posts would be shown an entry about someone else's post. The entry is hidden, and its
+	 * diff is unavailable.
+	 */
+	public function test_a_cached_copy_whose_author_differs_hides_the_entry_and_its_diff_from_a_viewer_who_may_edit_only_its_own(): void {
+		[ $post, $entry ] = $this->updated_post();
+		$id               = (int) $entry['id'];
+
+		// The viewer is an author with manage_options, so the log opens, but it may edit only its own posts. The stored author is the administrator.
+		$viewer = self::factory()->user->create( array( 'role' => 'author' ) );
+		get_userdata( $viewer )->add_cap( 'manage_options', true );
+		wp_set_current_user( $viewer );
+
+		$this->assertSame( EntryDiff::STATUS_FORBIDDEN, EntryDiff::for_entry( $entry )['status'], 'Control: an author who may not edit the post is refused.' );
+		$this->assertStringContainsString( 'Hidden: you are not allowed', $this->render_entry( $id, $viewer ), 'Control: the entry is hidden.' );
+
+		// The cached copy names the viewer as the author, so the cached object would let the viewer edit it. The stored row does not.
+		$stale              = clone get_post( $post );
+		$stale->post_author = (string) $viewer;
+		wp_cache_set( $post, $stale, 'posts' );
+
+		$diff = EntryDiff::for_entry( $entry );
+		$this->assertSame( EntryDiff::STATUS_UNAVAILABLE, $diff['status'], 'A cached copy whose author differs from its row gives an unavailable diff.' );
+		$this->assertSame( array(), $diff['sections'], 'No content of the post is shown.' );
+
+		$html = $this->render_entry( $id, $viewer );
+		$this->assertStringContainsString( 'Hidden: you are not allowed', $html, 'A cached copy whose author differs from its row hides the entry.' );
+		$this->assertStringNotContainsString( 'After title', $html, 'The change is not shown.' );
 	}
 
 	/**

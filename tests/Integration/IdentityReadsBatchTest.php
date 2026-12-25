@@ -699,6 +699,21 @@ final class IdentityReadsBatchTest extends MenuWriteTestCase {
 	}
 
 	/**
+	 * A stored map that holds Steadhand capabilities and no agent-role key keeps its passwords: the passwords go only when the map holds the
+	 * agent role. The Steadhand capability is still stripped from the map.
+	 */
+	public function test_uninstall_keeps_the_passwords_of_a_stored_map_that_holds_only_steadhand_capabilities_and_no_agent_role_key(): void {
+		[ , $passwords, $map ] = $this->uninstall_with_unregistered_role(
+			array(
+				Capabilities::READ => true,
+			)
+		);
+
+		$this->assertSame( 1, $passwords, 'A map without the agent-role key keeps its passwords, even when every key is a Steadhand capability.' );
+		$this->assertSame( array(), $map, 'The Steadhand capability is stripped from the stored map.' );
+	}
+
+	/**
 	 * An administrator who also holds the agent role keeps the passwords, and keeps the role's other key.
 	 */
 	public function test_uninstall_keeps_the_passwords_of_an_administrator_who_also_holds_the_agent_role(): void {

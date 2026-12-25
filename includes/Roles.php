@@ -42,11 +42,12 @@ final class Roles {
 	/**
 	 * Remove the agent role and strip Steadhand capabilities from every user.
 	 *
-	 * Users are never deleted. An account whose only role is the agent role loses its
-	 * application passwords, because those credentials were issued for an agent. An
-	 * account whose stored capability map holds any key other than the agent role and
-	 * the Steadhand capabilities (another role, a direct capability, or a role granted
-	 * false) keeps them, and loses only the agent role and the Steadhand capabilities.
+	 * Users are never deleted. On the ordinary path, an account whose object lists the agent role as its only role loses its
+	 * application passwords, because those credentials were issued for an agent; an account that holds any other role keeps them.
+	 * On the stored path, an account whose object does not list the agent role (its roles did not load, or the role is not
+	 * registered) is read from its stored capability map, and loses its passwords only when that map holds nothing but the agent
+	 * role and the Steadhand capabilities. Any other key (another role, a direct capability, or a role granted false) keeps them.
+	 * On either path the agent role and the Steadhand capabilities are removed.
 	 *
 	 * @return void
 	 */

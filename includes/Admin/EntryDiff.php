@@ -77,6 +77,11 @@ final class EntryDiff {
 				return self::result( self::STATUS_UNAVAILABLE, $kind, array() );
 			}
 
+			// The capability below reads the cached object, so it must be confirmed against the stored row first (the light check).
+			if ( null === FreshPost::confirmed_post( $object_id ) ) {
+				return self::result( self::STATUS_UNAVAILABLE, $kind, array() );
+			}
+
 			if ( ! current_user_can( 'edit_post', $object_id ) ) {
 				return self::result( self::STATUS_FORBIDDEN, $kind, array() );
 			}

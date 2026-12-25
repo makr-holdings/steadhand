@@ -787,6 +787,12 @@ final class LogScreen {
 			return false;
 		}
 
+		// current_user_can() reads the cached object, so its author, status, type and parent must be confirmed against the stored row
+		// first (the light check). A cached object that differs in them is not the post the capability is about: the entry is hidden.
+		if ( null === FreshPost::confirmed_post( $object_id ) ) {
+			return false;
+		}
+
 		return current_user_can( 'edit_post', $object_id );
 	}
 

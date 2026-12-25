@@ -380,9 +380,10 @@ final class UpdatePost extends Ability {
 		}
 
 		// The post is checked again on the fresh copy before any revision is saved. A call that no longer passes the object check
-		// saves nothing, and so does a post that cannot be made fresh (see FreshPost).
+		// saves nothing, and so does a post that cannot be made fresh (see FreshPost). The refusal is recorded, not null: a read
+		// that failed here must not let execute() authorize again, see no refusal, and write.
 		if ( ! $fresh || ! $this->authorize_object( $input ) ) {
-			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, null, false );
+			$this->state[ $post_id ] = $this->state_for( 0, false, $metadata, PostReader::not_found(), false );
 
 			return array(
 				'id'       => 0,

@@ -124,6 +124,61 @@ final class UpdatePostUnconfirmedRowTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * Blanks each statement that is made from authorize_object() when it is called by snapshot(), and counts them.
+	 *
+	 * @param int $count Incremented for each blanked statement.
+	 */
+	private function blank_reads_of_authorize_in_snapshot( int &$count ): void {
+		$this->add_fault_hook(
+			function ( $query ) use ( &$count ) {
+				if ( ! str_contains( (string) $query, 'steadhand:post_' ) ) {
+					return $query;
+				}
+
+				$frames = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- A test helper that reads the call stack.
+				foreach ( $frames as $index => $frame ) {
+					if ( 'authorize_object' !== ( $frame['function'] ?? '' ) || UpdatePost::class !== ( $frame['class'] ?? '' ) ) {
+						continue;
+					}
+
+					if ( 'snapshot' === (string) ( $frames[ $index + 1 ]['function'] ?? '' ) ) {
+						++$count;
+
+						return '';
+					}
+				}
+
+				return $query;
+			}
+		);
+	}
+
+	/**
+	 * A failed read of the object check in snapshot(), on a page whose template the theme lacks, must still refuse the call with the template
+	 * refusal, or with another refusal, and write nothing. snapshot() stored no refusal, so execute() authorized again, found none, and wrote
+	 * the title and reported a partial update.
+	 */
+	public function test_a_failed_object_check_in_snapshot_on_a_page_without_its_template_refuses_and_writes_nothing(): void {
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		// Control: the same call with no fault is refused for the template, which is the refusal the write path gives.
+		$control = $this->page_without_its_template( 'Control' );
+		$healthy = $this->update_title( $control, 'Changed' );
+		$this->assertSame( 'steadhand_refused_invalid_template', $this->refusal_code( $healthy ), 'Control: a healthy call is refused for the missing template.' );
+
+		$page  = $this->page_without_its_template( 'Old' );
+		$reads = 0;
+		$this->blank_reads_of_authorize_in_snapshot( $reads );
+		$result = $this->update_title( $page, 'New' );
+		$this->clear_faults();
+
+		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked a read made by the object check in snapshot().' );
+		$this->assertTrue( $result['isError'], 'The call is refused, not reported as a partial update.' );
+		$this->assertNotSame( 'steadhand_update_partial', $this->refusal_code( $result ), 'A refusal before the write is not a partial update.' );
+		$this->assertSame( 'Old', $this->row( $page )['post_title'], 'The title is not written.' );
+	}
+
+	/**
 	 * A blank row read in snapshot() on an ordinary post refuses the call, saves no revision and writes no title. Without the refusal the
 	 * write would go ahead with no snapshot, so the undo would be lost.
 	 */
