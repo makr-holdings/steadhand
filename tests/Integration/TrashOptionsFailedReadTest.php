@@ -1052,7 +1052,59 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 		);
 	}
 
-	public function test_a_live_restore_lowered_to_pending_whose_slug_is_lost_is_a_partial_error(): void {
+	/**
+	 * A live restore of a childless page, lowered to pending by a plugin. The restore's slug is checked before the write, for the live
+	 * status it asks for, so the blanked first held-slug read refuses it before anything is written: the page stays in the trash, with
+	 * its slug and status.
+	 */
+	public function test_a_live_restore_lowered_to_pending_is_refused_before_the_write_when_its_slug_cannot_be_checked(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_name'   => 'live-parent',
+			)
+		);
+		$this->live_trasher();
+		$this->assertIsArray( $this->trash( $parent ), 'Control: the publisher trashes the live parent.' );
+		$trashed_slug = (string) get_post( $parent )->post_name;
+
+		$lowered = 0;
+		$lower   = static function ( array $data, array $postarr ) use ( $parent, &$lowered ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $parent && 'publish' === ( $data['post_status'] ?? '' ) ) {
+				++$lowered;
+				$data['post_status'] = 'pending';
+			}
+
+			return $data;
+		};
+		add_filter( 'wp_insert_post_data', $lower, 10, 2 );
+
+		$out = null;
+		try {
+			$this->with_nth_query_blanked(
+				'steadhand:held_slug',
+				1,
+				function () use ( &$out, $parent ): void {
+					$out = $this->restore( $parent );
+				}
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $lower, 10 );
+		}
+
+		$this->assert_refused( $out, 'steadhand_refused_slug_unchecked' );
+		$this->assertSame( 0, $lowered, 'Nothing was written, so the lowering save never ran.' );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		clean_post_cache( $parent );
+		$this->assertSame( $trashed_slug, (string) get_post( $parent )->post_name, 'The page keeps the slug it had in the trash.' );
+	}
+
+	/**
+	 * The partial path, kept covered: the restore's own check passes, a plugin lowers it to pending, and the held-slug read made during the
+	 * write is blanked, together with the marked options read, so the backstop's walk answers true. The page is left restored with no slug.
+	 */
+	public function test_a_live_restore_lowered_to_pending_whose_slug_is_lost_during_the_write_is_a_partial_error(): void {
 		// A childless page: only the unreadable read makes the backstop's walk answer true.
 		$parent = $this->admin_post(
 			array(
@@ -1075,11 +1127,10 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 
 		$out = null;
 		try {
-			// The first slug read is blanked, so the write loses the slug. The marked options read is blanked too, so the backstop's
-			// live-children walk cannot read the rows and answers true.
+			// The check's read (the first) passes. The write's read (the second) is blanked, and so is the marked options read.
 			$this->with_nth_query_blanked(
 				'steadhand:held_slug',
-				1,
+				2,
 				function () use ( &$out, $parent ): void {
 					$this->with_blanked_query(
 						self::MARKER,
