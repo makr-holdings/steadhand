@@ -298,12 +298,18 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 			)
 		);
 
-		$expected = array(
-			'R & D; results' => 'r-d-results',
-			'A & B; C'       => 'a-b-c',
-			'5 <6 reasons'   => '5-6-reasons',
+		// A plain title has a fixed slug. Titles with entities or tags are checked against the title WordPress stored: the versions
+		// clean those titles differently, so a fixed slug would depend on the WordPress version.
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'Plain title here',
+				'status' => 'publish',
+			)
 		);
-		foreach ( $expected as $title => $slug ) {
+		$this->assertSame( 'plain-title-here', $this->row_of( (int) $out['id'] )['slug'] );
+
+		foreach ( array( 'R & D; results', 'A & B; C', '5 <6 reasons' ) as $title ) {
 			$out = $this->output_of(
 				self::CREATE_TOOL,
 				array(
@@ -312,7 +318,7 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 				)
 			);
 
-			$this->assertSame( $slug, $this->row_of( (int) $out['id'] )['slug'], "The slug of the title \"$title\"." );
+			$this->assertSame( sanitize_title( $this->title_of( (int) $out['id'] ) ), $this->row_of( (int) $out['id'] )['slug'], "The slug of the title \"$title\" is the slug of the title WordPress stored." );
 			$this->assertSame( 'publish', $this->row_of( (int) $out['id'] )['status'], "The status of the title \"$title\"." );
 		}
 	}
@@ -328,31 +334,44 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 			)
 		);
 
-		$expected = array(
-			'<script>x</script>hey' => 'hey',
-			'Fish &copy chips; ok'  => 'fish-chips-ok',
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => '',
+				'post_title'  => 'Old draft title',
+			)
 		);
-		foreach ( $expected as $title => $slug ) {
-			$draft = $this->admin_post(
-				array(
-					'post_status' => 'draft',
-					'post_name'   => '',
-					'post_title'  => 'Old draft title',
-				)
-			);
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $draft,
+				'title'  => 'Fish &copy chips; ok',
+				'status' => 'publish',
+			)
+		);
+		$this->assertSame( 'fish-chips-ok', $this->row_of( $draft )['slug'], 'The slug of the new title "Fish &copy chips; ok".' );
+		$this->assertSame( 'publish', $this->row_of( $draft )['status'] );
 
-			$this->output_of(
-				self::UPDATE_TOOL,
-				array(
-					'id'     => $draft,
-					'title'  => $title,
-					'status' => 'publish',
-				)
-			);
-
-			$this->assertSame( $slug, $this->row_of( $draft )['slug'], "The slug of the new title \"$title\"." );
-			$this->assertSame( 'publish', $this->row_of( $draft )['status'], "The status after publishing \"$title\"." );
-		}
+		// A title with a tag: WordPress versions strip the tag differently, so the slug is checked against the title WordPress stored.
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => '',
+				'post_title'  => 'Old draft title',
+			)
+		);
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $draft,
+				'title'  => '<script>x</script>hey',
+				'status' => 'publish',
+			)
+		);
+		$stored = $this->title_of( $draft );
+		$this->assertNotSame( '<script>x</script>hey', $stored, 'WordPress does not store the raw title, whatever it strips.' );
+		$this->assertSame( sanitize_title( $stored ), $this->row_of( $draft )['slug'], 'The slug is the slug of the title WordPress stored.' );
+		$this->assertSame( 'publish', $this->row_of( $draft )['status'] );
 	}
 
 	/**
@@ -1001,6 +1020,70 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 	}
 
 	/**
+	 * The same locked page, saved by the writer with its own slug sent. The slug is kept, and no check is made, so a verifying read that
+	 * would be blanked is never made. A save that checked a locked page's slug would make that read, and the blank would refuse it.
+	 */
+	public function test_a_locked_page_saved_by_the_writer_with_its_own_slug_sent_keeps_it_without_a_check(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type' => 'page',
+				'post_name' => 'locked-direct',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_name'   => 'locked-direct-kid',
+				'post_parent' => $parent,
+			)
+		);
+		$agent = $this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->on(
+			'map_meta_cap',
+			static function ( array $caps, string $cap, int $user_id ) use ( $agent ): array {
+				if ( 'publish_post' === $cap && $agent === $user_id ) {
+					return array( 'do_not_allow' );
+				}
+
+				return $caps;
+			},
+			10,
+			3
+		);
+		$this->assertTrue( PostWriter::locked( get_post( $parent ) ), 'Control: the page is locked for this agent.' );
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_contains( $query, self::CHECK_READ ),
+			$faults
+		);
+		try {
+			$saved = $this->in_write(
+				static fn(): int|\WP_Error => PostWriter::update(
+					$parent,
+					array(
+						'post_name'  => 'locked-direct',
+						'post_title' => 'Direct edit',
+					),
+					static fn(): bool => true
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertSame( 0, $faults, 'A locked page makes no slug check, so no verifying read is made for it.' );
+		$this->assertSame( $parent, $saved, 'The writer saves the locked page: nothing refuses it.' );
+		$this->assertSame( 'locked-direct', $this->row_of( $parent )['slug'] );
+		$this->assertSame( 'publish', $this->row_of( $parent )['status'] );
+		$this->assertSame( 'Direct edit', $this->title_of( $parent ) );
+	}
+
+	/**
 	 * A slug change whose save another plugin moves into a registered custom live status, with core's uniqueness read blanked inside the
 	 * write only. The guard sees the custom status, verifies the slug it had checked before the save, and stores that: no duplicate is
 	 * stored, and the call reports a partial result that names the slug stored.
@@ -1201,7 +1284,7 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 		$this->assertTrue( $forced, 'Control: the trash marker write was made to fail.' );
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( self::PARTIAL, $result->get_error_code() );
-		$this->assertStringContainsString( 'trash', $result->get_error_message(), 'The result says the post is in the trash.' );
+		$this->assertStringContainsString( 'was moved to the trash, but Steadhand could not record it', $result->get_error_message(), 'The result says the post was moved and is not recorded.' );
 		$this->assertSame( 'trash', $this->row_of( $post )['status'], 'The post is in the trash.' );
 	}
 
@@ -1251,7 +1334,238 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 		$this->assertGreaterThan( 0, $faults, 'The rollback\'s check was blanked.' );
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( self::PARTIAL, $result->get_error_code() );
-		$this->assertStringContainsString( 'draft', $result->get_error_message(), 'The result says the post is a draft.' );
+		$this->assertStringContainsString( 'moved the post back as draft', $result->get_error_message(), 'The result says the post is a draft.' );
 		$this->assertSame( 'draft', $this->row_of( $post )['status'], 'The stored status is draft.' );
+	}
+
+	/**
+	 * The hooks a nested insert is made from during a create: a filter on wp_insert_post_data before and after our guard, and a
+	 * wp_unique_post_slug callback.
+	 */
+	public static function nested_insert_hooks(): array {
+		return array(
+			'wp_insert_post_data at 10'          => array(
+				'wp_insert_post_data',
+				10,
+			),
+			'wp_insert_post_data at PHP_INT_MAX' => array(
+				'wp_insert_post_data',
+				PHP_INT_MAX,
+			),
+			'wp_unique_post_slug callback'       => array(
+				'wp_unique_post_slug',
+				10,
+			),
+		);
+	}
+
+	/**
+	 * Another plugin inserts another live post with its own slug, from inside a create's save. The create keeps the slug it asked for, as
+	 * it does on a site without the check: the nested post's answer is not the create's answer, and both posts are stored as they are.
+	 * The nested insert is made only once the create has reached its slug step, so it is inside the write, not the check before it.
+	 *
+	 * @param string $hook     The hook the nested insert is made from.
+	 * @param int    $priority The priority of that hook.
+	 *
+	 * @dataProvider nested_insert_hooks
+	 */
+	public function test_a_create_that_another_plugin_nests_a_live_insert_into_keeps_its_slug( string $hook, int $priority ): void {
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$armed = false;
+		$this->on(
+			'wp_insert_post_parent',
+			static function ( mixed $parent_id, mixed $saved_id = 0 ) use ( &$armed ): mixed {
+				if ( ! $armed && 0 === (int) $saved_id && get_current_user_id() > 0 ) {
+					$armed = true;
+				}
+
+				return $parent_id;
+			},
+			10,
+			2
+		);
+
+		$nested = 0;
+		$this->on(
+			$hook,
+			static function ( mixed $value ) use ( &$armed, &$nested ): mixed {
+				if ( ! $armed || 0 !== $nested ) {
+					return $value;
+				}
+
+				$nested = -1;
+				$nested = (int) wp_insert_post(
+					array(
+						'post_title'  => 'Other live post',
+						'post_name'   => 'other-live',
+						'post_status' => 'publish',
+					)
+				);
+
+				return $value;
+			},
+			$priority,
+			6
+		);
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'New one',
+				'slug'   => 'new-one',
+				'status' => 'publish',
+			)
+		);
+
+		$this->assertGreaterThan( 0, $nested, 'The nested insert ran inside the write.' );
+		$this->assertSame( 'new-one', $this->row_of( (int) $out['id'] )['slug'], 'The create keeps the slug it asked for.' );
+		$this->assertSame( 'publish', $this->row_of( (int) $out['id'] )['status'] );
+		$this->assertSame( 'other-live', $this->row_of( $nested )['slug'], 'The nested post is stored as WordPress gave it.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'new-one' ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'other-live' ) );
+	}
+
+	/**
+	 * Another plugin saves a different live post from inside an update of this one, and that nested save's own in-write read is blanked, so
+	 * it stores a slug another post has. The outer update is not changed by that: its own answer is free, so it keeps the slug it sent. The
+	 * duplicate is the nested save's own, and it is not this save's to change.
+	 */
+	public function test_a_nested_save_of_another_live_post_with_a_blanked_read_does_not_make_the_outer_update_fall_back(): void {
+		$this->live( 'dupe-target' );
+		$mine  = $this->live( 'mine-en' );
+		$other = $this->live( 'other-en' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_starts_with( $query, self::CORE_READ ) && str_contains( $query, "post_name = 'dupe-target'" ) && str_contains( $query, "ID != $other" ),
+			$faults
+		);
+		$nested = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$nested, $mine, $other ): array {
+				if ( $nested || (int) ( $postarr['ID'] ?? 0 ) !== $mine || 'post' !== ( $data['post_type'] ?? '' ) ) {
+					return $data;
+				}
+
+				$nested = true;
+				wp_update_post(
+					array(
+						'ID'        => $other,
+						'post_name' => 'dupe-target',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $mine,
+					'slug' => 'mine-new',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertTrue( $nested, 'The nested save ran.' );
+		$this->assertGreaterThan( 0, $faults, 'The nested save\'s read was blanked.' );
+		$this->assertFalse( $result['isError'], 'The outer update is not refused or made partial: ' . ( $result['content'][0]['text'] ?? '' ) );
+		$this->assertSame( 'mine-new', $this->row_of( $mine )['slug'], 'The outer update keeps the slug it sent.' );
+	}
+
+	/**
+	 * A trash whose rollback goes through with nothing changed: the post is back as it was, so the result is the one the rollback gives on a
+	 * site without the check, a failed update that changed nothing.
+	 */
+	public function test_a_trash_rollback_that_brings_the_post_back_unchanged_reports_nothing_changed(): void {
+		$post = $this->live( 'rollback-plain' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$forced = false;
+		$this->on(
+			'update_post_metadata',
+			static function ( mixed $check, int $object_id, string $meta_key ) use ( &$forced, $post ): mixed {
+				if ( $forced || $post !== $object_id || PostWriter::TRASH_TIME_META !== $meta_key ) {
+					return $check;
+				}
+
+				$forced = true;
+
+				return false;
+			},
+			10,
+			5
+		);
+
+		$result = $this->trash( $post );
+
+		$this->assertTrue( $forced, 'Control: the trash marker write was made to fail.' );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'steadhand_update_failed', $result->get_error_code() );
+		$this->assertStringContainsString( 'nothing was changed', $result->get_error_message() );
+		$this->assertSame( array( 'publish', 'rollback-plain' ), array( $this->row_of( $post )['status'], $this->row_of( $post )['slug'] ) );
+	}
+
+	/**
+	 * A trash whose rollback brings the post back with another slug, because another post took its old slug while it was in the trash. The
+	 * result is partial, and it names the status and the slug the post has now.
+	 */
+	public function test_a_trash_rollback_that_brings_the_post_back_with_another_slug_names_that_slug(): void {
+		$post = $this->live( 'rollback-slug' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$forced = false;
+		$this->on(
+			'update_post_metadata',
+			function ( mixed $check, int $object_id, string $meta_key ) use ( &$forced, $post ): mixed {
+				if ( $forced || $post !== $object_id || PostWriter::TRASH_TIME_META !== $meta_key ) {
+					return $check;
+				}
+
+				// Another post takes the old slug while the post is in the trash, before the rollback restores it.
+				$forced = true;
+				$this->admin_post( array( 'post_name' => 'rollback-slug' ) );
+
+				return false;
+			},
+			10,
+			5
+		);
+
+		$result = $this->trash( $post );
+
+		$this->assertTrue( $forced, 'Control: the trash marker write was made to fail.' );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( self::PARTIAL, $result->get_error_code() );
+		$this->assertStringContainsString( 'rollback-slug-2', $result->get_error_message(), 'The message names the slug the post has now.' );
+		$this->assertSame( array( 'publish', 'rollback-slug-2' ), array( $this->row_of( $post )['status'], $this->row_of( $post )['slug'] ) );
 	}
 }

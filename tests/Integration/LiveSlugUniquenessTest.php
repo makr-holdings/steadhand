@@ -34,6 +34,9 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 	/** The refusal for a live save whose slug cannot be checked. */
 	private const UNCHECKED = 'steadhand_refused_slug_unchecked';
 
+	/** The partial result for a write whose slug the guard had to change. */
+	private const PARTIAL = 'steadhand_update_partial';
+
 	/**
 	 * The query filter this class added, or null.
 	 *
@@ -950,5 +953,580 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 		$this->restore( $post );
 
 		$this->assertFalse( metadata_exists( 'post', $post, '_wp_desired_post_slug' ), 'The stale desired slug is deleted.' );
+	}
+
+	/**
+	 * Makes another live post take $slug from inside the write of a save of $post_id (0 for a create), once, when WordPress reaches that
+	 * save's slug step. The check before the write has already passed by then, so the write's own read is the only one that can see the
+	 * taker. $at picks the save of the post in the call that counts: 1 is the first, 2 the second.
+	 *
+	 * @param int    $post_id The post's ID, or 0 for a create.
+	 * @param string $slug    The slug the other post takes.
+	 * @param bool   $armed   Set to true once the other post exists.
+	 * @param int    $at      Which save of the post counts, from 1.
+	 */
+	private function race_for( int $post_id, string $slug, bool &$armed, int $at = 1 ): void {
+		$calls = 0;
+		$taker = 0;
+		$this->on(
+			'wp_insert_post_parent',
+			function ( mixed $parent_id, mixed $saved_id = 0 ) use ( &$calls, &$taker, &$armed, $post_id, $slug, $at ): mixed {
+				if ( 0 === $taker && get_current_user_id() > 0 && $post_id === (int) $saved_id && ++$calls === $at ) {
+					$taker = -1;
+					$taker = $this->admin_post( array( 'post_name' => $slug ) );
+					$armed = true;
+				}
+
+				return $parent_id;
+			},
+			10,
+			2
+		);
+	}
+
+	/**
+	 * Blanks the first read of core's uniqueness check for $slug at $id that is made inside a save, once $armed is set. That is the write's
+	 * own read: the check before the write runs outside wp_insert_post(), so it is not blanked.
+	 *
+	 * @param string $slug  The slug core checks.
+	 * @param int    $id    The post's ID, or 0 for a create.
+	 * @param bool   $armed Whether the blanking applies yet.
+	 * @param int    $count Incremented for each blanked statement.
+	 */
+	private function blank_write_read( string $slug, int $id, bool &$armed, int &$count ): void {
+		$this->blank_when(
+			function ( string $query ) use ( &$armed, $slug, $id ): bool {
+				return $armed && str_starts_with( $query, self::CORE_READ ) && str_contains( $query, "post_name = '$slug'" ) && str_contains( $query, "ID != $id" ) && self::on_stack( 'wp_insert_post' );
+			},
+			$count,
+			1
+		);
+	}
+
+	/**
+	 * Another plugin's callback on wp_unique_post_slug, at priority 10, asks core the same question for the same post from inside core's own
+	 * call, and returns its input unchanged. Core's answer to the nested question can be free while the outer answer is taken.
+	 *
+	 * @param string $slug The slug asked.
+	 * @param int    $id   The post's ID, or 0 for a create.
+	 */
+	private function nested_same_question( string $slug, int $id ): void {
+		$inside = false;
+		$this->on(
+			'wp_unique_post_slug',
+			function ( mixed $value ) use ( &$inside, $slug, $id ): mixed {
+				if ( $inside ) {
+					return $value;
+				}
+
+				$inside = true;
+				try {
+					wp_unique_post_slug( $slug, $id, 'publish', 'post', 0 );
+				} finally {
+					$inside = false;
+				}
+
+				return $value;
+			},
+			10,
+			6
+		);
+	}
+
+	/**
+	 * The stored slug of a post, as WordPress stores it: the one a save of the post keeps.
+	 *
+	 * @param int $post_id Post ID.
+	 */
+	private function slug_of( int $post_id ): string {
+		return $this->state_of( $post_id )['slug'];
+	}
+
+	/**
+	 * The four ways a call can store a slug on a live status that a blanked write read can take: an update, a publish of a draft, a create
+	 * and a restore.
+	 */
+	public static function same_question_writes(): array {
+		return array(
+			'update'  => array( 'update' ),
+			'publish' => array( 'publish' ),
+			'create'  => array( 'create' ),
+			'restore' => array( 'restore' ),
+		);
+	}
+
+	/**
+	 * The write's own read is blanked, so core's answer is the taken slug, and another callback asks core the same question for the same post
+	 * from inside that call, where the answer is free. The taken answer is the one the save stores, so it is verified: the call is not ok
+	 * with the taken slug, and only the existing post has it.
+	 *
+	 * @param string $way Which write: 'update', 'publish', 'create' or 'restore'.
+	 *
+	 * @dataProvider same_question_writes
+	 */
+	public function test_a_blanked_write_read_is_not_hidden_by_a_free_nested_answer_for_the_same_post( string $way ): void {
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+				Capabilities::TRASH        => true,
+			)
+		);
+
+		$this->live( 'want-en' );
+		switch ( $way ) {
+			case 'update':
+				$target = $this->live( 'mine-en' );
+				$call   = fn(): array => $this->tool_result(
+					self::UPDATE_TOOL,
+					array(
+						'id'   => $target,
+						'slug' => 'want-en',
+					)
+				);
+				break;
+			case 'publish':
+				$target = $this->admin_post(
+					array(
+						'post_status' => 'draft',
+						'post_name'   => 'want-en',
+						'post_title'  => 'Draft en',
+					)
+				);
+				$call   = fn(): array => $this->tool_result(
+					self::UPDATE_TOOL,
+					array(
+						'id'     => $target,
+						'status' => 'publish',
+					)
+				);
+				break;
+			case 'create':
+				$target = 0;
+				$call   = fn(): array => $this->tool_result(
+					self::CREATE_TOOL,
+					array(
+						'title'  => 'Want En',
+						'status' => 'publish',
+					)
+				);
+				break;
+			default:
+				$target = $this->live( 'want-en-old' );
+				$this->set_stored_slug_for_restore( $target, 'want-en' );
+				$this->trash( $target );
+				$this->live( 'want-en' );
+				$call = fn(): array => $this->tool_result( self::RESTORE_TOOL, array( 'id' => $target ) );
+		}
+
+		$armed = true;
+		$this->nested_same_question( 'want-en', $target );
+		$faults = 0;
+		$this->blank_write_read( 'want-en', $target, $armed, $faults );
+		try {
+			$result = $call();
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		if ( $result['isError'] ) {
+			$this->assertContains( $this->refusal_code( $result ), array( self::PARTIAL, self::UNCHECKED ), 'A refusal or a partial result.' );
+		} else {
+			$this->assertNotSame( 'want-en', $result['structuredContent']['slug'] ?? '', 'An ok result never stores the taken slug.' );
+		}
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-en' ), 'Only the existing post has the slug.' );
+	}
+
+	/**
+	 * Sets the desired slug of a trashed post, the one a restore puts back. The post is trashed afterwards, so the name it keeps is set here.
+	 *
+	 * @param int    $post_id Post ID.
+	 * @param string $slug    The slug the restore puts back.
+	 */
+	private function set_stored_slug_for_restore( int $post_id, string $slug ): void {
+		global $wpdb;
+
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $slug ), array( 'ID' => $post_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Sets the name the post has before the trash, so the restore puts that slug back.
+		clean_post_cache( $post_id );
+	}
+
+	/**
+	 * A nested same-post update from a filter on wp_insert_post_data, with the outer update's own write read blanked. The outer answer is
+	 * taken, the nested save stores its own slug, and the outer update does not store the taken one.
+	 */
+	public function test_a_nested_same_post_update_does_not_let_a_blanked_write_read_store_a_duplicate(): void {
+		$this->live( 'want-en' );
+		$mine = $this->live( 'mine-en' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$armed  = true;
+		$faults = 0;
+		$this->blank_write_read( 'want-en', $mine, $armed, $faults );
+		$nested = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$nested, $mine ): array {
+				if ( $nested || (int) ( $postarr['ID'] ?? 0 ) !== $mine || 'post' !== ( $data['post_type'] ?? '' ) ) {
+					return $data;
+				}
+
+				$nested = true;
+				wp_update_post(
+					array(
+						'ID'        => $mine,
+						'post_name' => 'nested-en',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $mine,
+					'slug' => 'want-en',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertTrue( $nested, 'The nested update ran.' );
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-en' ), 'Only the existing post has the slug.' );
+		if ( ! $result['isError'] ) {
+			$this->assertNotSame( 'want-en', $result['structuredContent']['slug'] ?? '', 'An ok result never stores the taken slug.' );
+		}
+	}
+
+	/**
+	 * A create that falls back names the new post's ID in its message, because the adapter sends only the message, and its change-log row
+	 * names the same post.
+	 */
+	public function test_a_create_that_falls_back_names_the_new_post_id_in_its_message_and_logs_it(): void {
+		$this->live( 'want-en' );
+		$agent = $this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$armed  = true;
+		$faults = 0;
+		$this->blank_write_read( 'want-en', 0, $armed, $faults );
+		try {
+			$result = $this->tool_result(
+				self::CREATE_TOOL,
+				array(
+					'title'  => 'Want En',
+					'status' => 'publish',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$found = get_posts(
+			array(
+				'name'        => 'want-en-2',
+				'post_type'   => 'post',
+				'post_status' => 'any',
+				'numberposts' => 1,
+				'fields'      => 'ids',
+			)
+		);
+		$id    = (int) ( $found[0] ?? 0 );
+		$this->assertGreaterThan( 0, $id, 'The post was created with the slug the check verified.' );
+
+		$text = $this->refusal_text( $result );
+		$this->assertStringContainsString( "ID $id", $text, 'The message names the new post\'s ID.' );
+		$this->assertStringContainsString( 'steadhand/get-post', $text, 'The message says how to check the post.' );
+		$this->assertSame( $id, (int) $this->latest_row( $agent )['object_id'], 'The change-log row names the new post.' );
+	}
+
+	/**
+	 * A draft named "draft__trashed" keeps that name when its new slug cannot be checked. The trash marker rule is for a restore only.
+	 */
+	public function test_a_draft_named_draft_trashed_keeps_its_name_when_its_new_slug_cannot_be_checked(): void {
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'draft__trashed',
+				'post_title'  => 'Draft one',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_contains( $query, self::CHECK_READ ),
+			$faults
+		);
+		try {
+			$this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $draft,
+					'slug' => 'new-draft-slug',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The check was blanked.' );
+		$this->assertSame( array( 'draft', 'draft__trashed' ), array( $this->state_of( $draft )['status'], $this->slug_of( $draft ) ) );
+	}
+
+	/**
+	 * A live post named "about__trashed" whose write fails keeps its slug and stays live. The slug the check verified before the write was
+	 * taken by then, so the write keeps the stored slug, and the result is partial.
+	 */
+	public function test_a_live_post_named_about_trashed_keeps_its_slug_and_stays_live_when_its_write_fails(): void {
+		$this->live( 'about-new' );
+		$post = $this->live( 'about__trashed' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$armed = false;
+		$this->race_for( $post, 'about-new-2', $armed );
+		$faults = 0;
+		$this->blank_write_read( 'about-new', $post, $armed, $faults );
+		try {
+			$result = $this->update_slug( $post, 'about-new' );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertStringContainsString( 'about__trashed', $this->refusal_text( $result ) );
+		$this->assertSame( array( 'publish', 'about__trashed' ), array( $this->state_of( $post )['status'], $this->slug_of( $post ) ) );
+	}
+
+	/**
+	 * A restore whose write fails after another post takes the slug the restore asked for reports the fault. The restore's own save is the one
+	 * that faults, and its result is partial, not ok.
+	 */
+	public function test_a_restore_whose_write_fails_after_another_post_takes_its_slug_reports_the_fault(): void {
+		$post = $this->live( 'fault-en' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertFalse( is_wp_error( $this->trash( $post ) ), 'Control: the post is in the trash.' );
+
+		$armed = false;
+		$this->race_for( $post, 'fault-en', $armed );
+		$faults = 0;
+		$this->blank_write_read( 'fault-en', $post, $armed, $faults );
+		try {
+			$result = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertStringContainsString( "with ID $post", $this->refusal_text( $result ), 'The fault of the restore\'s own save is what is reported, not a later backstop.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'fault-en' ), 'Only the other post has the slug.' );
+	}
+
+	/**
+	 * A draft published without a slug onto a slug another post holds, whose write fails. The save is held to the live rule: it is not stored
+	 * as a live duplicate.
+	 */
+	public function test_a_draft_published_without_a_slug_onto_a_taken_slug_is_not_stored_as_a_duplicate_when_the_write_fails(): void {
+		$this->live( 'want-en' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'want-en',
+				'post_title'  => 'Draft en',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$armed = false;
+		$this->race_for( $draft, 'want-en-2', $armed );
+		$faults = 0;
+		$this->blank_write_read( 'want-en', $draft, $armed, $faults );
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'     => $draft,
+					'status' => 'publish',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-en' ), 'Only the other post has the slug.' );
+		$this->assertSame( 'draft', $this->state_of( $draft )['status'] );
+	}
+
+	/**
+	 * A restore of a post that had no slug, whose second save (the one that gives it the slug of its title) takes the slug another post
+	 * takes in the write, and whose write read is blanked. The second save is guarded, so no live duplicate of the title slug is stored.
+	 */
+	public function test_a_restore_of_a_slugless_post_does_not_store_a_duplicate_title_slug_when_its_second_save_fails(): void {
+		$post = $this->live_without_slug( 'Empty Slug Title' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertFalse( is_wp_error( $this->trash( $post ) ), 'Control: the post is in the trash.' );
+
+		$armed = false;
+		$this->race_for( $post, 'empty-slug-title', $armed, 2 );
+		$faults = 0;
+		$this->blank_write_read( 'empty-slug-title', $post, $armed, $faults );
+		try {
+			$result = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The second save\'s read was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'empty-slug-title' ), 'Only the other post has the title slug.' );
+		$this->assertSame( 'draft', $this->state_of( $post )['status'] );
+		$this->assertNotSame( '__trashed', $this->slug_of( $post ), 'The draft does not keep the trash marker as its slug.' );
+	}
+
+	/**
+	 * The same restore with the check blanked as well, so the post is held to draft. Its name is the trash marker, which is not an address:
+	 * the draft has no slug, rather than the marker.
+	 */
+	public function test_a_restore_of_a_slugless_post_held_to_draft_does_not_keep_the_trash_marker_as_its_slug(): void {
+		$this->admin_post( array( 'post_name' => 'empty-slug-title' ) );
+		$post = $this->live_without_slug( 'Empty Slug Title' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertFalse( is_wp_error( $this->trash( $post ) ), 'Control: the post is in the trash.' );
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_contains( $query, self::CHECK_READ ) && str_contains( $query, "post_name = 'empty-slug-title-2'" ) && self::on_stack( 'wp_insert_post' ),
+			$faults
+		);
+		try {
+			$result = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The check was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( array( 'draft', '' ), array( $this->state_of( $post )['status'], $this->slug_of( $post ) ) );
+	}
+
+	/**
+	 * A slug that a pre_wp_unique_post_slug override gives is not read, so it is not verified, and it is stored as the override gives it, as
+	 * it is on a site without the check.
+	 */
+	public function test_a_taken_slug_given_by_a_pre_wp_unique_post_slug_override_is_stored_as_the_override_gives_it(): void {
+		$this->live( 'want-en' );
+		$mine = $this->live( 'mine-en' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->on(
+			'pre_wp_unique_post_slug',
+			static function ( mixed $value, mixed $slug ): mixed {
+				return 'want-en' === $slug ? 'want-en' : $value;
+			},
+			10,
+			6
+		);
+
+		$result = $this->update_slug( $mine, 'want-en' );
+
+		$this->assertFalse( $result['isError'], 'The override is stored, as main stores it: ' . ( $result['content'][0]['text'] ?? '' ) );
+		$this->assertSame( 'want-en', $this->slug_of( $mine ) );
+	}
+
+	/**
+	 * The answer recorder is removed inside wp_insert_post(), before core's read, and core's read is blanked. The answer is then not recorded,
+	 * so the guard cannot verify it, and the write must not store the taken slug.
+	 */
+	public function test_a_slug_answer_whose_recorder_was_removed_inside_the_write_is_not_stored_unverified(): void {
+		$this->live( 'want-en' );
+		$mine = $this->live( 'mine-en' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$armed = false;
+		$this->on(
+			'wp_insert_post_parent',
+			static function ( mixed $parent_id, mixed $saved_id = 0 ) use ( &$armed, $mine ): mixed {
+				if ( $mine === (int) $saved_id && get_current_user_id() > 0 ) {
+					$armed = true;
+					remove_all_filters( 'wp_unique_post_slug', PHP_INT_MIN );
+				}
+
+				return $parent_id;
+			},
+			10,
+			2
+		);
+		$faults = 0;
+		$this->blank_write_read( 'want-en', $mine, $armed, $faults );
+		try {
+			$result = $this->update_slug( $mine, 'want-en' );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-en' ), 'Only the other post has the slug.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( 'want-en-2', $this->slug_of( $mine ), 'The slug the check verified is stored.' );
 	}
 }

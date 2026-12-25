@@ -53,6 +53,9 @@ final class PostWriter {
 	/** How many times held_slug() repeats its checks before it gives up and stores no slug. */
 	private const MAX_SLUG_PASSES = 20;
 
+	/** The bare name WordPress gives a trashed post that had no slug, which a restore must not keep as an address. */
+	private const TRASH_MARKER = '__trashed';
+
 	/** The post meta key that holds the ID of the agent user who trashed the post through steadhand/trash-post. */
 	public const TRASHED_BY_META = '_steadhand_trashed_by';
 
@@ -169,7 +172,7 @@ final class PostWriter {
 		// is not hidden, though: the post exists, so the partial error carries its ID for the change log and the agent to check.
 		$fault = self::take_slug_fault( 0, $token );
 		if ( null !== $fault && is_int( $result ) && $result > 0 ) {
-			return self::slug_fault_error( $result, $fault );
+			return self::slug_fault_error( $result, $fault, true );
 		}
 
 		return $result;
@@ -760,6 +763,7 @@ final class PostWriter {
 		}
 
 		$previous_status = (string) $post->post_status;
+		$previous_slug   = (string) $post->post_name;
 
 		// The trash rules read five options two ways: get_option(), which can serve them from a cache loaded before another request
 		// changed them, and the stored rows, read directly (TrashRules::blocker()). The get_option() reads are made fresh before the
@@ -836,9 +840,9 @@ final class PostWriter {
 				self::restore_empty_slug( $post_id, $previous_status, $verified );
 			}
 			self::forget_markers( $post_id );
-			$fault = self::take_slug_fault( $post_id, null );
+			// The fault, if any, is cleared here. Where the post is now decides the message (below).
+			self::take_slug_fault( $post_id, null );
 
-			// Where the post is now decides the message: it may still be in the trash, or back as a draft or pending post.
 			if ( null === $back ) {
 				return new \WP_Error(
 					'steadhand_update_partial',
@@ -855,27 +859,13 @@ final class PostWriter {
 				);
 			}
 
+			// The post is back as it was when it has the status and the slug it had before the move: the same result as an untrash that
+			// did not need the move undone. Otherwise the post is not as it was, and the message names where it is now.
 			$stored = self::stored_slug( $post_id );
-			$moved  = self::slug_asked( $stored, $desired, $back );
-			if ( null !== $fault ) {
+			if ( $back === $previous_status && $stored === $previous_slug ) {
 				return new \WP_Error(
-					'steadhand_update_partial',
-					sprintf(
-						/* translators: 1: the status the post has now, e.g. draft. 2: the slug the post has now. */
-						__( 'Steadhand could not record the move to the trash, so it moved the post back as %1$s, with the slug "%2$s", because it could not check the slug the post had. Check the post before you continue.', 'steadhand' ),
-						$back,
-						$stored
-					),
-					array( 'status' => 500 )
-				);
-			}
-
-			if ( '' !== $moved ) {
-				// The untrash went through, so the post is not in the trash, but WordPress gave it another slug. Nothing is
-				// reverted, and the call must not say so.
-				return new \WP_Error(
-					'steadhand_update_partial',
-					__( 'Steadhand could not record the move to the trash, so it moved the post back. WordPress gave the post another slug, because another post now uses its old one. Check the post before you continue.', 'steadhand' ),
+					'steadhand_update_failed',
+					__( 'Steadhand could not record the move to the trash, so the post was moved back and nothing was changed. Try again.', 'steadhand' ),
 					array( 'status' => 500 )
 				);
 			}
@@ -883,9 +873,10 @@ final class PostWriter {
 			return new \WP_Error(
 				'steadhand_update_partial',
 				sprintf(
-					/* translators: %s: the status the post has now, e.g. publish. */
-					__( 'Steadhand could not record the move to the trash, so it moved the post back as %s. Check the post before you continue.', 'steadhand' ),
-					$back
+					/* translators: 1: the status the post has now, e.g. draft. 2: the slug the post has now. */
+					__( 'Steadhand could not record the move to the trash, so it moved the post back as %1$s, with the slug "%2$s", which is not the state it was in before the move. Check the post before you continue.', 'steadhand' ),
+					$back,
+					$stored
 				),
 				array( 'status' => 500 )
 			);
@@ -1023,6 +1014,9 @@ final class PostWriter {
 		}
 
 		$now = self::untrash_as( $post_id, $status, $verified );
+
+		// The fault of the restore's own save is taken on every path below, so no fault stays recorded for this post.
+		$fault = self::take_slug_fault( $post_id, null );
 		if ( null === $now ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
@@ -1073,7 +1067,8 @@ final class PostWriter {
 
 		$stored = self::stored_slug( $post_id );
 
-		$fault = self::take_slug_fault( $post_id, null );
+		$restore_fault = self::take_slug_fault( $post_id, null );
+		$fault         = $fault ?? $restore_fault;
 		if ( null !== $fault ) {
 			return self::slug_fault_error( $post_id, $fault );
 		}
@@ -1213,9 +1208,9 @@ final class PostWriter {
 			return;
 		}
 
-		// The stored desired slug is stale whenever the restore already has a name: the first save stored the title slug, so the
-		// name is no longer the trash marker. Main deletes it only on the marker path; deleting it here as well is the fix.
-		if ( '__trashed' !== (string) $post->post_name ) {
+		// The stored desired slug is deleted on every call, not only on the marker path: once the restore has a name (the first save
+		// stored one, so the name is no longer the marker), a desired slug left behind would be read by a later restore of this post.
+		if ( self::TRASH_MARKER !== (string) $post->post_name ) {
 			delete_post_meta( $post_id, '_wp_desired_post_slug' );
 			return;
 		}
@@ -1237,7 +1232,9 @@ final class PostWriter {
 						)
 					)
 				),
-				$verified
+				$verified,
+				false,
+				self::TRASH_MARKER
 			)
 		);
 		delete_post_meta( $post_id, '_wp_desired_post_slug' );
@@ -2248,7 +2245,8 @@ final class PostWriter {
 						true,
 						static fn(): mixed => wp_untrash_post( $post_id ),
 						$verified,
-						true
+						true,
+						self::TRASH_MARKER
 					)
 				)
 			);
@@ -2363,8 +2361,9 @@ final class PostWriter {
 	/**
 	 * Runs a save with the slug guard in place for the post being saved, when the save sets its slug. A save that does not set a
 	 * slug runs unchanged, so a slug the call did not send is never changed (SPEC section 5). Inside the save, core's uniqueness
-	 * answers are recorded for this post (see live_answer_recorder()), and the guard (unique_slug_guard()) reads them before the
-	 * post is stored. Everything is removed in finally.
+	 * answers are recorded for this post (see live_answer_recorder()), and the guard (unique_slug_guard()) verifies every answer that
+	 * belongs to this save before the post is stored. A save opens a frame on wp_insert_post_parent (save_frame_recorder()), so a
+	 * nested save's answers are closed with that save and are never taken as this one's. Everything is removed in finally.
 	 *
 	 * @param int         $target_id The post being saved, or 0 for an insert.
 	 * @param string      $post_type The post's type.
@@ -2375,34 +2374,98 @@ final class PostWriter {
 	 * @param bool        $draft     Whether the draft rule applies when the save ends in a draft-like status: the same condition as on
 	 *                               a site without the live check (the call sends a slug). A save that only observes a live status
 	 *                               does not apply it, so a status another plugin lowers to draft is stored as that plugin set it.
+	 * @param string|null $marker    The bare trash marker ("__trashed") a restore's save holds when the post had no slug, or null. It is
+	 *                               not an address, so the guard never keeps it as the post's slug or as a draft's.
 	 * @return mixed What the save returned.
 	 */
-	private static function with_slug_guard( int $target_id, string $post_type, ?string $token, bool $applies, callable $step, ?string $verified = null, bool $draft = false ): mixed {
+	private static function with_slug_guard( int $target_id, string $post_type, ?string $token, bool $applies, callable $step, ?string $verified = null, bool $draft = false, ?string $marker = null ): mixed {
 		if ( ! $applies ) {
 			return $step();
 		}
 
 		$seen = array(
 			'events' => array(),
+			'frames' => array(),
 			'paused' => false,
 			'pre'    => null,
 			'post'   => null,
+			'frame'  => null,
 		);
 
-		$seen['pre']  = self::live_override_recorder( $target_id, $seen );
-		$seen['post'] = self::live_answer_recorder( $target_id, $seen );
-		$guard        = self::unique_slug_guard( $target_id, $post_type, $token, $verified, $draft, $seen );
+		$seen['pre']   = self::live_override_recorder( $target_id, $seen );
+		$seen['post']  = self::live_answer_recorder( $target_id, $seen );
+		$seen['frame'] = self::save_frame_recorder( $seen );
+		$guard         = self::unique_slug_guard( $target_id, $post_type, $token, $verified, $draft, $marker, $seen );
 
 		add_filter( 'pre_wp_unique_post_slug', $seen['pre'], PHP_INT_MAX, 6 );
 		add_filter( 'wp_unique_post_slug', $seen['post'], PHP_INT_MIN, 6 );
+		add_filter( 'wp_insert_post_parent', $seen['frame'], PHP_INT_MIN, 4 );
 		add_filter( 'wp_insert_post_data', $guard, PHP_INT_MAX, 3 );
 		try {
 			return $step();
 		} finally {
 			remove_filter( 'wp_insert_post_data', $guard, PHP_INT_MAX );
+			remove_filter( 'wp_insert_post_parent', $seen['frame'], PHP_INT_MIN );
 			remove_filter( 'wp_unique_post_slug', $seen['post'], PHP_INT_MIN );
 			remove_filter( 'pre_wp_unique_post_slug', $seen['pre'], PHP_INT_MAX );
 		}
+	}
+
+	/**
+	 * Opens a frame for each save that WordPress runs while the guard is in place, at the point where wp_insert_post() reaches its slug
+	 * step: wp_insert_post_parent runs once per save, unconditionally, before core's own uniqueness call and before wp_insert_post_data.
+	 * A frame records the save's post ID and token and the number of events recorded so far, so that the events the save records come
+	 * after its frame. The frame is closed by the guard call of the same save (take_save_events()). The filter does not change the value.
+	 *
+	 * @param array $seen The state shared with the guard, by reference.
+	 * @return \Closure
+	 */
+	private static function save_frame_recorder( array &$seen ): \Closure {
+		return static function ( mixed $post_parent, mixed $post_id = null, mixed $new_postarr = null, mixed $postarr = null ) use ( &$seen ): mixed {
+			unset( $post_id, $new_postarr );
+
+			if ( is_array( $postarr ) ) {
+				$seen['frames'][] = array(
+					'id'    => (int) ( $postarr['ID'] ?? 0 ),
+					'token' => is_string( $postarr[ self::GUARD_KEY ] ?? null ) ? $postarr[ self::GUARD_KEY ] : null,
+					'start' => count( $seen['events'] ),
+				);
+			}
+
+			return $post_parent;
+		};
+	}
+
+	/**
+	 * Closes the frame of the save whose guard call this is, and takes the events that save recorded, leaving the earlier ones in place.
+	 *
+	 * The frame is the most recent one with the same ID and token. Saves nest strictly, and a nested save's guard call runs before the
+	 * save that contains it (its wp_insert_post_data filters run inside the outer save's), so the most recent open frame is this call's.
+	 * Frames above it are saves that never reached the guard (a stale frame), and their events are taken with it; they are never
+	 * verified for another save as their own. The events of the save are those from its frame's start onward: its own answer, and any
+	 * same-arguments call another callback made for the same post during it. An outer save's answers were recorded before the nested
+	 * save began, so they stay in place for the outer save's guard call.
+	 *
+	 * @param array $seen  The state shared with the guard, by reference.
+	 * @param int   $id    The save's post ID, or 0 for an insert.
+	 * @param mixed $token The save's token, or null.
+	 * @return array|null The events of the save, or null when no frame matches (the events are then left in place).
+	 */
+	private static function take_save_events( array &$seen, int $id, mixed $token ): ?array {
+		for ( $index = count( $seen['frames'] ) - 1; $index >= 0; --$index ) {
+			$frame = $seen['frames'][ $index ];
+			if ( $frame['id'] !== $id || $frame['token'] !== $token ) {
+				continue;
+			}
+
+			$events         = array_slice( $seen['events'], $frame['start'] );
+			$seen['events'] = array_slice( $seen['events'], 0, $frame['start'] );
+			$seen['frames'] = array_slice( $seen['frames'], 0, $index );
+
+			return $events;
+		}
+
+		return null;
 	}
 
 	/**
@@ -2455,37 +2518,53 @@ final class PostWriter {
 	/**
 	 * The filter that observes core's slug for a write, and changes it only when core's answer cannot be verified.
 	 *
-	 * On a healthy site it changes nothing. Core computes the slug during wp_insert_post(), before wp_insert_post_data runs, so the
-	 * guard reads the answers recorded for this post since its previous pass (live_answer_recorder()) and verifies them with
-	 * Steadhand's checked read (slug_taken()). A write that stores a live status is then stored exactly as core and the other
-	 * plugins computed it:
-	 * - no live uniqueness call for this post in this write (a plugin raised the status after core's slug step): $data is left alone;
-	 * - the answers verify, or core returned an override without a read: $data is left alone, whatever its post_name is now, so another
-	 *   plugin's slug is stored as it would be on a site without Steadhand.
+	 * On a healthy site it changes nothing. Core computes the slug during wp_insert_post(), before wp_insert_post_data runs. Each save
+	 * opens a frame when it reaches that step (save_frame_recorder()), and the answers recorded after the frame are that save's own
+	 * (take_save_events()). The guard takes them at its own call, and verifies every one of them with Steadhand's checked read
+	 * (slug_taken()). A write that stores a live status is then stored exactly as core and the other plugins computed it:
+	 * - no answer recorded for this save (a plugin raised the status after core's slug step): $data is left alone;
+	 * - every answer verifies, or core returned an override without a read: $data is left alone, whatever its post_name is now, so
+	 *   another plugin's slug is stored as it would be on a site without Steadhand.
 	 * Only when a recorded answer cannot be verified (the read failed, an answer is taken, or a recorder was removed) does the guard
 	 * change the save (live_slug_fault()). Draft-like statuses keep the draft rule (held_slug()), as before.
+	 *
+	 * A save nested inside this one (another plugin's insert or update from a callback) has its own frame and its own guard call, which
+	 * runs first. That call takes and drops the nested save's answers, so they are never verified as this save's. A nested save of this
+	 * same post is verified on its own answers the same way, when it is a matched call. A nested call to wp_unique_post_slug() that is
+	 * not a save (no frame) belongs to the save it runs in, and is verified with that save.
 	 *
 	 * The guard is paused while it runs its own checks, so those calls are not recorded for the next pass.
 	 *
 	 * @param int         $target_id The post being saved, or 0 for an insert, which has no ID until WordPress inserts it.
 	 * @param string      $post_type The post's type.
-	 * @param string|null $token     The token the save carries, or null to match by $target_id.
+	 * @param string|null $token     The token the save carries, or null to match the target by ID.
 	 * @param string|null $verified  The slug verified_live_slug() gave this save before the write, for a live status; null when not checked.
 	 * @param bool        $draft     Whether the draft rule applies to a draft-like status (see with_slug_guard()).
+	 * @param string|null $marker    The bare trash marker a restore's save holds, or null (see with_slug_guard()).
 	 * @param array       $seen      The state shared with the recorders, by reference.
 	 * @return \Closure
 	 */
-	private static function unique_slug_guard( int $target_id, string $post_type, ?string $token, ?string $verified, bool $draft, array &$seen ): \Closure {
-		return static function ( array $data, array $postarr, array $unsanitized_postarr ) use ( $target_id, $post_type, $token, $verified, $draft, &$seen ): array {
+	private static function unique_slug_guard( int $target_id, string $post_type, ?string $token, ?string $verified, bool $draft, ?string $marker, array &$seen ): \Closure {
+		return static function ( array $data, array $postarr, array $unsanitized_postarr ) use ( $target_id, $post_type, $token, $verified, $draft, $marker, &$seen ): array {
+			$save_token = is_string( $unsanitized_postarr[ self::GUARD_KEY ] ?? null ) ? $unsanitized_postarr[ self::GUARD_KEY ] : null;
+			$save_id    = (int) ( $postarr['ID'] ?? 0 );
+
+			// This save's own events, closed with its frame. Taken before anything else, so a call that is not this save's leaves none behind.
+			$own = self::take_save_events( $seen, $save_id, $save_token );
+
 			if ( ( $data['post_type'] ?? null ) !== $post_type ) {
 				return $data;
 			}
 
-			$matched = null !== $token
-				? ( $unsanitized_postarr[ self::GUARD_KEY ] ?? null ) === $token
-				: (int) ( $postarr['ID'] ?? 0 ) === $target_id;
+			$matched = null !== $token ? $save_token === $token : $save_id === $target_id;
 			if ( ! $matched ) {
 				return $data;
+			}
+
+			// A matched save with no frame (WordPress did not reach its slug step as expected) takes every event pending for the target.
+			if ( null === $own ) {
+				$own            = $seen['events'];
+				$seen['events'] = array();
 			}
 
 			// $data is slashed here, as core passes it. Core unslashes it after this filter.
@@ -2493,32 +2572,31 @@ final class PostWriter {
 			$slug        = wp_unslash( (string) ( $data['post_name'] ?? '' ) );
 			$post_parent = (int) ( $data['post_parent'] ?? 0 );
 
-			// The events recorded since the previous pass, and whether the recorders are still in place. Each pass takes its own. The
-			// call that stores this save is the last event: a nested call from another plugin's callback (an insert made while the post
-			// is being inserted, for one) runs before core's own call, so its event comes earlier.
-			$events = $seen['events'];
-			$last   = array() === $events ? null : $events[ count( $events ) - 1 ];
-			$intact = null !== $seen['pre'] && null !== $seen['post'] && false !== has_filter( 'pre_wp_unique_post_slug', $seen['pre'] ) && false !== has_filter( 'wp_unique_post_slug', $seen['post'] );
+			$intact = null !== $seen['pre'] && null !== $seen['post'] && null !== $seen['frame']
+				&& false !== has_filter( 'pre_wp_unique_post_slug', $seen['pre'] )
+				&& false !== has_filter( 'wp_unique_post_slug', $seen['post'] )
+				&& false !== has_filter( 'wp_insert_post_parent', $seen['frame'] );
 
-			$seen['events'] = array();
 			$seen['paused'] = true;
 			try {
 				if ( self::slug_is_live( $status ) ) {
 					if ( ! $intact ) {
-						return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token );
+						return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
 					}
 
-					// No live uniqueness call for this post in this write, or core returned an override without a read: nothing to verify.
-					if ( null === $last || true === $last['override'] ) {
+					// Every answer core recorded for this save is verified. An override returned by pre_wp_unique_post_slug was not read, so
+					// it has nothing to check, and an empty answer has nothing either. No answer at all: nothing to verify.
+					$checks = array();
+					foreach ( $own as $event ) {
+						if ( false === $event['override'] && '' !== $event['answer']['slug'] ) {
+							$checks[] = $event['answer'];
+						}
+					}
+					if ( array() === $checks || false === self::slug_taken( $target_id, $checks ) ) {
 						return $data;
 					}
 
-					$answer = $last['answer'];
-					if ( '' === $answer['slug'] || false === self::slug_taken( $target_id, array( $answer ) ) ) {
-						return $data;
-					}
-
-					return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token );
+					return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
 				}
 
 				if ( ! $draft || '' === $slug || ! in_array( $status, self::DRAFT_LIKE, true ) ) {
@@ -2548,9 +2626,10 @@ final class PostWriter {
 	 * @param string      $slug        The slug the save holds, unslashed.
 	 * @param string|null $verified    The slug verified before the write, or null.
 	 * @param string|null $token       The save's token, for an insert.
+	 * @param string|null $marker      The bare trash marker a restore's save holds, or null. It is never kept as an address.
 	 * @return array The data to store.
 	 */
-	private static function live_slug_fault( array $data, int $target_id, string $post_type, int $post_parent, string $slug, ?string $verified, ?string $token ): array {
+	private static function live_slug_fault( array $data, int $target_id, string $post_type, int $post_parent, string $slug, ?string $verified, ?string $token, ?string $marker = null ): array {
 		$key = self::slug_fault_key( $target_id, $token );
 
 		if ( null !== $verified && '' !== $verified ) {
@@ -2570,9 +2649,8 @@ final class PostWriter {
 		if ( $target_id > 0 ) {
 			$stored = self::read_row( $target_id );
 			if ( null !== $stored && self::slug_is_live( (string) $stored->post_status ) ) {
-				// A stored name that ends in the trash marker is not an address: WordPress adds "__trashed" while the post is in the trash.
 				$kept = self::unchanged_slug( $target_id );
-				if ( '' !== $kept && ! str_ends_with( $kept, '__trashed' ) ) {
+				if ( '' !== $kept && $kept !== $marker ) {
 					$data['post_name'] = wp_slash( $kept );
 					self::note_slug_fault( $key, 'kept' );
 
@@ -2581,12 +2659,18 @@ final class PostWriter {
 			}
 		}
 
-		// The name a restore holds is the trash marker when the post had no slug. It is not an address, so the draft has none.
-		if ( str_ends_with( $slug, '__trashed' ) ) {
+		// The bare marker a restore holds when the post had no slug is not an address, so the draft has none. Only a restore's save
+		// passes $marker; any other name, such as "about__trashed" on a live post, is an address like any other.
+		if ( null !== $marker && $slug === $marker ) {
 			$slug = '';
 		}
 
-		$held                = '' === $slug ? '' : self::held_slug( $slug, $target_id, $post_type, $post_parent );
+		$held = '' === $slug ? '' : self::held_slug( $slug, $target_id, $post_type, $post_parent );
+		if ( null !== $marker && $marker === $held ) {
+			// held_slug() gives back the stored name when that name cannot be checked, and for a restore that name is the marker.
+			$held = '';
+		}
+
 		$data['post_status'] = 'draft';
 		$data['post_name']   = wp_slash( $held );
 		self::note_slug_fault( $key, 'draft' );
@@ -2631,35 +2715,49 @@ final class PostWriter {
 	}
 
 	/**
-	 * The partial result for a write whose live slug the guard had to change. It says where the post is now, from the row.
+	 * The partial result for a write whose live slug the guard had to change. It says where the post is now, from the row, and its ID,
+	 * because the adapter sends the error's data to the agent as nothing but the message. A new post's message also tells the agent
+	 * to check that post before it creates another, as CreatePost's read-back partial does.
 	 *
 	 * @param int    $post_id The post's ID.
 	 * @param string $kind    'checked', 'kept' or 'draft' (see take_slug_fault()).
+	 * @param bool   $created Whether this write created the post.
 	 * @return \WP_Error
 	 */
-	private static function slug_fault_error( int $post_id, string $kind ): \WP_Error {
+	private static function slug_fault_error( int $post_id, string $kind, bool $created = false ): \WP_Error {
 		$post   = self::read_row( $post_id );
 		$status = null === $post ? 'missing' : (string) $post->post_status;
 		$slug   = null === $post ? '' : (string) $post->post_name;
 
 		if ( 'draft' === $kind ) {
 			$message = sprintf(
-				/* translators: 1: the status the post has now, e.g. draft. 2: the slug the post has now. */
-				__( 'Steadhand could not check the slug WordPress gave the post, so it saved the post as %1$s, with the slug "%2$s". Check the post before you continue.', 'steadhand' ),
+				/* translators: 1: the post's ID. 2: the status the post has now, e.g. draft. 3: the slug the post has now. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it saved the post as %2$s, with the slug "%3$s". Check the post before you continue.', 'steadhand' ),
+				$post_id,
 				$status,
 				$slug
 			);
 		} elseif ( 'kept' === $kind ) {
 			$message = sprintf(
-				/* translators: %s: the slug the post keeps. */
-				__( 'Steadhand could not check the slug WordPress gave the post, so it kept the slug "%s" the post already had. Check the post before you continue.', 'steadhand' ),
+				/* translators: 1: the post's ID. 2: the slug the post keeps. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the slug "%2$s" the post already had. Check the post before you continue.', 'steadhand' ),
+				$post_id,
 				$slug
 			);
 		} else {
 			$message = sprintf(
-				/* translators: %s: the slug the post has now. */
-				__( 'Steadhand could not check the slug WordPress gave the post, so it stored the slug "%s" it had checked before the save. Check the post before you continue.', 'steadhand' ),
+				/* translators: 1: the post's ID. 2: the slug the post has now. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it stored the slug "%2$s" it had checked before the save. Check the post before you continue.', 'steadhand' ),
+				$post_id,
 				$slug
+			);
+		}
+
+		if ( $created ) {
+			$message .= sprintf(
+				/* translators: %d: ID of the post that was created. */
+				__( ' The post was created with ID %d. Check it with steadhand/get-post before you create another post, so that the post is not duplicated.', 'steadhand' ),
+				$post_id
 			);
 		}
 
@@ -2973,9 +3071,9 @@ final class PostWriter {
 
 	/**
 	 * The slug a post keeps when the held slug cannot be verified: for an existing post, the slug it has in the database, read fresh;
-	 * for a new post, ''. A trashed post keeps no slug: its stored name is a trash marker (such as "foo__trashed"), and the restore's
-	 * desired slug is what would be stored, which is the one that was taken. A post that is not trashed keeps its stored slug,
-	 * whatever it ends in.
+	 * for a new post, '' (the same as for a post in the trash, which keeps no slug, since its stored name is a trash marker and the
+	 * restore's desired slug is the one that was taken). Any other post keeps its stored name as it is, including a name that ends in
+	 * "__trashed". The one bare marker that a restore's own save holds is left to that save's caller (live_slug_fault()).
 	 *
 	 * If the fresh read fails as well, the post cannot be read at all, so '' is stored. That can take an existing draft's slug away,
 	 * but it takes nothing from another post, which is the rule's point. This is the documented exception (SPEC section 5).
@@ -2995,8 +3093,7 @@ final class PostWriter {
 		// The read above leaves its row in $wpdb->last_result, where a later blanked read of core's would take it; see slug_taken().
 		$wpdb->flush();
 
-		// A stored name that ends in the trash marker is not an address, whatever the status: it is left over from a trash or a restore.
-		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status || str_ends_with( (string) $post->post_name, '__trashed' ) ) {
+		if ( ! $post instanceof \WP_Post || 'trash' === $post->post_status ) {
 			return '';
 		}
 
