@@ -470,7 +470,12 @@ final class UpdatePost extends Ability {
 			return PostReader::not_found();
 		}
 
-		$before   = get_post( $post_id );
+		// The stored row, confirmed: the values it compares and reports are the ones WordPress holds. A row that cannot be confirmed is refused.
+		$before = FreshPost::confirmed_post( $post_id, true );
+		if ( null === $before ) {
+			return PostReader::not_found();
+		}
+
 		$stored   = $this->resaved_values( $before );
 		$changes  = $this->changes( $input );
 		$changed  = array() !== $changes;
@@ -710,8 +715,13 @@ final class UpdatePost extends Ability {
 	 * @return \WP_Error|null
 	 */
 	public static function refuse_before_write( int $post_id ): ?\WP_Error {
-		$post = get_post( $post_id );
-		if ( $post instanceof \WP_Post && self::template_unavailable( $post ) ) {
+		// A post that cannot be confirmed against its stored row is refused: the template it has is not known.
+		$post = FreshPost::confirmed_post( $post_id );
+		if ( null === $post ) {
+			return PostReader::not_found();
+		}
+
+		if ( self::template_unavailable( $post ) ) {
 			return new \WP_Error(
 				'steadhand_refused_invalid_template',
 				__( 'This post uses a page template that the active theme does not have. WordPress would save the change and then report an error. Nothing was changed. An administrator must set a valid template for this post.', 'steadhand' ),
@@ -749,7 +759,7 @@ final class UpdatePost extends Ability {
 	 * @return bool
 	 */
 	public static function keeps_enough_revisions( int $post_id ): bool {
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id );
 		if ( ! $post instanceof \WP_Post ) {
 			return false;
 		}
@@ -825,7 +835,7 @@ final class UpdatePost extends Ability {
 	 * @return array<string, string> Post field name => new value.
 	 */
 	private function changes( array $input ): array {
-		$post = get_post( (int) $input['id'] );
+		$post = FreshPost::confirmed_post( (int) $input['id'], true );
 		if ( ! $post instanceof \WP_Post ) {
 			return array();
 		}

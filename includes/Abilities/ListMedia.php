@@ -346,6 +346,10 @@ final class ListMedia extends Ability {
 	 * exist, or the parent is of an allowed type and not in the trash. The join is on the parent's primary key, so each
 	 * row costs one indexed lookup. Types come from PostTypes::allowed() and are bound with placeholders.
 	 *
+	 * The type is compared as a binary string. PostTypes::is_allowed() compares it exactly, but the database's collation does not
+	 * distinguish case, so a row stored with an upper-cased type would be kept here and refused by the single read. The join is on
+	 * the parent's primary key, so BINARY only filters the row it reads and the lookup stays indexed.
+	 *
 	 * @return array{join: string, where: string}
 	 */
 	private static function parent_rule_clauses(): array {
@@ -360,7 +364,7 @@ final class ListMedia extends Ability {
 			$placeholders = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
 			// The placeholders are only %s marks, one per allowed type, and every value is bound by prepare().
 			$allowed = $wpdb->prepare(
-				"steadhand_parent.post_type IN ($placeholders) AND steadhand_parent.post_status <> %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+				"BINARY steadhand_parent.post_type IN ($placeholders) AND steadhand_parent.post_status <> %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
 				...array_merge( $types, array( 'trash' ) )
 			);
 		}

@@ -1438,11 +1438,26 @@ final class AgentsHandler {
 			remove_filter( 'post_types_to_delete_with_user', $no_posts, PHP_INT_MAX );
 		}
 
-		if ( null === $this->fresh_user( $user_id ) ) {
+		if ( $this->user_row_is_gone( $user_id ) ) {
 			return 'deleted';
 		}
 
 		return '' === $stopped_by ? 'failed' : $stopped_by;
+	}
+
+	/**
+	 * Whether the user's row is gone, by a checked read of the users table. Only a read that succeeded and returned no row counts:
+	 * a failed read, or a row that is still there, is not a deletion. fresh_user() cannot decide this, because it is also null
+	 * when the read fails or returns another user.
+	 *
+	 * @param int $user_id The user ID.
+	 */
+	private function user_row_is_gone( int $user_id ): bool {
+		global $wpdb;
+
+		clean_user_cache( $user_id );
+
+		return array() === CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:user_gone */ ID FROM $wpdb->users WHERE ID = %d", $user_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared here.
 	}
 
 	/**

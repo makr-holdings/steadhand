@@ -2194,14 +2194,15 @@ final class PostWriter {
 
 	/**
 	 * Whether a stored post's title, content or excerpt differs from what was submitted. Compares only the fields that
-	 * were submitted, byte for byte. A missing post counts as different.
+	 * were submitted, byte for byte, against the stored row (FreshPost::confirmed_post()). A missing post, or one whose row
+	 * cannot be confirmed, counts as different.
 	 *
 	 * @param int                   $post_id Post ID.
 	 * @param array<string, string> $fields  Fields that were submitted, unslashed.
 	 * @return bool
 	 */
 	public static function stored_differs( int $post_id, array $fields ): bool {
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return true;
 		}

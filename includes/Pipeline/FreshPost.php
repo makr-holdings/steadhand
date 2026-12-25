@@ -75,8 +75,12 @@ final class FreshPost {
 	}
 
 	/**
-	 * Makes each of the given posts fresh, so the next read of it goes to the database. A call with no post IDs needs nothing and
-	 * is always true.
+	 * Makes each of the given posts fresh, so the next read of it (its object and its meta) goes to the database. A call with no
+	 * post IDs needs nothing and is always true.
+	 *
+	 * Each ID is cleaned by clean_post_cache() first, as it always has. That function resolves the ID through get_post(), so an
+	 * entry under the ID that holds another post's object makes it clean that other post, and the foreign object stays in place.
+	 * So the ID's own object and meta entries are deleted after it: the next read of the ID then goes to the database.
 	 *
 	 * @param int[] $post_ids Post IDs. Values that are not positive are ignored.
 	 * @return bool False when the posts cannot be made fresh, because the cache is suspended. Nothing is decided on them then.
@@ -93,6 +97,8 @@ final class FreshPost {
 
 		foreach ( $ids as $id ) {
 			clean_post_cache( $id );
+			wp_cache_delete( $id, 'posts' );
+			wp_cache_delete( $id, 'post_meta' );
 		}
 
 		return true;

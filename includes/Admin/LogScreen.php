@@ -201,8 +201,8 @@ final class LogScreen {
 			$options[ (string) $user_id ] = $user instanceof \WP_User && (int) $user->ID === $user_id
 				? $user->user_login
 				: sprintf(
-					/* translators: %d: ID of a user that no longer exists. */
-					__( 'User #%d (deleted)', 'steadhand' ),
+					/* translators: %d: ID of a user that is deleted, or whose record could not be read. */
+					__( 'User #%d (not available)', 'steadhand' ),
 					$user_id
 				);
 		}
@@ -379,8 +379,8 @@ final class LogScreen {
 		$user_id = (int) $row['user_id'];
 		$user    = get_userdata( $user_id );
 		$login   = $user instanceof \WP_User && (int) $user->ID === $user_id ? $user->user_login : sprintf(
-			/* translators: %d: ID of a user that no longer exists. */
-			__( 'User #%d (deleted)', 'steadhand' ),
+			/* translators: %d: ID of a user that is deleted, or whose record could not be read. */
+			__( 'User #%d (not available)', 'steadhand' ),
 			$user_id
 		);
 
@@ -720,8 +720,8 @@ final class LogScreen {
 		$name = $user instanceof \WP_User && (int) $user->ID === $user_id
 			? $user->user_login
 			: sprintf(
-				/* translators: %d: ID of a user that no longer exists. */
-				__( 'User #%d (deleted)', 'steadhand' ),
+				/* translators: %d: ID of a user that is deleted, or whose record could not be read. */
+				__( 'User #%d (not available)', 'steadhand' ),
 				$user_id
 			);
 

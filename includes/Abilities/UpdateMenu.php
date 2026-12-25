@@ -816,7 +816,8 @@ final class UpdateMenu extends Ability {
 			return $written;
 		}
 
-		$after = $this->read_back( $item_id, (int) $menu->term_id );
+		// A rename that changed nothing is read back the way a no-op hide is (item_after()), so its failure says the call made no change.
+		$after = (bool) $written['changed'] ? $this->read_back( $item_id, (int) $menu->term_id ) : $this->item_after( $item_id );
 		if ( is_wp_error( $after ) ) {
 			return $after;
 		}

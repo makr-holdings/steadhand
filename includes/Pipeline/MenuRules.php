@@ -296,9 +296,11 @@ final class MenuRules {
 		$parent   = null;
 		$orphaned = false;
 		foreach ( $rows as $row ) {
-			if ( self::ORPHANED_META === ( $row['meta_key'] ?? '' ) ) {
+			// The database's collation matches the key without case; core's get_post_meta() matches it exactly, so a row of another case is not this key.
+			$key = (string) ( $row['meta_key'] ?? '' );
+			if ( self::ORPHANED_META === $key ) {
 				$orphaned = true;
-			} elseif ( null === $parent ) {
+			} elseif ( self::PARENT_META === $key && null === $parent ) {
 				$parent = self::parse_parent( $row['meta_value'] ?? null );
 			}
 		}
@@ -339,7 +341,7 @@ final class MenuRules {
 		$args         = array_merge( array( self::PARENT_META ), $item_ids );
 		$rows         = CheckedRead::rows(
 			$wpdb->prepare(
-				"SELECT /* steadhand:menu_links */ post_id, meta_value FROM $wpdb->postmeta WHERE meta_key = %s AND post_id IN ($placeholders) ORDER BY meta_id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; the placeholders are %d.
+				"SELECT /* steadhand:menu_links */ post_id, meta_key, meta_value FROM $wpdb->postmeta WHERE meta_key = %s AND post_id IN ($placeholders) ORDER BY meta_id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; the placeholders are %d.
 				$args
 			)
 		);
@@ -349,6 +351,11 @@ final class MenuRules {
 
 		$parents = array();
 		foreach ( $rows as $row ) {
+			// The collation matches the key without case; only a row whose key is exactly PARENT_META is this link.
+			if ( self::PARENT_META !== (string) ( $row['meta_key'] ?? '' ) ) {
+				continue;
+			}
+
 			$id = (int) ( $row['post_id'] ?? 0 );
 			// The first row by meta ID, as get_post_meta() gives it.
 			if ( ! array_key_exists( $id, $parents ) ) {

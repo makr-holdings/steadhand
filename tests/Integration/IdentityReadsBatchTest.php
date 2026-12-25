@@ -437,6 +437,33 @@ final class IdentityReadsBatchTest extends MenuWriteTestCase {
 	}
 
 	/**
+	 * A delete that a listener stopped is not reported as done when the read that looks for the user afterwards fails.
+	 */
+	public function test_delete_is_not_reported_as_done_when_the_user_cannot_be_read_afterwards(): void {
+		global $wpdb;
+
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		$reads = 0;
+		$stop  = static function (): void {
+			throw new \RuntimeException( 'A listener stops the delete.' );
+		};
+		add_action( 'delete_user', $stop, 0 );
+		$this->blank_shape( 'FROM ' . $wpdb->users . ' WHERE ID', AgentsHandler::class, 'user_row_is_gone', '', $reads );
+
+		try {
+			$result = $this->handler->delete( $this->nonce( AgentsHandler::ACTION_DELETE, $agent ), $agent, true );
+		} finally {
+			remove_action( 'delete_user', $stop, 0 );
+			$this->clear_faults();
+		}
+
+		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked the read of the user after the delete.' );
+		$this->assertSame( 'delete_failed', $result['code'], 'A user that cannot be read is not a deleted user.' );
+		$this->assertInstanceOf( WP_User::class, get_userdata( $agent ), 'The agent still exists.' );
+	}
+
+	/**
 	 * The user cache is refilled with another agent right after it is cleaned: disable refuses it, and the other agent is untouched.
 	 */
 	public function test_disable_refuses_a_user_object_that_the_cache_refills_with_another_agent(): void {
