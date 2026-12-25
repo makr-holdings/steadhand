@@ -1529,4 +1529,361 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
 		$this->assertSame( 'want-en-2', $this->slug_of( $mine ), 'The slug the check verified is stored.' );
 	}
+
+	/**
+	 * Sets a post's stored slug to '', as a post saved without one has it. A test helper.
+	 *
+	 * @param int $post_id Post ID.
+	 */
+	private function clear_stored_slug( int $post_id ): void {
+		global $wpdb;
+
+		$wpdb->update( $wpdb->posts, array( 'post_name' => '' ), array( 'ID' => $post_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Sets the stored name, as a post saved that way has it.
+		clean_post_cache( $post_id );
+	}
+
+	/**
+	 * The post types the rollback test runs for.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public static function post_types(): array {
+		return array(
+			'post' => array( 'post' ),
+			'page' => array( 'page' ),
+		);
+	}
+
+	/**
+	 * A slugless live post whose trash markers cannot be stored is rolled back. The restore to its status falls back to draft, because the
+	 * title's slug is taken and the rollback's core reads are blanked. The result gives the status the post has now, and is partial: it is
+	 * not the "nothing was changed" failure, which would be wrong for a post that is now a draft with no slug.
+	 *
+	 * @param string $type The post type.
+	 *
+	 * @dataProvider post_types
+	 */
+	public function test_a_trash_rollback_that_falls_back_to_draft_reports_the_status_the_post_has_now( string $type ): void {
+		$taker = $this->admin_post(
+			array(
+				'post_type'   => $type,
+				'post_status' => 'publish',
+				'post_name'   => 'rollback-fallback',
+				'post_title'  => 'Holds the title slug',
+			)
+		);
+		$post  = $this->admin_post(
+			array(
+				'post_type'   => $type,
+				'post_status' => 'publish',
+				'post_title'  => 'Rollback fallback',
+			)
+		);
+		$this->clear_stored_slug( $post );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$forced = false;
+		$this->on(
+			'update_post_metadata',
+			static function ( mixed $check, int $object_id, string $meta_key ) use ( &$forced, $post ): mixed {
+				if ( $forced || $post !== $object_id || PostWriter::TRASH_TIME_META !== $meta_key ) {
+					return $check;
+				}
+
+				$forced = true;
+
+				return false;
+			},
+			10,
+			5
+		);
+
+		// Once the marker write has failed, every core uniqueness read is blanked: the rollback's restore cannot see the taken slug.
+		$faults = 0;
+		$this->blank_when(
+			static function ( string $query ) use ( &$forced ): bool {
+				return $forced && str_starts_with( $query, self::CORE_READ ) && str_contains( $query, 'ID !=' );
+			},
+			$faults
+		);
+		try {
+			$result = $this->trash( $post );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertTrue( $forced, 'Control: the marker write was made to fail.' );
+		$this->assertGreaterThan( 0, $faults, 'The rollback\'s core reads were blanked.' );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( self::PARTIAL, $result->get_error_code() );
+		$this->assertStringContainsString( 'moved the post back as draft', $result->get_error_message(), 'The message gives the status the post has now.' );
+		$this->assertSame( array( 'draft', '' ), array( $this->state_of( $post )['status'], $this->state_of( $post )['slug'] ), 'The post is a draft with no slug.' );
+		$this->assertSame( 'rollback-fallback', $this->state_of( $taker )['slug'], 'The other post keeps the slug.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'rollback-fallback' ), 'No duplicate.' );
+	}
+
+	/**
+	 * A restore whose own save reads are blanked, with a nested save of the same post that throws between WordPress's parent filter and its
+	 * data filter. The nested save leaves its frame open, so the restore's guard finds a stale frame of the same post on top. The restore's
+	 * own answer was recorded before that frame, and it is still verified: the taken slug is not stored as a duplicate, and the result
+	 * is partial, not ok.
+	 */
+	public function test_a_stale_frame_of_a_nested_same_post_save_does_not_hide_the_outer_restore_answer(): void {
+		$post = $this->live( 'want-stale' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->assertFalse( is_wp_error( $this->trash( $post ) ), 'Control: the post is in the trash.' );
+		$this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'want-stale',
+			)
+		);
+
+		// Only the restore's own in-write read is blanked (the first one made inside wp_insert_post()), not its check before the write.
+		$in     = false;
+		$nested = false;
+		$armed  = true;
+		$faults = 0;
+		$this->blank_write_read( 'want-stale', $post, $armed, $faults );
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$in, &$nested, $post ): array {
+				if ( $nested || (int) ( $postarr['ID'] ?? 0 ) !== $post || 'post' !== ( $data['post_type'] ?? '' ) ) {
+					return $data;
+				}
+
+				$nested = true;
+				$in     = true;
+				try {
+					wp_update_post(
+						array(
+							'ID'         => $post,
+							'post_title' => 'Nested stale',
+						)
+					);
+				} catch ( \RuntimeException $e ) {
+					unset( $e );
+				}
+				$in = false;
+
+				return $data;
+			},
+			10,
+			2
+		);
+		$this->on(
+			'pre_wp_unique_post_slug',
+			static function ( mixed $value ) use ( &$in ): mixed {
+				if ( $in ) {
+					throw new \RuntimeException( 'The nested save stops after its parent filter.' );
+				}
+
+				return $value;
+			}
+		);
+
+		try {
+			$result = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertTrue( $nested, 'The nested save ran.' );
+		$this->assertGreaterThan( 0, $faults, 'The restore\'s own read was blanked.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-stale' ), 'Only the other post has the slug.' );
+		$this->assertTrue( $result['isError'], 'The restore is not reported as ok.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+	}
+
+	/**
+	 * A create whose own read is blanked, with a nested insert of another post that throws between the parent filter and the data filter.
+	 * The nested insert leaves a stale frame with no token. The create's guard matches its own frame by its token, so the stale frame is
+	 * skipped, and the create's answer is verified: no duplicate, and a partial result.
+	 */
+	public function test_a_stale_frame_of_a_nested_insert_does_not_hide_the_outer_create_answer(): void {
+		$this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'want-token',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+
+		$in     = false;
+		$nested = false;
+		$armed  = true;
+		$faults = 0;
+		$this->blank_write_read( 'want-token', 0, $armed, $faults );
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$in, &$nested ): array {
+				if ( $nested || 'Outer token' !== ( $postarr['post_title'] ?? '' ) ) {
+					return $data;
+				}
+
+				$nested = true;
+				$in     = true;
+				try {
+					wp_insert_post(
+						array(
+							'post_title'  => 'Nested token',
+							'post_status' => 'publish',
+						)
+					);
+				} catch ( \RuntimeException $e ) {
+					unset( $e );
+				}
+				$in = false;
+
+				return $data;
+			},
+			10,
+			2
+		);
+		$this->on(
+			'pre_wp_unique_post_slug',
+			static function ( mixed $value ) use ( &$in ): mixed {
+				if ( $in ) {
+					throw new \RuntimeException( 'The nested insert stops after its parent filter.' );
+				}
+
+				return $value;
+			}
+		);
+
+		try {
+			$result = $this->tool_result(
+				self::CREATE_TOOL,
+				array(
+					'title'  => 'Outer token',
+					'slug'   => 'want-token',
+					'status' => 'publish',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertTrue( $nested, 'The nested insert ran.' );
+		$this->assertGreaterThan( 0, $faults, 'The create\'s own read was blanked.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-token' ), 'Only the existing post has the slug.' );
+		$this->assertTrue( $result['isError'], 'The create is not reported as ok.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+	}
+
+	/**
+	 * A restore with a nested same-post update that completes (so its own frame is closed), with the restore's own read blanked and the
+	 * slug taken. The nested update's frame must be closed before the restore's guard runs, or the restore's answer, recorded before the
+	 * nested save, is not verified. No duplicate is stored, and the result is partial.
+	 */
+	public function test_a_restore_with_a_nested_same_post_update_does_not_store_a_duplicate_when_its_read_is_blanked(): void {
+		$post = $this->live( 'want-closed' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertFalse( is_wp_error( $this->trash( $post ) ), 'Control: the post is in the trash.' );
+		$this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'want-closed',
+			)
+		);
+
+		$nested = false;
+		$armed  = true;
+		$faults = 0;
+		$this->blank_write_read( 'want-closed', $post, $armed, $faults );
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$nested, $post ): array {
+				if ( $nested || (int) ( $postarr['ID'] ?? 0 ) !== $post || 'post' !== ( $data['post_type'] ?? '' ) ) {
+					return $data;
+				}
+
+				$nested = true;
+				wp_update_post(
+					array(
+						'ID'        => $post,
+						'post_name' => 'nested-closed',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		try {
+			$result = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertTrue( $nested, 'The nested update ran.' );
+		$this->assertGreaterThan( 0, $faults, 'The restore\'s own read was blanked.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-closed' ), 'Only the existing post has the slug.' );
+		$this->assertTrue( $result['isError'], 'The restore is not reported as ok.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+	}
+
+	/**
+	 * A plugin removes every wp_insert_post_parent filter during an update, with the update's own read blanked and the slug taken. The
+	 * save has no frame to close, so the guard verifies the answer core recorded, and the taken slug is not stored.
+	 */
+	public function test_a_plugin_that_removes_the_parent_filters_during_an_update_still_has_a_blanked_read_caught(): void {
+		$this->live( 'new-parent' );
+		$post = $this->live( 'old-parent' );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$armed  = true;
+		$faults = 0;
+		$this->blank_write_read( 'new-parent', $post, $armed, $faults );
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data ): array {
+				remove_all_filters( 'wp_insert_post_parent' );
+
+				return $data;
+			},
+			5,
+			2
+		);
+
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $post,
+					'slug' => 'new-parent',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The update\'s own read was blanked.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'new-parent' ), 'Only the existing post has the slug.' );
+		$this->assertTrue( $result['isError'], 'The update is not reported as ok.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+	}
 }

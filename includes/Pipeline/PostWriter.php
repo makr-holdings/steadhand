@@ -839,6 +839,10 @@ final class PostWriter {
 			if ( null !== $back && 'trash' !== $back ) {
 				self::restore_empty_slug( $post_id, $previous_status, $verified );
 			}
+			// The status is read again here, after the restore: restore_empty_slug() can save the post again and fall back to draft,
+			// so the status untrash_as() returned may no longer be where the post is.
+			$row  = self::read_row( $post_id );
+			$back = null === $row ? null : (string) $row->post_status;
 			self::forget_markers( $post_id );
 			// The fault, if any, is cleared here. Where the post is now decides the message (below).
 			self::take_slug_fault( $post_id, null );
@@ -2442,14 +2446,18 @@ final class PostWriter {
 	 * The frame is the most recent one with the same ID and token. Saves nest strictly, and a nested save's guard call runs before the
 	 * save that contains it (its wp_insert_post_data filters run inside the outer save's), so the most recent open frame is this call's.
 	 * Frames above it are saves that never reached the guard (a stale frame), and their events are taken with it; they are never
-	 * verified for another save as their own. The events of the save are those from its frame's start onward: its own answer, and any
-	 * same-arguments call another callback made for the same post during it. An outer save's answers were recorded before the nested
-	 * save began, so they stay in place for the outer save's guard call.
+	 * verified for another save as their own.
+	 *
+	 * The events returned are every answer still pending, not only those recorded after the frame's start. A restore carries no token,
+	 * so a stale frame of a nested save of the same post (one that threw between the parent filter and the data filter) can match the
+	 * outer save, and the outer save's own answer is then before that frame's start. Returning every pending answer verifies it. The
+	 * answers before the frame's start stay in place for the outer save's guard call, so the events are not lost to it. The nested
+	 * save's own answers, recorded after its frame, are removed from the pending list here, as before, so the outer guard never sees them.
 	 *
 	 * @param array $seen  The state shared with the guard, by reference.
 	 * @param int   $id    The save's post ID, or 0 for an insert.
 	 * @param mixed $token The save's token, or null.
-	 * @return array|null The events of the save, or null when no frame matches (the events are then left in place).
+	 * @return array|null The pending events, or null when no frame matches (the events are then left in place).
 	 */
 	private static function take_save_events( array &$seen, int $id, mixed $token ): ?array {
 		for ( $index = count( $seen['frames'] ) - 1; $index >= 0; --$index ) {
@@ -2458,7 +2466,7 @@ final class PostWriter {
 				continue;
 			}
 
-			$events         = array_slice( $seen['events'], $frame['start'] );
+			$events         = $seen['events'];
 			$seen['events'] = array_slice( $seen['events'], 0, $frame['start'] );
 			$seen['frames'] = array_slice( $seen['frames'], 0, $index );
 
@@ -2574,8 +2582,7 @@ final class PostWriter {
 
 			$intact = null !== $seen['pre'] && null !== $seen['post'] && null !== $seen['frame']
 				&& false !== has_filter( 'pre_wp_unique_post_slug', $seen['pre'] )
-				&& false !== has_filter( 'wp_unique_post_slug', $seen['post'] )
-				&& false !== has_filter( 'wp_insert_post_parent', $seen['frame'] );
+				&& false !== has_filter( 'wp_unique_post_slug', $seen['post'] );
 
 			$seen['paused'] = true;
 			try {
@@ -2584,11 +2591,12 @@ final class PostWriter {
 						return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
 					}
 
-					// Every answer core recorded for this save is verified. An override returned by pre_wp_unique_post_slug was not read, so
-					// it has nothing to check, and an empty answer has nothing either. No answer at all: nothing to verify.
+					// Every answer core recorded for this save of this post type is verified. An answer for another post type (a nested
+					// insert of a private attachment, say) is not this save's slug. An override returned by pre_wp_unique_post_slug was
+					// not read, so it has nothing to check, and an empty answer has nothing either. No answer at all: nothing to verify.
 					$checks = array();
 					foreach ( $own as $event ) {
-						if ( false === $event['override'] && '' !== $event['answer']['slug'] ) {
+						if ( false === $event['override'] && '' !== $event['answer']['slug'] && $post_type === $event['answer']['post_type'] ) {
 							$checks[] = $event['answer'];
 						}
 					}

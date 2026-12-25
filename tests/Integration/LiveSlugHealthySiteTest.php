@@ -349,7 +349,9 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 				'status' => 'publish',
 			)
 		);
-		$this->assertSame( 'fish-chips-ok', $this->row_of( $draft )['slug'], 'The slug of the new title "Fish &copy chips; ok".' );
+		// WordPress versions clean the entity in this title differently (the slug is fish-chips-ok on one and fish-copy-chips-ok on
+		// another), so the slug is checked against the title WordPress stored, as for the tag below.
+		$this->assertSame( sanitize_title( $this->title_of( $draft ) ), $this->row_of( $draft )['slug'], 'The slug is the slug of the title WordPress stored for "Fish &copy chips; ok".' );
 		$this->assertSame( 'publish', $this->row_of( $draft )['status'] );
 
 		// A title with a tag: WordPress versions strip the tag differently, so the slug is checked against the title WordPress stored.
@@ -1567,5 +1569,224 @@ final class LiveSlugHealthySiteTest extends TrashTestCase {
 		$this->assertSame( self::PARTIAL, $result->get_error_code() );
 		$this->assertStringContainsString( 'rollback-slug-2', $result->get_error_message(), 'The message names the slug the post has now.' );
 		$this->assertSame( array( 'publish', 'rollback-slug-2' ), array( $this->row_of( $post )['status'], $this->row_of( $post )['slug'] ) );
+	}
+
+	/**
+	 * A create during which another plugin inserts a private attachment is stored as it is on a site without Steadhand. The attachment's
+	 * answer is of another post type, so it does not decide the post's slug, and the result is ok.
+	 */
+	public function test_a_create_during_which_another_plugin_inserts_a_private_attachment_is_ok_as_main(): void {
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$done = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$done ): array {
+				if ( $done || 'Attachment host' !== ( $postarr['post_title'] ?? '' ) ) {
+					return $data;
+				}
+
+				$done = true;
+				wp_insert_attachment(
+					array(
+						'post_title'     => 'pic',
+						'post_mime_type' => 'image/png',
+						'post_status'    => 'private',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'Attachment host',
+				'slug'   => 'want-att',
+				'status' => 'publish',
+			)
+		);
+
+		$this->assertTrue( $done, 'The attachment was inserted during the create.' );
+		$this->assertSame( 'want-att', $this->row_of( (int) $out['id'] )['slug'] );
+		$this->assertSame( 'publish', $this->row_of( (int) $out['id'] )['status'] );
+	}
+
+	/**
+	 * A create during which another plugin inserts a page with its own slug is stored as main stores it: the page's answer is of another post
+	 * type, and the post's slug is the one it asked for.
+	 */
+	public function test_a_create_during_which_another_plugin_inserts_a_page_is_ok_as_main(): void {
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$done = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$done ): array {
+				if ( $done || 'Page host' !== ( $postarr['post_title'] ?? '' ) ) {
+					return $data;
+				}
+
+				$done = true;
+				wp_insert_post(
+					array(
+						'post_type'   => 'page',
+						'post_title'  => 'Side page',
+						'post_status' => 'publish',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'Page host',
+				'slug'   => 'want-page-host',
+				'status' => 'publish',
+			)
+		);
+
+		$this->assertTrue( $done, 'The page was inserted during the create.' );
+		$this->assertSame( 'want-page-host', $this->row_of( (int) $out['id'] )['slug'] );
+		$this->assertSame( 'publish', $this->row_of( (int) $out['id'] )['status'] );
+	}
+
+	/**
+	 * The ways a write is made in the removal test.
+	 *
+	 * @return array<string, array{string}>
+	 */
+	public static function removal_ways(): array {
+		return array(
+			'update'  => array( 'update' ),
+			'create'  => array( 'create' ),
+			'restore' => array( 'restore' ),
+		);
+	}
+
+	/**
+	 * A plugin that removes every wp_insert_post_parent filter during a live write (the update, the create or the restore) leaves the save
+	 * with no frame to close. The save is stored as it is on a site without Steadhand: the answer core recorded is verified, and nothing
+	 * is wrong with it, so the result is ok and the slug asked for is stored.
+	 *
+	 * @param string $way The write: 'update', 'create' or 'restore'.
+	 *
+	 * @dataProvider removal_ways
+	 */
+	public function test_a_plugin_that_removes_the_parent_filters_during_a_write_is_stored_as_main_stores_it( string $way ): void {
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+				Capabilities::TRASH   => true,
+			)
+		);
+
+		if ( 'update' === $way ) {
+			$post = $this->admin_post(
+				array(
+					'post_status' => 'publish',
+					'post_name'   => 'old-removal',
+				)
+			);
+		} elseif ( 'restore' === $way ) {
+			$post = $this->live( 'want-removal' );
+			$this->trash( $post );
+		}
+
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data ): array {
+				remove_all_filters( 'wp_insert_post_parent' );
+
+				return $data;
+			},
+			5,
+			2
+		);
+
+		if ( 'restore' === $way ) {
+			$result = $this->restore( $post );
+			$this->assertFalse( is_wp_error( $result ), 'The restore is reported as ok.' );
+			$id = $post;
+		} elseif ( 'update' === $way ) {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $post,
+					'slug' => 'want-removal',
+				)
+			);
+			$id = $post;
+		} else {
+			$out = $this->output_of(
+				self::CREATE_TOOL,
+				array(
+					'title'  => 'Removal create',
+					'slug'   => 'want-removal',
+					'status' => 'publish',
+				)
+			);
+			$id  = (int) $out['id'];
+		}
+
+		$this->assertSame( 'want-removal', $this->row_of( $id )['slug'], 'The slug asked for is stored.' );
+		$this->assertSame( 'publish', $this->row_of( $id )['status'] );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-removal' ), 'Only the one post has the slug.' );
+	}
+
+	/**
+	 * A callback on a create asks core the slug question for its own post type with the post ID 0, and then inserts a post with that slug. Core's
+	 * answer to the callback's question is recorded for the create, so the create reports a partial result, although each post stores the
+	 * slug core gave it. This is a known limit (SPEC section 5), and the test documents it: the slugs are right and no duplicate is stored.
+	 */
+	public function test_a_nested_insert_of_the_same_type_that_asks_the_slug_question_itself_reports_partial_with_both_slugs_stored(): void {
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$done = false;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( &$done ): array {
+				if ( $done || 'Limit host' !== ( $postarr['post_title'] ?? '' ) ) {
+					return $data;
+				}
+
+				$done = true;
+				$slug = wp_unique_post_slug( 'limit-comp', 0, 'publish', 'post', 0 );
+				wp_insert_post(
+					array(
+						'post_title'  => 'Limit comp',
+						'post_name'   => $slug,
+						'post_status' => 'publish',
+					)
+				);
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$result = $this->tool_result(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'Limit host',
+				'slug'   => 'want-limit',
+				'status' => 'publish',
+			)
+		);
+
+		$this->assertTrue( $done, 'The nested insert ran.' );
+		$this->assertTrue( $result['isError'], 'Known limit: the create reports a partial result.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'want-limit' ), 'The create\'s slug is stored once.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'limit-comp' ), 'The nested post\'s slug is stored once.' );
 	}
 }
