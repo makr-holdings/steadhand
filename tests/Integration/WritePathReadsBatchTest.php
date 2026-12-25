@@ -20,11 +20,16 @@ use Steadhand\Abilities\UpdatePost;
 use Steadhand\Capabilities;
 use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\MenuRules;
+use Steadhand\Pipeline\PostWriter;
 
 /**
- * Every query filter and cache entry this class adds is removed by tearDown(), so later reads are honest again.
+ * Every query filter and cache entry this class adds is removed by tearDown(), so later reads are honest again. It also covers the
+ * failed-save read of update-post (UpdatePost::failed_update()), the stored parent links of items_fresh() (MenuRules::stored_parents()),
+ * the menu term grant (MetaCaps::map_menu_term()) and the slug check of a restore (PostWriter::restored_without_slug()).
  */
 final class WritePathReadsBatchTest extends MenuWriteTestCase {
+
+	use BlanksReads;
 
 	private const POST_ROW = 'steadhand:post_row';
 
@@ -46,6 +51,7 @@ final class WritePathReadsBatchTest extends MenuWriteTestCase {
 	 * Removes the query filters and cache entries this class added, then the fixtures of the base class.
 	 */
 	protected function tearDown(): void {
+		$this->stop_blanking();
 		$this->clear_faults();
 		foreach ( $this->poisoned as $entry ) {
 			wp_cache_delete( $entry[0], $entry[1] );
@@ -246,8 +252,9 @@ final class WritePathReadsBatchTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * The caps map_meta_cap gives for edit_comment on a comment. The Steadhand mapping runs only inside a write call of update-menu, so
-	 * the filter is applied there. The caps are array( 'exist' ) when the mapping leaves core's answer alone.
+	 * The caps map_meta_cap gives for edit_comment on a comment, inside a write call of update-menu. The Steadhand comment mapping applies
+	 * in any running Steadhand call (MetaCaps::map() does not check is_menu_call() for comments), so this helper only sets the call up
+	 * as a menu write. The caps are array( 'exist' ) when the mapping leaves core's answer alone.
 	 *
 	 * @param int $user    The agent.
 	 * @param int $comment The comment.
@@ -451,5 +458,125 @@ final class WritePathReadsBatchTest extends MenuWriteTestCase {
 
 		$this->clear_faults();
 		$this->assertIsArray( $this->call( $menu, 'hide', $item ), 'Control: the no-op hide succeeds on honest reads.' );
+	}
+
+	public function test_update_post_reports_a_partial_error_when_the_post_after_a_failed_save_cannot_be_confirmed(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_title'  => 'FAILED-BEFORE',
+			)
+		);
+		$this->act_as_agent();
+
+		// The save fails (WordPress refuses an empty post), so the call reads the post back to see what it holds. That read is blanked.
+		add_filter( 'wp_insert_post_empty_content', '__return_true' );
+		$this->blank_reads_from( self::POST_ROW, UpdatePost::class, 'failed_update' );
+		try {
+			$result = $this->execute_ability(
+				'steadhand/update-post',
+				array(
+					'id'    => $post,
+					'title' => 'FAILED-AFTER',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+			remove_filter( 'wp_insert_post_empty_content', '__return_true' );
+		}
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the read after the failed save.' );
+		$this->assertWPError( $result, 'A save that fails and a post that cannot be read back is refused.' );
+		$this->assertSame( 'steadhand_update_partial', $result->get_error_code(), 'A post that cannot be confirmed is reported as partial, never as unchanged.' );
+		$this->assertSame( 'FAILED-BEFORE', $this->stored_title( $post ), 'The failed save wrote nothing.' );
+	}
+
+	public function test_items_fresh_gives_every_item_a_parent_of_minus_one_when_the_stored_parent_links_cannot_be_read(): void {
+		$menu   = $this->classic_menu( 'Batch parents ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.test/parent', 0, 1 );
+		$this->custom_item( $menu, 'Child', 'https://example.test/child', $parent, 2 );
+		$term = $this->menu_term( $menu );
+
+		$this->blank_reads_from( 'steadhand:menu_links', MenuRules::class, 'items_fresh', 'stored_parents' );
+		$rows = MenuRules::items_fresh( $term );
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the stored parent links.' );
+		$this->assertCount( 2, $rows, 'Both items are listed.' );
+		foreach ( $rows as $row ) {
+			$this->assertSame( -1, $row['parent'], 'An unreadable parent link matches no item, so no item is taken for the top level.' );
+		}
+	}
+
+	public function test_items_fresh_reads_the_stored_parent_links_through_a_checked_read(): void {
+		$menu   = $this->classic_menu( 'Batch stored ' . wp_generate_password( 6, false ) );
+		$parent = $this->custom_item( $menu, 'Parent', 'https://example.test/parent', 0, 1 );
+		$child  = $this->custom_item( $menu, 'Child', 'https://example.test/child', $parent, 2 );
+		$term   = $this->menu_term( $menu );
+
+		$reads   = 0;
+		$counter = static function ( $query ) use ( &$reads ): string {
+			$query = (string) $query;
+			if ( str_contains( $query, 'steadhand:menu_links' ) ) {
+				++$reads;
+			}
+
+			return $query;
+		};
+		add_filter( 'query', $counter );
+		try {
+			$rows = MenuRules::items_fresh( $term );
+		} finally {
+			remove_filter( 'query', $counter );
+		}
+
+		$parents = array();
+		foreach ( $rows as $row ) {
+			$parents[ $row['id'] ] = $row['parent'];
+		}
+
+		$this->assertGreaterThan( 0, $reads, 'The parent links come from the stored rows, through a checked read, not from the meta cache.' );
+		$this->assertSame( 0, $parents[ $parent ], 'The top-level item has no parent link.' );
+		$this->assertSame( $parent, $parents[ $child ], 'The child is linked to its parent.' );
+	}
+
+	public function test_the_menu_grant_is_refused_when_the_term_read_returns_another_term(): void {
+		$first  = $this->classic_menu( 'Batch term A ' . wp_generate_password( 6, false ) );
+		$second = $this->classic_menu( 'Batch term B ' . wp_generate_password( 6, false ) );
+		$user   = $this->menu_agent();
+
+		$granted = (array) $this->as_update_menu_write(
+			static fn(): array => (array) apply_filters( 'map_meta_cap', array( 'edit_theme_options' ), 'assign_term', $user, array( $first ) )
+		);
+		$this->assertSame( array( Capabilities::MENUS, Capabilities::PUBLISH ), array_values( $granted ), 'Control: the menu the call names is granted.' );
+
+		// The cache holds menu B under menu A's ID, as another object would.
+		wp_cache_set( $first, get_term( $second ), 'terms' );
+		$this->poisoned[] = array( $first, 'terms' );
+		$this->assertSame( $second, (int) get_term( $first )->term_id, 'The cache must return the other term.' );
+
+		$caps = $this->as_update_menu_write(
+			static fn(): array => (array) apply_filters( 'map_meta_cap', array( 'edit_theme_options' ), 'assign_term', $user, array( $first ) )
+		);
+		$this->assertSame( array( 'edit_theme_options' ), array_values( (array) $caps ), 'A term read that returns another term keeps core\'s answer, so the grant is refused.' );
+	}
+
+	public function test_restored_without_slug_takes_an_unreadable_post_as_a_lost_slug(): void {
+		$page   = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			)
+		);
+		$method = new \ReflectionMethod( PostWriter::class, 'restored_without_slug' );
+
+		$this->assertFalse( $method->invoke( null, $page, 'slug', '' ), 'Control: a readable page with no live children has no lost slug.' );
+
+		$this->blank_reads_from( self::POST_ROW, FreshPost::class, 'read', 'confirmed_post' );
+		$lost = $method->invoke( null, $page, 'slug', '' );
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the post read.' );
+		$this->assertTrue( $lost, 'A post that cannot be read is not known to have no live children, so the lost slug is reported.' );
 	}
 }

@@ -568,11 +568,11 @@ final class MenuWriter {
 			}
 
 			if ( null === $back ) {
-				return self::tree_partial( __( 'The menu item was moved, but its new parent item was hidden at the same time, and Steadhand could not check the menu afterwards. Check the menu with steadhand/get-menu.', 'steadhand' ) );
+				return self::tree_partial( __( 'The menu item was moved, but its new parent item was hidden at the same time, or could not be read, and Steadhand could not check the menu afterwards. Check the menu with steadhand/get-menu.', 'steadhand' ) );
 			}
 
 			if ( self::has_visible_child( $item_id, $menu ) ) {
-				return self::tree_partial( __( 'The menu item was moved under a parent item that is hidden now, and Steadhand moved it back, but the old parent is hidden too, or could not be read. Steadhand did not hide the item, because it has visible children, or children that could not be ruled out. The item may be visible under a hidden parent. Check the menu with steadhand/get-menu.', 'steadhand' ) );
+				return self::tree_partial( __( 'The menu item was moved under a parent item that is hidden now or could not be read, and Steadhand moved it back, but the old parent is hidden too, or could not be read. Steadhand did not hide the item, because it has visible children, or children that could not be ruled out. The item may be visible under a hidden parent. Check the menu with steadhand/get-menu.', 'steadhand' ) );
 			}
 
 			$hidden = self::write_status( $back, 'draft' );

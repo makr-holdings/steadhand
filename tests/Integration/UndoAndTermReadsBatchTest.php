@@ -10,6 +10,8 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\UndoChange;
+use Steadhand\Admin\UndoEntry;
 use Steadhand\Admin\UndoHandler;
 use Steadhand\Capabilities;
 use Steadhand\Log\DbLogger;
@@ -24,6 +26,8 @@ use Steadhand\Pipeline\TermWriter;
  * that the read returns something other than the stored row, and then checks the outcome and the stored state.
  */
 final class UndoAndTermReadsBatchTest extends PostWriteTestCase {
+
+	use BlanksReads;
 
 	private const UNDO_TOOL  = 'steadhand-undo-change';
 	private const UNDO       = 'steadhand/undo-change';
@@ -625,5 +629,165 @@ final class UndoAndTermReadsBatchTest extends PostWriteTestCase {
 			'post_content' => (string) $row['post_content'],
 			'post_excerpt' => (string) $row['post_excerpt'],
 		);
+	}
+
+	/**
+	 * Makes the post's text change, then runs the administrator's undo with the reads of one caller failing. Asserts that the fault
+	 * happened, that the undo is not done, and that the post keeps the changed text.
+	 *
+	 * @param string $owner  Class of the caller whose reads fail.
+	 * @param string $method Method of the caller.
+	 * @param string $via    The function that runs the read.
+	 */
+	private function admin_text_undo_with_failed_read( string $owner, string $method, string $via = 'confirmed_post' ): void {
+		$post  = $this->fixture();
+		$entry = $this->agent_text_change( $post, self::after_fields() );
+
+		$this->blank_reads_from( 'steadhand:post_row', $owner, $method, $via );
+		$url = $this->admin_undo( $entry );
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the read.' );
+		$this->assertNotSame( self::DONE, self::notice_of( $url ), 'A post that cannot be confirmed is not undone.' );
+		$this->assertSame( 'After title', $this->row( $post )['post_title'], 'Nothing is restored.' );
+		$this->assertFalse( $this->entry_is_marked( $entry ), 'A refused undo does not mark the entry.' );
+	}
+
+	public function test_newest_revision_names_no_revision_whose_cached_object_holds_other_text_than_its_row(): void {
+		global $wpdb;
+
+		$post = $this->fixture( array( 'post_title' => 'X' ) );
+		wp_set_current_user( $this->admin_id() );
+		$revision = wp_save_post_revision( $post );
+		$this->assertIsInt( $revision, 'The fixture revision must be made.' );
+
+		// The row changes to T without a revision, as another request would. The cached revision says T, its stored row says X.
+		$wpdb->update( $wpdb->posts, array( 'post_title' => 'T' ), array( 'ID' => $post ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Another request's change, with no revision.
+		clean_post_cache( $post );
+		$this->poison_post( $revision, array( 'post_title' => 'T' ) );
+		$this->assertSame( 'T', get_post( $revision )->post_title, 'The cache must return the other text.' );
+		$this->assertSame( 'X', $this->row( $revision )['post_title'], 'The stored revision holds X.' );
+
+		$this->act_as_agent();
+		add_filter( 'split_the_query', '__return_true' );
+		try {
+			$snapshot = $this->in_write( static fn(): int => Snapshots::post_revision( $post ) );
+		} finally {
+			remove_filter( 'split_the_query', '__return_true' );
+		}
+
+		$this->assertSame( 0, $snapshot, 'The revision whose stored row holds X is not named for a post that holds T.' );
+		$this->assertSame( 'T', $this->row( $post )['post_title'], 'The post row is not changed.' );
+	}
+
+	public function test_newest_revision_stops_at_a_revision_its_cached_object_does_not_confirm(): void {
+		$post = $this->fixture( array( 'post_title' => 'Same text' ) );
+		wp_set_current_user( $this->admin_id() );
+		$older = _wp_put_post_revision( $post );
+		$newer = _wp_put_post_revision( $post );
+		$this->assertIsInt( $older, 'The older revision must be made.' );
+		$this->assertIsInt( $newer, 'The newer revision must be made.' );
+
+		// Both revisions hold the post's text. The newer one's cached object has another author, so it does not confirm against its row,
+		// and the older revision, which holds the same text, is not taken in its place.
+		$this->poison_post( $newer, array( 'post_author' => '77' ) );
+		$this->assertSame( '77', get_post( $newer )->post_author, 'The cache must return the other author.' );
+
+		$this->act_as_agent();
+		add_filter( 'split_the_query', '__return_true' );
+		try {
+			$snapshot = $this->in_write( static fn(): int => Snapshots::post_revision( $post ) );
+		} finally {
+			remove_filter( 'split_the_query', '__return_true' );
+		}
+
+		$this->assertSame( 0, $snapshot, 'An unconfirmed newest revision stops the search: nothing is named, not the older revision either.' );
+	}
+
+	public function test_snapshot_names_no_after_revision_when_its_before_revision_cannot_be_read(): void {
+		$post  = $this->fixture();
+		$agent = $this->act_as_agent();
+
+		$this->blank_reads_from( 'steadhand:post_row', Snapshots::class, 'after_revision' );
+		$this->output_of(
+			self::UPDATE,
+			array(
+				'id'    => $post,
+				'title' => 'After title',
+			)
+		);
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the before-revision read.' );
+		$this->assertSame( 0, (int) $this->latest_row( $agent )['after_snapshot_id'], 'No after-revision is named, so the change cannot be undone.' );
+	}
+
+	public function test_undo_change_refuses_when_the_current_post_read_fails_and_writes_nothing(): void {
+		$post  = $this->fixture();
+		$entry = $this->agent_text_change( $post, self::after_fields() );
+
+		$this->blank_reads_from( 'steadhand:post_row', UndoChange::class, 'restore_text' );
+		$result = $this->agent_undo( $entry );
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the current-post read.' );
+		$this->assertWPError( $result, 'A post that cannot be confirmed is refused.' );
+		$this->assertSame( self::NO_SAVED_STATE, $result->get_error_message() );
+		$this->assertSame( 'After title', $this->row( $post )['post_title'], 'Nothing is restored.' );
+		$this->assertFalse( $this->entry_is_marked( $entry ) );
+	}
+
+	public function test_undo_change_refuses_a_terms_undo_when_the_post_type_read_fails_and_writes_nothing(): void {
+		$first  = $this->tag( 'One' );
+		$second = $this->tag( 'Two' );
+		$post   = $this->fixture();
+		wp_set_object_terms( $post, array( $first ), 'post_tag', false );
+		$entry = $this->agent_terms_change( $post, array( $second ) );
+
+		$this->blank_reads_from( 'steadhand:post_row', UndoChange::class, 'post_type_allowed' );
+		$result = $this->agent_undo( $entry );
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the post-type read.' );
+		$this->assertWPError( $result, 'A post type that cannot be confirmed is refused.' );
+		$this->assertSame( array( $second ), $this->tag_ids( $post ), 'The post keeps its terms.' );
+		$this->assertFalse( $this->entry_is_marked( $entry ) );
+	}
+
+	public function test_administrator_undo_refuses_when_the_post_read_fails_at_the_check(): void {
+		$this->admin_text_undo_with_failed_read( UndoEntry::class, 'check' );
+	}
+
+	public function test_administrator_undo_refuses_when_a_revision_read_fails_in_the_text_decision(): void {
+		$this->admin_text_undo_with_failed_read( UndoEntry::class, 'text_decision', 'saved_revision' );
+	}
+
+	public function test_administrator_undo_refuses_when_a_revision_read_fails_in_the_restore(): void {
+		$this->admin_text_undo_with_failed_read( UndoEntry::class, 'restore_text', 'saved_revision' );
+	}
+
+	public function test_administrator_undo_refuses_when_the_featured_image_read_fails_and_writes_nothing(): void {
+		$before = self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', 0 );
+		$after  = self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg', 0 );
+		$post   = $this->fixture();
+		set_post_thumbnail( $post, $before );
+		$agent = $this->act_as_agent( array( Capabilities::MEDIA => true ) );
+		$this->output_of(
+			'steadhand-set-featured-image',
+			array(
+				'id'       => $post,
+				'media_id' => $after,
+			)
+		);
+		$entry = (int) $this->latest_row( $agent )['id'];
+
+		$this->blank_reads_from( 'steadhand:post_row', UndoEntry::class, 'featured_decision' );
+		$url = $this->admin_undo( $entry );
+		$this->stop_blanking();
+
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must really have happened at the image read.' );
+		$this->assertNotSame( self::DONE, self::notice_of( $url ), 'An image that cannot be confirmed is not restored.' );
+		$this->assertSame( $after, (int) get_post_thumbnail_id( $post ), 'The featured image is not changed.' );
+		$this->assertFalse( $this->entry_is_marked( $entry ) );
 	}
 }
