@@ -1161,9 +1161,10 @@ final class GetRendered extends Ability {
 	/**
 	 * The the_posts callback for a WP_Query made during a render. uncached_query() sets cache_results to false, so WP_Query::get_posts()
 	 * does not prime the caches of the posts it returns, and the row, meta and terms of each post then load one at a time. This
-	 * primes them in one batch with update_post_caches(). That function only adds an object that is not cached yet (wp_cache_add),
-	 * so an object already in the cache, stale or not, is kept as it is, and the posts returned are the rows the query read. Only a
-	 * non-empty list whose first item is a WP_Post is primed; the list is returned unchanged.
+	 * primes them in one batch with _prime_post_caches(), by ID: a post that is not in the object cache is read from the database,
+	 * so the objects this list holds, which a site's query filter may have rewritten or cut down, are never written to the cache.
+	 * An object already in the cache, stale or not, is kept as it is. Only a non-empty list whose first item is a WP_Post is
+	 * primed; the list is returned unchanged.
 	 *
 	 * @param mixed $posts The posts from the the_posts filter.
 	 */
@@ -1172,8 +1173,16 @@ final class GetRendered extends Ability {
 			return $posts;
 		}
 
-		$batch = array_values( array_filter( $posts, static fn( mixed $post ): bool => $post instanceof \WP_Post ) );
-		update_post_caches( $batch, 'any', true, true );
+		$ids = array();
+		foreach ( $posts as $post ) {
+			if ( $post instanceof \WP_Post && (int) $post->ID > 0 ) {
+				$ids[] = (int) $post->ID;
+			}
+		}
+
+		if ( array() !== $ids ) {
+			_prime_post_caches( array_values( array_unique( $ids ) ), true, true );
+		}
 
 		return $posts;
 	}

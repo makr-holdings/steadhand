@@ -98,6 +98,47 @@ final class GetRenderedReadBoundsTest extends ReadToolTestCase {
 		$this->assertLessThanOrEqual( self::LOOP_STATEMENT_BOUND, $count, "A ten-post loop on a cold cache made $count statements." );
 	}
 
+	public function test_a_post_that_a_site_filter_rewrote_in_the_query_is_not_written_to_the_object_cache(): void {
+		$this->act_as_agent();
+		$post = $this->admin_post(
+			array(
+				'post_title'   => 'Stored loop title',
+				'post_content' => $this->paragraph( 'Stored loop body' ),
+			)
+		);
+		$page = $this->admin_post(
+			array(
+				'post_type'    => 'page',
+				'post_title'   => 'Rewritten loop page',
+				'post_content' => $this->query_loop_of_ten(),
+			)
+		);
+
+		$rewritten = 0;
+		$rewrite   = static function ( mixed $posts ) use ( $post, &$rewritten ): mixed {
+			foreach ( is_array( $posts ) ? $posts : array() as $item ) {
+				if ( $item instanceof \WP_Post && (int) $item->ID === $post ) {
+					$item->post_title = 'Rewritten by a site filter';
+					++$rewritten;
+				}
+			}
+
+			return $posts;
+		};
+
+		wp_cache_flush();
+		add_filter( 'the_posts', $rewrite );
+		try {
+			$html = $this->output( self::TOOL_NAME, array( 'id' => $page ) )['html'];
+		} finally {
+			remove_filter( 'the_posts', $rewrite );
+		}
+
+		$this->assertGreaterThan( 0, $rewritten, 'The fixture: the site filter really rewrote the queried post.' );
+		$this->assertStringContainsString( 'Rewritten by a site filter', $html, 'The fixture: the render prints what the site filter returned.' );
+		$this->assertSame( 'Stored loop title', get_post( $post )->post_title, 'The object cache holds the stored row, not the object the filter rewrote.' );
+	}
+
 	/**
 	 * A synced pattern of twenty paragraphs, rendered through a core/block.
 	 */
