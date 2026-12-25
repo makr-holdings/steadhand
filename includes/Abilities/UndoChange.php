@@ -723,9 +723,10 @@ final class UndoChange extends Ability {
 
 		// The warnings the direct set-post-terms call with the same set gives (SetPostTerms::result_warnings()). The undo's own
 		// before state is never saved, so the before-state warning does not apply to it.
-		// Output only, after the write: the result of this refresh is ignored.
+		// Output only, after the write: the result of this refresh is ignored. The read back is confirmed against its stored row
+		// (every core column); a failed confirmation is the partial error.
 		FreshPost::refresh( array( $post_id ) );
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $post instanceof \WP_Post ) {
 			return $this->partial_error();
 		}

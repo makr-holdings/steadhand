@@ -107,10 +107,11 @@ final class MediaReader {
 	 * an allowed type, so its attachments are refused, published or private (SPEC §14.1). list-media's SQL
 	 * (ListMedia::parent_rule_clauses()) must match this method, so the total counts the same rows the rows check keeps.
 	 *
-	 * The parent is read from the object cache only when a post object under its ID is there. Otherwise it is read from the
-	 * database with a checked read, so a read that fails, or that returns another post's row, is never taken as "the parent
-	 * no longer exists". A parent that cannot be read refuses the attachment, whatever its type or status, until the read
-	 * succeeds.
+	 * The parent is always read from the database with a checked read, and the stored row decides. A post object in the
+	 * object cache under the parent's ID is not used: it is not confirmed against the row, and it may be a default-valued
+	 * object (WP_Post's defaults are type post and status publish) or another post's. A checked read that fails, or that
+	 * returns another post's row, refuses the attachment, so a read that fails is never taken as "the parent no longer
+	 * exists". Each check makes one read of the parent, so it is one read per check; the rule and the capability mapping are both checks.
 	 *
 	 * @param \WP_Post $attachment Attachment.
 	 */
@@ -118,11 +119,6 @@ final class MediaReader {
 		$parent_id = (int) $attachment->post_parent;
 		if ( 0 === $parent_id ) {
 			return true;
-		}
-
-		$cached = wp_cache_get( $parent_id, 'posts' );
-		if ( is_object( $cached ) && isset( $cached->ID, $cached->post_type, $cached->post_status ) && (int) $cached->ID === $parent_id && is_string( $cached->post_type ) && is_string( $cached->post_status ) ) {
-			return self::parent_row_permits( $cached->post_type, $cached->post_status );
 		}
 
 		global $wpdb;
@@ -154,19 +150,24 @@ final class MediaReader {
 	}
 
 	/**
-	 * The parent rule applied to a parent's type and status: an allowed type that is not in the trash.
+	 * The parent rule applied to a parent's type and status: an allowed type that is not in the trash. The status is compared
+	 * lower-cased, as list-media's SQL compares it (a case-insensitive collation), so a row stored as "Trash" is refused by both.
 	 *
 	 * @param string $post_type   Parent post type.
 	 * @param string $post_status Parent post status.
 	 */
 	private static function parent_row_permits( string $post_type, string $post_status ): bool {
-		return PostTypes::is_allowed( $post_type ) && 'trash' !== $post_status;
+		return PostTypes::is_allowed( $post_type ) && 'trash' !== strtolower( $post_status );
 	}
 
 	/**
 	 * The attachment's parent post ID, read through FreshPost, as a list for an ability's fresh_post_ids(). The attachment is read
 	 * uncached first, so its post_parent is the stored one. Empty when the ID is 0, the attachment does not exist, it has no parent,
-	 * or the cache cannot be invalidated (FreshPost::read() gives null then, and the pipeline refuses the attachment itself).
+	 * or its read is not clean (FreshPost::read() gives null: the cache cannot be invalidated, or the stored row is unreadable or
+	 * differs from the object). An empty list does not let such an attachment through: the attachment is refused by its own object
+	 * check, which reads it with a checked read (readable_attachment(), used by SetFeaturedImage::authorize_object() and by the
+	 * undo's restore check) and refuses a read that fails. The parent is not made fresh either, and parent_permits() does not
+	 * need that: it decides from the parent's stored row whatever the cache holds.
 	 *
 	 * @param int $attachment_id Attachment ID, or 0.
 	 * @return int[]

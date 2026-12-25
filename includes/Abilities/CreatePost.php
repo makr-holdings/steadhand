@@ -11,6 +11,7 @@ namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
 use Steadhand\PostTypes;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Pipeline\PostWriter;
 
 defined( 'ABSPATH' ) || exit;
@@ -205,6 +206,28 @@ final class CreatePost extends Ability {
 	}
 
 	/**
+	 * Names the new post for the change log when the post was created but its read back failed (the partial error carries its ID).
+	 * Any other error keeps the object before the call, which is 0.
+	 *
+	 * @param array<string, mixed> $input Validated, sanitized input.
+	 * @param \WP_Error            $error The error execute() returned.
+	 * @return array{type: string, id: int}|null
+	 */
+	public function logged_object_on_error( array $input, \WP_Error $error ): ?array {
+		unset( $input );
+
+		$data = $error->get_error_data();
+		if ( 'steadhand_update_partial' !== $error->get_error_code() || ! is_array( $data ) || ! isset( $data['post'] ) ) {
+			return null;
+		}
+
+		return array(
+			'type' => 'post',
+			'id'   => (int) $data['post'],
+		);
+	}
+
+	/**
 	 * Names the new post for the change log, from the output.
 	 *
 	 * @param array<string, mixed> $input  Validated, sanitized input.
@@ -275,12 +298,25 @@ final class CreatePost extends Ability {
 			);
 		}
 
-		$post = get_post( $id );
+		// The read back for the result: made fresh, then confirmed against its stored row (every core column), so a cache entry
+		// under the new ID that does not match its row is not reported. The refresh's result is ignored: a cache that cannot be
+		// cleaned is confirmed as it is, and a mismatch gives the same error as a missing post. The error code is unchanged.
+		FreshPost::refresh( array( $id ) );
+		$post = FreshPost::confirmed_post( $id, true );
 		if ( ! $post instanceof \WP_Post ) {
+			// The insert succeeded, so the post exists. The error is partial and carries the new ID, so the change log names it and
+			// the agent checks it instead of creating it again.
 			return new \WP_Error(
-				'steadhand_create_failed',
-				__( 'WordPress could not create the post, so nothing was saved. Try again.', 'steadhand' ),
-				array( 'status' => 500 )
+				'steadhand_update_partial',
+				sprintf(
+					/* translators: %d: ID of the post that was created. */
+					__( 'The post was created with ID %d, but it could not be read back, so Steadhand cannot confirm its content. Check it with steadhand/get-post before you create another post, so that the post is not duplicated.', 'steadhand' ),
+					$id
+				),
+				array(
+					'status' => 500,
+					'post'   => $id,
+				)
 			);
 		}
 

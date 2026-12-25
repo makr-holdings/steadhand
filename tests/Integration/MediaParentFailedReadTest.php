@@ -335,21 +335,22 @@ final class MediaParentFailedReadTest extends MediaToolTestCase {
 		$this->assert_refused( $this->plain( 'application/pdf', $secret ), 'A parent of a disallowed type' );
 	}
 
-	public function test_a_cached_parent_is_used_without_a_database_read(): void {
+	public function test_a_cached_parent_is_read_from_its_stored_row_too(): void {
 		$parent     = $this->admin_post( array( 'post_status' => 'publish' ) );
 		$attachment = $this->plain( 'application/pdf', $parent );
 		$post       = $this->attachment( $attachment );
 
 		get_post( $parent ); // Puts the parent in the object cache.
 
+		// A cached object is not trusted without the stored row, so a cached parent is read from its row as an uncached one is.
 		$reads = 0;
 		$this->count_parent_reads( $reads );
 		$this->assertTrue( MediaReader::parent_permits( $post ) );
-		$this->assertSame( 0, $reads, 'A cached parent is read from the cache, not from the database.' );
+		$this->assertSame( 1, $reads, 'A cached parent is read once from its stored row.' );
 
 		$this->forget( $parent );
 		$this->assertTrue( MediaReader::parent_permits( $post ) );
-		$this->assertSame( 1, $reads, 'A parent that is not cached is read once from the database.' );
+		$this->assertSame( 2, $reads, 'A parent that is not cached is read once from the database.' );
 	}
 
 	public function test_a_cache_entry_under_the_parent_id_with_another_post_is_not_trusted(): void {
