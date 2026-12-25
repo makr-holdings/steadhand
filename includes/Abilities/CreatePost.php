@@ -291,6 +291,11 @@ final class CreatePost extends Ability {
 
 		$id = PostWriter::insert( $fields );
 		if ( is_wp_error( $id ) ) {
+			if ( 'steadhand_refused_slug_unchecked' === $id->get_error_code() ) {
+				// The slug of a live status could not be checked, so nothing was saved (PostWriter::insert()). Its message says so.
+				return $id;
+			}
+
 			return new \WP_Error(
 				'steadhand_create_failed',
 				__( 'WordPress could not create the post, so nothing was saved. Try again.', 'steadhand' ),

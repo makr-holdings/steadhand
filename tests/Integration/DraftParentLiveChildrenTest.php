@@ -926,11 +926,58 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
-	 * A publisher restores a live parent with a published child. A plugin lowers the restore to pending, so the pre-check, which covers
-	 * only the draft-like statuses, is not made. The write's slug is then lost (its first held-slug read is blanked), and the backstop
-	 * reports steadhand_update_partial, with the page left pending and without a slug.
+	 * A publisher restores a live parent with a published child, and a plugin lowers the restore to pending. The restore's slug is
+	 * checked before the write, for the live status it asks for, so the blanked first held-slug read refuses the restore before anything
+	 * is written: the page stays in the trash, with its slug and status, and nothing is lowered.
 	 */
-	public function test_a_live_restore_lowered_to_pending_whose_slug_is_lost_is_a_partial_error(): void {
+	public function test_a_live_restore_lowered_to_pending_is_refused_before_the_write_when_its_slug_cannot_be_checked(): void {
+		$parent = $this->page( 'publish', 'live-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+		$this->assertIsArray( $this->trash( $parent ) );
+		$trashed_slug = (string) get_post( $parent )->post_name;
+		$lowered      = 0;
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ) use ( $parent, &$lowered ): array {
+				if ( (int) ( $postarr['ID'] ?? 0 ) === $parent && 'publish' === ( $data['post_status'] ?? '' ) ) {
+					++$lowered;
+					$data['post_status'] = 'pending';
+				}
+
+				return $data;
+			},
+			10,
+			2
+		);
+
+		$out  = null;
+		$seen = $this->count_held_reads(
+			array( 1 ),
+			function () use ( &$out, $parent ): void {
+				$out = $this->restore( $parent );
+			}
+		);
+
+		$this->assertGreaterThan( 0, $seen, 'Control: the blanked read was made.' );
+		$this->assert_refused( $out, 'steadhand_refused_slug_unchecked' );
+		$this->assertSame( 0, $lowered, 'Nothing was written, so the lowering save never ran.' );
+		$this->assertSame( 'trash', $this->status_of( $parent ) );
+		clean_post_cache( $parent );
+		$this->assertSame( $trashed_slug, (string) get_post( $parent )->post_name, 'The page keeps the slug it had in the trash.' );
+		$this->assertSame( 'publish', $this->status_of( $child ) );
+	}
+
+	/**
+	 * The partial path, kept covered: the restore's own check passes, a plugin lowers the restore to pending, and the held-slug read made
+	 * during the write is blanked. The write then loses the slug, and the backstop reports steadhand_update_partial.
+	 */
+	public function test_a_live_restore_lowered_to_pending_whose_slug_is_lost_during_the_write_is_a_partial_error(): void {
 		$parent = $this->page( 'publish', 'live-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
 		$this->act_as_agent(
@@ -953,14 +1000,15 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 			2
 		);
 
-		$out = null;
-		$this->count_held_reads(
-			array( 1 ),
+		$out  = null;
+		$seen = $this->count_held_reads(
+			array( 2 ),
 			function () use ( &$out, $parent ): void {
 				$out = $this->restore( $parent );
 			}
 		);
 
+		$this->assertGreaterThan( 1, $seen, 'Control: the check and the write both read.' );
 		$this->assert_refused( $out, 'steadhand_update_partial' );
 		$this->assertSame( 'pending', $this->status_of( $parent ) );
 		clean_post_cache( $parent );
@@ -999,11 +1047,12 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
-	 * A publisher's live restore of a published parent with a published child keeps its desired slug and the child's address, even when
-	 * the slug check cannot be verified. The slug guard holds only draft-like statuses, so the live restore is not checked by the
-	 * pre-check. This pins that condition: without it the live restore would be refused.
+	 * A publisher's live restore of a published parent with a published child is refused when its slug cannot be verified, as any live
+	 * restore is (the slug check runs before the write for a live status). The post stays in the trash with its trash slug, and the
+	 * child is untouched. Before the live-status check, this restore went through with the slug it had; that is the case the check now
+	 * refuses rather than store unverified.
 	 */
-	public function test_a_live_restore_with_a_live_child_keeps_its_slug_even_when_the_slug_check_cannot_verify_it(): void {
+	public function test_a_live_restore_with_a_live_child_is_refused_when_the_slug_cannot_be_verified(): void {
 		$parent = $this->page( 'publish', 'live-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
 		$this->act_as_agent(
@@ -1013,16 +1062,17 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 			)
 		);
 		$this->assertIsArray( $this->trash( $parent ) );
+		$trashed = get_post( $parent );
 
 		$this->strip_slug_checks();
 		$result = $this->restore( $parent );
 		remove_all_filters( 'wp_unique_post_slug' );
 
-		$this->assertIsArray( $result, 'A live restore is not refused by the slug check.' );
-		$this->assertSame( 'publish', $result['status'] );
-		$this->assertSame( 'live-parent', (string) get_post( $parent )->post_name );
-		$this->assertSame( array(), $result['warnings'] );
-		$this->assert_serves( '/live-parent/kid/', $child );
+		$this->assertInstanceOf( \WP_Error::class, $result, 'The live restore is refused.' );
+		$this->assertSame( 'steadhand_refused_slug_unchecked', $result->get_error_code() );
+		$this->assertSame( 'trash', get_post_status( $parent ) );
+		$this->assertSame( $trashed->post_name, get_post( $parent )->post_name, 'The trash slug is unchanged.' );
+		$this->assertSame( 'publish', get_post_status( $child ) );
 	}
 
 	/**

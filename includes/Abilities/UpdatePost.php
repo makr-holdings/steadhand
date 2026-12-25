@@ -522,7 +522,7 @@ final class UpdatePost extends Ability {
 
 			if ( is_wp_error( $updated ) ) {
 				// A refusal the writer gives before it writes is returned as it is, not reported as a failed update.
-				if ( in_array( $updated->get_error_code(), array( 'steadhand_forbidden', 'steadhand_refused_live_children' ), true ) ) {
+				if ( in_array( $updated->get_error_code(), array( 'steadhand_forbidden', 'steadhand_refused_live_children', 'steadhand_refused_slug_unchecked' ), true ) ) {
 					return $updated;
 				}
 
