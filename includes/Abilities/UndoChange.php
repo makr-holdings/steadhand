@@ -605,9 +605,10 @@ final class UndoChange extends Ability {
 	 */
 	private function restore_text( int $entry_id, array $row ): array|\WP_Error {
 		$post_id = (int) $row['object_id'];
-		$before  = get_post( (int) $row['snapshot_id'] );
-		$after   = get_post( (int) $row['after_snapshot_id'] );
-		if ( ! UndoRules::is_revision_of( $before, $post_id ) || ! UndoRules::is_revision_of( $after, $post_id ) ) {
+		// Both revisions are confirmed against their stored rows (UndoRules::saved_revision()), so a cached object cannot stand in for one.
+		$before = UndoRules::saved_revision( (int) $row['snapshot_id'], $post_id );
+		$after  = UndoRules::saved_revision( (int) $row['after_snapshot_id'], $post_id );
+		if ( null === $before || null === $after ) {
 			return $this->no_saved_state();
 		}
 
@@ -617,7 +618,8 @@ final class UndoChange extends Ability {
 			return $this->no_saved_state();
 		}
 
-		$current = get_post( $post_id );
+		// The post is confirmed too. A post that cannot be confirmed is refused as a missing saved state, as the rules above are.
+		$current = FreshPost::confirmed_post( $post_id, true );
 		if ( ! $current instanceof \WP_Post || ! wp_revisions_enabled( $current ) || ! UpdatePost::keeps_enough_revisions( $post_id ) ) {
 			return $this->no_saved_state();
 		}
@@ -924,7 +926,7 @@ final class UndoChange extends Ability {
 	 * @return bool
 	 */
 	private function post_type_allowed( int $post_id ): bool {
-		$post = get_post( $post_id );
+		$post = FreshPost::confirmed_post( $post_id, true );
 
 		return $post instanceof \WP_Post && PostTypes::is_allowed( (string) $post->post_type );
 	}

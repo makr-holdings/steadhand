@@ -271,8 +271,9 @@ final class SetPostTerms extends Ability {
 		}
 
 		foreach ( $terms as $term_id ) {
+			// The term must be the one asked for: the same ID and the same taxonomy. A cached object for another term is refused.
 			$term = get_term( (int) $term_id, $taxonomy );
-			if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy ) {
+			if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy || (int) $term->term_id !== (int) $term_id ) {
 				return PostFields::invalid(
 					/* translators: %s: taxonomy name, e.g. category. */
 					sprintf( __( 'At least one term ID is not a term of the taxonomy %s. Use steadhand/list-terms to find the IDs.', 'steadhand' ), $taxonomy )

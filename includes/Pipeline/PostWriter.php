@@ -11,6 +11,7 @@ namespace Steadhand\Pipeline;
 
 use Steadhand\Abilities\BlockEditor;
 use Steadhand\Capabilities;
+use Steadhand\Log\CheckedRead;
 use Steadhand\MetaCaps;
 use Steadhand\PostTypes;
 
@@ -444,12 +445,17 @@ final class PostWriter {
 	public static function holds_text( int $post_id, array $text ): bool {
 		global $wpdb;
 
-		// A direct read of the row. The object cache is not used, so a row changed by another request is seen.
-		$row = $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- An uncached read of the row, on purpose.
-			$wpdb->prepare( "SELECT post_title, post_content, post_excerpt FROM {$wpdb->posts} WHERE ID = %d", $post_id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is core's; every value is bound by prepare().
-			ARRAY_A
+		// A direct, checked read of the row. The object cache is not used, so a row changed by another request is seen. A failed read is
+		// not a row, and a row that is not this post's ID is refused, so no other post's text can match.
+		$rows = CheckedRead::rows(
+			$wpdb->prepare( "SELECT /* steadhand:post_text */ ID, post_title, post_content, post_excerpt FROM {$wpdb->posts} WHERE ID = %d", $post_id ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is core's; every value is bound by prepare().
 		);
-		if ( ! is_array( $row ) ) {
+		if ( null === $rows || 1 !== count( $rows ) ) {
+			return false;
+		}
+
+		$row = $rows[0];
+		if ( (int) ( $row['ID'] ?? 0 ) !== $post_id ) {
 			return false;
 		}
 

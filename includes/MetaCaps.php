@@ -526,8 +526,10 @@ final class MetaCaps {
 			return $caps;
 		}
 
-		$term = get_term( (int) ( $args[0] ?? 0 ) );
-		if ( ! $term instanceof \WP_Term || 'nav_menu' !== $term->taxonomy ) {
+		$term_id = (int) ( $args[0] ?? 0 );
+		$term    = get_term( $term_id );
+		// The term must be the menu asked for: the same ID, and a nav_menu term. A cached object for another term keeps core's answer.
+		if ( ! $term instanceof \WP_Term || 'nav_menu' !== $term->taxonomy || (int) $term->term_id !== $term_id ) {
 			return $caps;
 		}
 

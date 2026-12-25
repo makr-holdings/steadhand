@@ -12,12 +12,14 @@ namespace Steadhand\Abilities;
 
 use Steadhand\Log\Schema;
 use Steadhand\Log\SnapshotStore;
+use Steadhand\Pipeline\FreshPost;
 
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Pure rules over a change-log row and its saved states. Nothing here depends on who is asking, and nothing here writes. The
- * caller's own identity (the entry belongs to the current user) and every capability check stay with the callers.
+ * Rules over a change-log row and its saved states. Nothing here depends on who is asking, and nothing here writes; the reads
+ * are checked reads of the stored rows. The caller's own identity (the entry belongs to the current user) and every capability
+ * check stay with the callers.
  */
 final class UndoRules {
 
@@ -186,6 +188,21 @@ final class UndoRules {
 			&& 'revision' === $revision->post_type
 			&& $post_id === (int) $revision->post_parent
 			&& ! wp_is_post_autosave( $revision );
+	}
+
+	/**
+	 * The revision of the post with the given ID, confirmed against its stored row (every core column), when it is a usable saved
+	 * state of the post (is_revision_of()). Null when the revision cannot be confirmed, or is not a revision of the post. Both undo
+	 * paths read their before- and after-revisions through here, so the object cache cannot supply another revision's text.
+	 *
+	 * @param int $revision_id The revision's ID.
+	 * @param int $post_id     The post.
+	 * @return \WP_Post|null
+	 */
+	public static function saved_revision( int $revision_id, int $post_id ): ?\WP_Post {
+		$revision = FreshPost::confirmed_post( $revision_id, true );
+
+		return null !== $revision && self::is_revision_of( $revision, $post_id ) ? $revision : null;
 	}
 
 	/**
