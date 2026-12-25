@@ -755,7 +755,7 @@ final class PostWriter {
 		if ( null === $after ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
-				__( 'The post no longer exists after the trash step, so Steadhand cannot confirm the change. Check the site before you continue.', 'steadhand' ),
+				__( 'The post could not be read after the trash step, so Steadhand cannot confirm the change. Check the site before you continue.', 'steadhand' ),
 				array( 'status' => 500 )
 			);
 		}
@@ -930,7 +930,7 @@ final class PostWriter {
 		if ( null === $now ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
-				__( 'The post no longer exists after the restore, so Steadhand cannot confirm the change. Check the site before you continue.', 'steadhand' ),
+				__( 'The post could not be read after the restore, so Steadhand cannot confirm the change. Check the site before you continue.', 'steadhand' ),
 				array( 'status' => 500 )
 			);
 		}
@@ -1010,7 +1010,12 @@ final class PostWriter {
 		}
 
 		$post = self::read_row( $post_id );
-		if ( null === $post || ! is_post_type_hierarchical( (string) $post->post_type ) ) {
+		// A row that cannot be read is not known to have no live children, so the lost slug is reported, as an unchecked slug is.
+		if ( null === $post ) {
+			return true;
+		}
+
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) ) {
 			return false;
 		}
 

@@ -583,14 +583,18 @@ final class UpdatePost extends Ability {
 	 * @return \WP_Error
 	 */
 	private function failed_update( int $post_id, ?\WP_Post $before ): \WP_Error {
-		// The write has failed. When the post cannot be read fresh, the change may have been applied, so it is reported as partial.
+		// The write has failed. When the post cannot be read fresh, or the read back cannot be confirmed against its stored row, the
+		// change may have been applied, so it is reported as partial, never as unchanged.
 		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
 			return $this->partial_error();
 		}
 
-		$now = get_post( $post_id );
+		$now = FreshPost::confirmed_post( $post_id, true );
+		if ( null === $now ) {
+			return $this->partial_error();
+		}
 
-		if ( $this->fields_of( $now instanceof \WP_Post ? $now : null ) !== $this->fields_of( $before ) ) {
+		if ( $this->fields_of( $now ) !== $this->fields_of( $before ) ) {
 			return $this->partial_error();
 		}
 
@@ -644,19 +648,23 @@ final class UpdatePost extends Ability {
 	 * @return bool
 	 */
 	private function unsent_changed( int $post_id, array $changes, array $stored ): bool {
-		// After the write. When the post cannot be read fresh, an unsent field cannot be shown to be unchanged, so it counts as changed.
+		// After the write. When the post cannot be read fresh, or its read cannot be confirmed against the stored row, an unsent field
+		// cannot be shown to be unchanged, so it counts as changed.
 		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
 			return true;
 		}
 
-		$now = get_post( $post_id );
+		$now = FreshPost::confirmed_post( $post_id, true );
+		if ( null === $now ) {
+			return true;
+		}
 
 		foreach ( self::RESAVED_FIELDS as $field ) {
 			if ( array_key_exists( $field, $changes ) ) {
 				continue;
 			}
 
-			if ( ! $now instanceof \WP_Post || ! isset( $stored[ $field ] ) || (string) $now->$field !== $stored[ $field ] ) {
+			if ( ! isset( $stored[ $field ] ) || (string) $now->$field !== $stored[ $field ] ) {
 				return true;
 			}
 		}

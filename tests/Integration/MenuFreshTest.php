@@ -467,7 +467,7 @@ final class MenuFreshTest extends MenuWriteTestCase {
 	/**
 	 * Hide, the published child is also in another menu. It is under the parent and visible in this menu, so the hide is refused as the
 	 * visible-child rule says. The child has no single menu in its state (fresh_state()'s menu is 0 for an item in several menus), so
-	 * this depends on the membership read from its terms (MenuRules::in_menu()). With the old comparison of the state's menu the child
+	 * this depends on the membership read from its terms (the checked read in MenuRules::visible_child()). With the old comparison of the state's menu the child
 	 * is not counted, the parent is hidden, and the child would show at the top level.
 	 */
 	public function test_hide_refuses_a_parent_whose_published_child_is_also_in_another_menu(): void {
