@@ -1829,7 +1829,9 @@ final class PostWriter {
 						( array_key_exists( 'post_name', $fields ) && ! $locked ) || $live,
 						static fn(): int|\WP_Error => wp_update_post( $args, true ),
 						$verified,
-						array_key_exists( 'post_name', $fields ) && ! $locked
+						array_key_exists( 'post_name', $fields ) && ! $locked,
+						null,
+						! $locked
 					)
 				)
 			);
@@ -2364,16 +2366,20 @@ final class PostWriter {
 	}
 
 	/**
-	 * Runs a save with the slug guard in place for the post being saved, when the save sets its slug. A save that does not set a
-	 * slug runs unchanged, so a slug the call did not send is never changed (SPEC section 5). Inside the save, core's uniqueness
-	 * answers are recorded for this post (see live_answer_recorder()), and the guard (unique_slug_guard()) verifies every answer that
-	 * belongs to this save before the post is stored. A save opens a frame on wp_insert_post_parent (save_frame_recorder()), so a
+	 * Runs a save with the slug guard in place for the post being saved. The guard is installed for every save, not only for one that
+	 * sets its slug, so that a save another plugin raises to a live status is checked (raised_slug_data()). Inside the save, core's
+	 * uniqueness answers are recorded for this post (see live_answer_recorder()), and the guard (unique_slug_guard()) acts on the answers
+	 * that belong to this save before the post is stored. A save opens a frame on wp_insert_post_parent (save_frame_recorder()), so a
 	 * nested save's answers are closed with that save and are never taken as this one's. Everything is removed in finally.
+	 *
+	 * The answers are checked only for a checked save: one that sets its slug or takes the post to a live status. A save that is not
+	 * checked runs with the recorders and the frame only, so it makes no database read for them, and a slug the call did not send is
+	 * never changed by the checked path (SPEC section 5). The raise check runs for any save that ends in a live status and has no answer.
 	 *
 	 * @param int         $target_id The post being saved, or 0 for an insert.
 	 * @param string      $post_type The post's type.
 	 * @param string|null $token     The token the save passes to WordPress under GUARD_KEY, or null to match the target by ID.
-	 * @param bool        $applies   Whether the save sets the post's slug, or takes the post to a live status.
+	 * @param bool        $applies   Whether the save is checked: it sets the post's slug, or takes the post to a live status.
 	 * @param callable    $step      The save.
 	 * @param string|null $verified  The slug verified_live_slug() gave this save, when it is a live save; null otherwise.
 	 * @param bool        $draft     Whether the draft rule applies when the save ends in a draft-like status: the same condition as on
@@ -2381,13 +2387,14 @@ final class PostWriter {
 	 *                               does not apply it, so a status another plugin lowers to draft is stored as that plugin set it.
 	 * @param string|null $marker    The bare trash marker ("__trashed") a restore's save holds when the post had no slug, or null. It is
 	 *                               not an address, so the guard never keeps it as the post's slug or as a draft's.
+	 * @param bool        $raise     Whether a save that WordPress made at a draft-like status, and that another plugin raised to a live
+	 *                               status, is checked (raised_slug_data()). False for a locked post, whose slug is pinned (save()).
 	 * @return mixed What the save returned.
 	 */
-	private static function with_slug_guard( int $target_id, string $post_type, ?string $token, bool $applies, callable $step, ?string $verified = null, bool $draft = false, ?string $marker = null ): mixed {
-		if ( ! $applies ) {
-			return $step();
-		}
-
+	private static function with_slug_guard( int $target_id, string $post_type, ?string $token, bool $applies, callable $step, ?string $verified = null, bool $draft = false, ?string $marker = null, bool $raise = true ): mixed {
+		// The guard is installed for every save, so a save that another plugin raises to a live status is seen whatever it asked for.
+		// Only the recorders and the frame are added for a save that is not checked; they run no query. $applies says whether the answers
+		// are checked (checked_slug_data()) and the draft rule applies, as before this guard was installed for every save.
 		$seen = array(
 			'events' => array(),
 			'frames' => array(),
@@ -2400,7 +2407,7 @@ final class PostWriter {
 		$seen['pre']   = self::live_override_recorder( $target_id, $seen );
 		$seen['post']  = self::live_answer_recorder( $target_id, $seen );
 		$seen['frame'] = self::save_frame_recorder( $seen );
-		$guard         = self::unique_slug_guard( $target_id, $post_type, $token, $verified, $draft, $marker, $seen );
+		$guard         = self::unique_slug_guard( $target_id, $post_type, $token, $verified, $draft, $marker, $seen, $applies, $raise );
 
 		add_filter( 'pre_wp_unique_post_slug', $seen['pre'], PHP_INT_MAX, 6 );
 		add_filter( 'wp_unique_post_slug', $seen['post'], PHP_INT_MIN, 6 );
@@ -2551,10 +2558,12 @@ final class PostWriter {
 	 * @param bool        $draft     Whether the draft rule applies to a draft-like status (see with_slug_guard()).
 	 * @param string|null $marker    The bare trash marker a restore's save holds, or null (see with_slug_guard()).
 	 * @param array       $seen      The state shared with the recorders, by reference.
+	 * @param bool        $checked   Whether the save is checked (with_slug_guard()'s $applies); only then are its answers verified.
+	 * @param bool        $raise     Whether the raise check runs for this save (raised_slug_data()).
 	 * @return \Closure
 	 */
-	private static function unique_slug_guard( int $target_id, string $post_type, ?string $token, ?string $verified, bool $draft, ?string $marker, array &$seen ): \Closure {
-		return static function ( array $data, array $postarr, array $unsanitized_postarr ) use ( $target_id, $post_type, $token, $verified, $draft, $marker, &$seen ): array {
+	private static function unique_slug_guard( int $target_id, string $post_type, ?string $token, ?string $verified, bool $draft, ?string $marker, array &$seen, bool $checked, bool $raise ): \Closure {
+		return static function ( array $data, array $postarr, array $unsanitized_postarr ) use ( $target_id, $post_type, $token, $verified, $draft, $marker, &$seen, $checked, $raise ): array {
 			$save_token = is_string( $unsanitized_postarr[ self::GUARD_KEY ] ?? null ) ? $unsanitized_postarr[ self::GUARD_KEY ] : null;
 			$save_id    = (int) ( $postarr['ID'] ?? 0 );
 
@@ -2577,48 +2586,120 @@ final class PostWriter {
 			}
 
 			// $data is slashed here, as core passes it. Core unslashes it after this filter.
-			$status      = (string) ( $data['post_status'] ?? '' );
-			$slug        = wp_unslash( (string) ( $data['post_name'] ?? '' ) );
-			$post_parent = (int) ( $data['post_parent'] ?? 0 );
-
 			$intact = null !== $seen['pre'] && null !== $seen['post'] && null !== $seen['frame']
 				&& false !== has_filter( 'pre_wp_unique_post_slug', $seen['pre'] )
 				&& false !== has_filter( 'wp_unique_post_slug', $seen['post'] );
 
 			$seen['paused'] = true;
 			try {
-				if ( self::slug_is_live( $status ) ) {
-					if ( ! $intact ) {
-						return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
-					}
-
-					// Every answer core recorded for this save of this post type is verified. An answer for another post type (a nested
-					// insert of a private attachment, say) is not this save's slug. An override returned by pre_wp_unique_post_slug was
-					// not read, so it has nothing to check, and an empty answer has nothing either. No answer at all: nothing to verify.
-					$checks = array();
-					foreach ( $own as $event ) {
-						if ( false === $event['override'] && '' !== $event['answer']['slug'] && $post_type === $event['answer']['post_type'] ) {
-							$checks[] = $event['answer'];
-						}
-					}
-					if ( array() === $checks || false === self::slug_taken( $target_id, $checks ) ) {
-						return $data;
-					}
-
-					return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
+				if ( $checked ) {
+					$data = self::checked_slug_data( $data, $own, $intact, $target_id, $post_type, $token, $verified, $draft, $marker );
 				}
 
-				if ( ! $draft || '' === $slug || ! in_array( $status, self::DRAFT_LIKE, true ) ) {
-					return $data;
-				}
-
-				$data['post_name'] = wp_slash( self::held_slug( $slug, $target_id, $post_type, $post_parent ) );
-
-				return $data;
+				return $raise ? self::raised_slug_data( $data, $own, $intact, $target_id, $post_type, $verified, $token, $marker ) : $data;
 			} finally {
 				$seen['paused'] = false;
 			}
 		};
+	}
+
+	/**
+	 * The check of the answers a save's own events recorded, for a save that is checked (the call sends a slug, or takes the post to a
+	 * live status): the verification unique_slug_guard() has always made, unchanged. Returns the data to store.
+	 *
+	 * A save that is not checked (no slug sent, or a locked post, and not a save to a live status: see save()) never reaches this method,
+	 * so its answers are not read.
+	 *
+	 * @param array       $data      The save's data, slashed, as core passes it.
+	 * @param array       $own       The events this save recorded (take_save_events()).
+	 * @param bool        $intact    Whether the recorders and the frame were still in place at the guard call.
+	 * @param int         $target_id The post's ID, or 0 for an insert.
+	 * @param string      $post_type The post's type.
+	 * @param string|null $token     The save's token, or null.
+	 * @param string|null $verified  The slug verified before the write, for a live status, or null.
+	 * @param bool        $draft     Whether the draft rule applies to a draft-like status.
+	 * @param string|null $marker    The bare trash marker a restore's save holds, or null.
+	 * @return array The data to store.
+	 */
+	private static function checked_slug_data( array $data, array $own, bool $intact, int $target_id, string $post_type, ?string $token, ?string $verified, bool $draft, ?string $marker ): array {
+		// $data is slashed here, as core passes it. Core unslashes it after this filter.
+		$status      = (string) ( $data['post_status'] ?? '' );
+		$slug        = wp_unslash( (string) ( $data['post_name'] ?? '' ) );
+		$post_parent = (int) ( $data['post_parent'] ?? 0 );
+
+		if ( self::slug_is_live( $status ) ) {
+			if ( ! $intact ) {
+				return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
+			}
+
+			// Every answer core recorded for this save of this post type is verified. An answer for another post type (a nested
+			// insert of a private attachment, say) is not this save's slug. An override returned by pre_wp_unique_post_slug was
+			// not read, so it has nothing to check, and an empty answer has nothing either. No answer at all: nothing to verify.
+			$checks = array();
+			foreach ( $own as $event ) {
+				if ( false === $event['override'] && '' !== $event['answer']['slug'] && $post_type === $event['answer']['post_type'] ) {
+					$checks[] = $event['answer'];
+				}
+			}
+			if ( array() === $checks || false === self::slug_taken( $target_id, $checks ) ) {
+				return $data;
+			}
+
+			return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
+		}
+
+		if ( ! $draft || '' === $slug || ! in_array( $status, self::DRAFT_LIKE, true ) ) {
+			return $data;
+		}
+
+		$data['post_name'] = wp_slash( self::held_slug( $slug, $target_id, $post_type, $post_parent ) );
+
+		return $data;
+	}
+
+	/**
+	 * The check for a save that WordPress made at a draft-like status, and that another plugin raised to a live status.
+	 *
+	 * WordPress checks a slug for uniqueness only at a live status (wp_unique_post_slug() returns a draft-like status's slug unchanged, and
+	 * records no answer). A save raised after that step therefore has no answer for a live status, and nothing has checked its slug. So when
+	 * the save ends in a live status, its slug is not empty, every answer recorded for it is missing (none is a live answer, and no override
+	 * was returned), and the recorders are in place, this makes the check WordPress would have made had the status been live from the start:
+	 * wp_unique_post_slug() for the final status, verified by Steadhand's checked read (verified_live_slug()). The answer is stored as the
+	 * check gives it: the same slug is left alone, and a taken one gets the suffix WordPress gives. The call runs with the guard paused, so its
+	 * answers are not recorded, and it leaves nothing for a later guard call to take.
+	 *
+	 * When the answer cannot be verified, the same fallback as an unverifiable in-write answer is used (live_slug_fault()).
+	 *
+	 * A save that WordPress did check (any live answer or override recorded for it, whatever its slug) is not checked again here, so a
+	 * plugin's deliberate value, and every save that is not raised, make no extra read.
+	 *
+	 * @param array       $data        The save's data, slashed, as core passes it.
+	 * @param array       $own         The events this save recorded (take_save_events()).
+	 * @param bool        $intact      Whether the recorders and the frame were still in place at the guard call.
+	 * @param int         $target_id   The post's ID, or 0 for an insert.
+	 * @param string      $post_type   The post's type.
+	 * @param string|null $verified    The slug verified before the write, or null.
+	 * @param string|null $token       The save's token, or null.
+	 * @param string|null $marker      The bare trash marker a restore's save holds, or null.
+	 * @return array The data to store.
+	 */
+	private static function raised_slug_data( array $data, array $own, bool $intact, int $target_id, string $post_type, ?string $verified, ?string $token, ?string $marker ): array {
+		$status      = (string) ( $data['post_status'] ?? '' );
+		$slug        = wp_unslash( (string) ( $data['post_name'] ?? '' ) );
+		$post_parent = (int) ( $data['post_parent'] ?? 0 );
+
+		if ( ! $intact || array() !== $own || ! self::slug_is_live( $status ) || '' === $slug ) {
+			return $data;
+		}
+
+		$answer = self::verified_live_slug( $slug, $target_id, $status, $post_type, $post_parent );
+		if ( null === $answer ) {
+			return self::live_slug_fault( $data, $target_id, $post_type, $post_parent, $slug, $verified, $token, $marker );
+		}
+
+		$data['post_name'] = wp_slash( $answer );
+
+		return $data;
 	}
 
 	/**
