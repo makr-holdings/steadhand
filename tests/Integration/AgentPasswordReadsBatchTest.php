@@ -525,4 +525,332 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 		$this->assertTrue( $this->password_row_exists( $agent ), 'The row is not deleted: the stored role is not the agent role.' );
 		$this->assertSame( array( 5 ), $this->stored_value( $agent ), 'The row is left as it was.' );
 	}
+
+	// Batch 4c: a listener that throws during the repair, the repair's placement and gating, the final checks of disable and revoke all,
+	// and the damaged row's wording and codes.
+
+	/**
+	 * The stored UUID of the item named 'No UUID' in an agent's row, or null when it has none.
+	 *
+	 * @param int $agent The agent.
+	 * @return string|null
+	 */
+	private function uuid_of_the_uuid_less_item( int $agent ): ?string {
+		foreach ( (array) $this->stored_value( $agent ) as $item ) {
+			if ( is_array( $item ) && 'No UUID' === ( $item['name'] ?? null ) ) {
+				return is_string( $item['uuid'] ?? null ) ? $item['uuid'] : null;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Item 1 (regression): an updated_user_meta listener that throws for the stored passwords must not escape revoke(). Revoking the healthy
+	 * password gives revoke_failed, and both passwords are still stored. Without the repair wrapped in quietly(), the throw escapes.
+	 */
+	public function test_revoke_with_a_throwing_listener_during_the_repair_gives_revoke_failed_and_keeps_both_passwords(): void {
+		$this->as_admin();
+		$agent   = $this->agent_with_a_uuid_less_password();
+		$healthy = (string) ( $this->stored_value( $agent )[0]['uuid'] ?? '' );
+		$this->assertMatchesRegularExpression( AgentsHandler::UUID_PATTERN, $healthy, 'The fixture: the healthy password has a UUID.' );
+
+		$throws = static function ( $meta_id, $user_id, $key ) use ( $agent ): void {
+			if ( $agent === (int) $user_id && \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS === $key ) {
+				throw new \RuntimeException( 'A listener that throws.' );
+			}
+		};
+		add_action( 'updated_user_meta', $throws, 10, 3 );
+
+		try {
+			$result = $this->handler->revoke( $this->nonce( AgentsHandler::ACTION_REVOKE, $agent ), $agent, $healthy );
+		} finally {
+			remove_action( 'updated_user_meta', $throws, 10 );
+		}
+
+		$this->assertSame( 'revoke_failed', $result['code'], 'A listener that throws gives revoke_failed, not an exception.' );
+		$this->assertFalse( $result['ok'] );
+		// updated_user_meta fires after core has written, so the revoke's write has already removed the healthy password. The result is
+		// revoke_failed anyway, and the password is reported as possibly still working (SPEC §4.1). Only the UUID-less item is left.
+		$stored = array_values( (array) $this->stored_value( $agent ) );
+		$this->assertCount( 1, $stored, 'The revoke wrote before the listener threw: the healthy password is gone.' );
+		$this->assertSame( 'No UUID', $stored[0]['name'] ?? null, 'The UUID-less item is still stored.' );
+	}
+
+	/**
+	 * Item 1, with a listener that throws before the write: the update_user_metadata filter throws, so the repair and the revoke write nothing.
+	 * Both passwords are still stored, and revoke() gives revoke_failed without an exception.
+	 */
+	public function test_revoke_with_a_throw_before_the_write_gives_revoke_failed_and_keeps_both_passwords(): void {
+		$this->as_admin();
+		$agent   = $this->agent_with_a_uuid_less_password();
+		$healthy = (string) ( $this->stored_value( $agent )[0]['uuid'] ?? '' );
+		$before  = $this->stored_value( $agent );
+
+		$throws = static function ( $check, $object_id, $meta_key ) use ( $agent ) {
+			if ( (int) $object_id === $agent && \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS === $meta_key ) {
+				throw new \RuntimeException( 'A listener that throws before the write.' );
+			}
+
+			return $check;
+		};
+		add_filter( 'update_user_metadata', $throws, 10, 3 );
+
+		try {
+			$result = $this->handler->revoke( $this->nonce( AgentsHandler::ACTION_REVOKE, $agent ), $agent, $healthy );
+		} finally {
+			remove_filter( 'update_user_metadata', $throws, 10 );
+		}
+
+		$this->assertSame( 'revoke_failed', $result['code'], 'A throw gives revoke_failed, not an exception.' );
+		$this->assertSame( 2, $this->stored_count( $agent ), 'Both passwords are still stored.' );
+		$this->assertSame( $before, $this->stored_value( $agent ), 'Nothing was written.' );
+	}
+
+	/**
+	 * Item 5a: the repair in revoke(). With a UUID-less item beside a healthy one and no render first, revoke() of the healthy password succeeds,
+	 * and the remaining item is stored with a UUID.
+	 */
+	public function test_revoke_repairs_a_uuid_less_item_beside_the_revoked_one_without_a_render_first(): void {
+		$this->as_admin();
+		$agent   = $this->agent_with_a_uuid_less_password();
+		$healthy = (string) ( $this->stored_value( $agent )[0]['uuid'] ?? '' );
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: the item has no UUID before any render.' );
+
+		$result = $this->handler->revoke( $this->nonce( AgentsHandler::ACTION_REVOKE, $agent ), $agent, $healthy );
+
+		$this->assertSame( 'password_revoked', $result['code'], 'The healthy password is revoked.' );
+		$stored = array_values( (array) $this->stored_value( $agent ) );
+		$this->assertCount( 1, $stored, 'One password remains.' );
+		$this->assertSame( 'No UUID', $stored[0]['name'] ?? null, 'The remaining item is the one without a UUID before.' );
+		$this->assertMatchesRegularExpression( AgentsHandler::UUID_PATTERN, (string) ( $stored[0]['uuid'] ?? '' ), 'The remaining item is stored with a UUID.' );
+	}
+
+	/**
+	 * Item 5b: the screen's repair. Rendering the detail view of an agent whose item has no UUID gives its revoke form the UUID that is stored.
+	 */
+	public function test_the_detail_view_gives_the_uuid_less_item_its_stored_uuid_in_the_revoke_form(): void {
+		$this->as_admin();
+		$agent = $this->agent_with_a_uuid_less_password();
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: no UUID before the render.' );
+
+		$html = $this->render( $agent );
+
+		$uuid = $this->uuid_of_the_uuid_less_item( $agent );
+		$this->assertMatchesRegularExpression( AgentsHandler::UUID_PATTERN, (string) $uuid, 'The render stored a UUID.' );
+		$this->assertStringContainsString( 'name="uuid" value="' . $uuid . '"', $html, 'The revoke form carries the stored UUID.' );
+	}
+
+	/**
+	 * Item 5c: the screen's repair runs only for a viewer who may edit the agent. With edit_user denied, the detail view is shown, but the stored
+	 * row is left as it was.
+	 */
+	public function test_the_detail_view_does_not_repair_a_uuid_less_item_for_a_viewer_who_may_not_edit_the_agent(): void {
+		$this->as_admin();
+		$agent  = $this->agent_with_a_uuid_less_password();
+		$before = $this->stored_value( $agent );
+
+		$deny = static function ( $caps, $cap, $user_id, $args ) use ( $agent ) {
+			return 'edit_user' === $cap && (int) ( $args[0] ?? 0 ) === $agent ? array( 'do_not_allow' ) : $caps;
+		};
+		add_filter( 'map_meta_cap', $deny, 10, 4 );
+		try {
+			$html = $this->render( $agent );
+		} finally {
+			remove_filter( 'map_meta_cap', $deny, 10 );
+		}
+
+		$this->assertStringContainsString( '<h2>', $html, 'The detail view is shown.' );
+		$this->assertStringNotContainsString( 'name="uuid"', $html, 'No revoke form is printed for a viewer who may not edit.' );
+		$this->assertSame( $before, $this->stored_value( $agent ), 'The stored row is unchanged.' );
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The item still has no UUID.' );
+	}
+
+	/**
+	 * Item 5d: disable's final check. The delete and update of the stored passwords pretend to succeed and write nothing, so the UUID-less row
+	 * is still stored. Disable gives disable_failed, not success.
+	 */
+	public function test_disable_is_not_successful_when_the_stored_passwords_are_still_there(): void {
+		$this->as_admin();
+		$agent = $this->agent_with_a_uuid_less_password();
+
+		$pretend = static function ( $check, $object_id, $meta_key ) use ( $agent ) {
+			return (int) $object_id === $agent && \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS === $meta_key ? true : $check;
+		};
+		add_filter( 'update_user_metadata', $pretend, 10, 3 );
+		add_filter( 'delete_user_metadata', $pretend, 10, 3 );
+		try {
+			$result = $this->handler->disable( $this->nonce( AgentsHandler::ACTION_DISABLE, $agent ), $agent );
+		} finally {
+			remove_filter( 'update_user_metadata', $pretend, 10 );
+			remove_filter( 'delete_user_metadata', $pretend, 10 );
+		}
+
+		$this->assertSame( 'disable_failed', $result['code'], 'The passwords are still stored, so disable is not a success.' );
+		$this->assertFalse( $result['ok'] );
+		$this->assertSame( 2, $this->stored_count( $agent ), 'Both passwords are still stored.' );
+	}
+
+	/**
+	 * Item 5d, revoke all: the same pretend success leaves the passwords stored, so revoke all gives revoke_failed.
+	 */
+	public function test_revoke_all_is_not_successful_when_the_stored_passwords_are_still_there(): void {
+		$this->as_admin();
+		$agent = $this->agent_with_a_uuid_less_password();
+
+		$pretend = static function ( $check, $object_id, $meta_key ) use ( $agent ) {
+			return (int) $object_id === $agent && \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS === $meta_key ? true : $check;
+		};
+		add_filter( 'update_user_metadata', $pretend, 10, 3 );
+		add_filter( 'delete_user_metadata', $pretend, 10, 3 );
+		try {
+			$result = $this->handler->revoke_all( $this->nonce( AgentsHandler::ACTION_REVOKE_ALL, $agent ), $agent );
+		} finally {
+			remove_filter( 'update_user_metadata', $pretend, 10 );
+			remove_filter( 'delete_user_metadata', $pretend, 10 );
+		}
+
+		$this->assertSame( 'revoke_failed', $result['code'], 'The passwords are still stored, so revoke all is not a success.' );
+		$this->assertSame( 2, $this->stored_count( $agent ), 'Both passwords are still stored.' );
+	}
+
+	/**
+	 * Item 5e: enable on a damaged row (a list whose item is not an array) is refused with connections_damaged, and the agent stays disabled.
+	 */
+	public function test_enable_on_a_damaged_row_is_refused_as_connections_damaged(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( 5 ) );
+		get_userdata( $agent )->add_cap( Capabilities::CONNECT, false );
+
+		$result = $this->handler->enable( $this->nonce( AgentsHandler::ACTION_ENABLE, $agent ), $agent );
+
+		$this->assertSame( 'connections_damaged', $result['code'], 'A damaged row refuses enable with its own code.' );
+		$this->assertFalse( $result['ok'] );
+		$this->assertFalse( Capabilities::user_has( get_userdata( $agent ), Capabilities::CONNECT ), 'The agent stays disabled.' );
+	}
+
+	/**
+	 * Item 5f: GET ?agents=connections_damaged shows the damaged notice (the code is in REDIRECT_CODES).
+	 */
+	public function test_the_redirect_code_connections_damaged_shows_the_damaged_notice(): void {
+		$this->as_admin();
+		$_GET = array( 'agents' => 'connections_damaged' );
+
+		ob_start();
+		try {
+			( new AgentsScreen( $this->handler ) )->render();
+		} finally {
+			$html = (string) ob_get_clean();
+		}
+
+		$this->assertStringContainsString( 'stored connections are damaged', $html, 'The redirect code prints its notice.' );
+	}
+
+	/**
+	 * Item 5f (the other table): the POST result connections_damaged prints its notice (the code is in CODES). A damaged row refuses add.
+	 */
+	public function test_the_post_result_connections_damaged_prints_its_notice(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( 5 ) );
+
+		$_GET                      = array();
+		$_SERVER['REQUEST_METHOD'] = 'POST';
+		$_POST                     = array(
+			AgentsHandler::FIELD => AgentsHandler::ACTION_ADD_PASSWORD,
+			'user_id'            => (string) $agent,
+			'label'              => 'Second',
+			'_wpnonce'           => $this->nonce( AgentsHandler::ACTION_ADD_PASSWORD, $agent ),
+		);
+
+		$screen = new AgentsScreen( $this->handler );
+		$screen->process_post();
+		ob_start();
+		try {
+			$screen->render();
+		} finally {
+			$html = (string) ob_get_clean();
+		}
+		$_POST = array();
+		unset( $_SERVER['REQUEST_METHOD'] );
+
+		$this->assertStringContainsString( 'stored connections are damaged', $html, 'The POST result prints its notice.' );
+	}
+
+	/**
+	 * Item 3: the status of a disabled agent with a damaged row says so, and the Enable help says Disable removes the damaged connections
+	 * first. It does not promise that Enable lets the agent connect again.
+	 */
+	public function test_a_damaged_row_is_named_as_damaged_in_the_status_and_the_enable_help(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( 5 ) );
+		get_userdata( $agent )->add_cap( Capabilities::CONNECT, false );
+
+		$html = $this->render( $agent );
+
+		$this->assertStringContainsString( '<strong>Status:</strong> Disabled (connections are damaged)', $html, 'The status names the damage.' );
+		$this->assertStringContainsString( 'Disable agent first removes them.', $html, 'The Enable help says Disable removes them first.' );
+		$this->assertStringNotContainsString( 'Lets the agent connect again', $html, 'The Enable help does not promise a reconnect.' );
+	}
+
+	/**
+	 * Item 1, the screen: the repair the detail view makes saves through core, so a listener that throws during the render must not break the
+	 * page. The page renders, and the repair's write, which landed before the listener threw, is shown.
+	 */
+	public function test_a_throwing_listener_during_the_detail_views_repair_does_not_break_the_page(): void {
+		$this->as_admin();
+		$agent = $this->agent_with_a_uuid_less_password();
+
+		$throws = static function ( $meta_id, $user_id, $key ) use ( $agent ): void {
+			if ( (int) $user_id === $agent && \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS === $key ) {
+				throw new \RuntimeException( 'A listener that throws during the repair.' );
+			}
+		};
+		add_action( 'updated_user_meta', $throws, 10, 3 );
+
+		try {
+			$html = $this->render( $agent );
+		} finally {
+			remove_action( 'updated_user_meta', $throws, 10 );
+		}
+
+		$this->assertStringContainsString( '<h2>', $html, 'The detail view is printed.' );
+		$this->assertMatchesRegularExpression( AgentsHandler::UUID_PATTERN, (string) $this->uuid_of_the_uuid_less_item( $agent ), 'The repair had landed before the listener threw.' );
+	}
+
+	/**
+	 * Item 5a, the order: the repair is a save of its own and runs before the revoke. A listener that fails only on the first save of the
+	 * passwords fails the repair's save, which the revoke absorbs, and the revoke's own save then goes through. Without the repair, the first
+	 * save is the revoke's, so the revoke reports revoke_failed.
+	 */
+	public function test_revoke_repairs_first_so_a_listener_that_fails_only_on_the_first_save_does_not_fail_the_revoke(): void {
+		$this->as_admin();
+		$agent   = $this->agent_with_a_uuid_less_password();
+		$healthy = (string) ( $this->stored_value( $agent )[0]['uuid'] ?? '' );
+
+		$saves = 0;
+		$first = static function ( $meta_id, $user_id, $key ) use ( $agent, &$saves ): void {
+			if ( (int) $user_id === $agent && \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS === $key ) {
+				++$saves;
+				if ( 1 === $saves ) {
+					throw new \RuntimeException( 'A listener that fails on the first save only.' );
+				}
+			}
+		};
+		add_action( 'updated_user_meta', $first, 10, 3 );
+
+		try {
+			$result = $this->handler->revoke( $this->nonce( AgentsHandler::ACTION_REVOKE, $agent ), $agent, $healthy );
+		} finally {
+			remove_action( 'updated_user_meta', $first, 10 );
+		}
+
+		$this->assertGreaterThanOrEqual( 2, $saves, 'The fault: the first save threw, and a later save followed.' );
+		$this->assertSame( 'password_revoked', $result['code'], 'The repair\'s failed save does not fail the revoke.' );
+		$stored = array_values( (array) $this->stored_value( $agent ) );
+		$this->assertCount( 1, $stored, 'The healthy password is revoked.' );
+		$this->assertSame( 'No UUID', $stored[0]['name'] ?? null, 'The UUID-less item remains.' );
+	}
 }

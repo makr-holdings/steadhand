@@ -542,8 +542,15 @@ final class AgentsHandler {
 		}
 
 		// Ownership is decided from the stored password row, read with a checked read. A failed read is not a password that is missing.
-		// A password saved without a UUID gets one from core's reader, which saves the row, so it can then be revoked by its UUID.
-		$this->repair_uuid_less_passwords( $user_id );
+		// A password saved without a UUID gets one from core's reader, which saves the row, so it can then be revoked by its UUID. The repair is
+		// a save through core, so a listener that throws during it must not escape the revoke: the stored read below decides the result.
+		self::quietly(
+			function () use ( $user_id ): bool {
+				$this->repair_uuid_less_passwords( $user_id );
+
+				return true;
+			}
+		);
 
 		$uuids = $this->stored_password_uuids( $user_id );
 		if ( null === $uuids ) {
@@ -1353,8 +1360,9 @@ final class AgentsHandler {
 
 	/**
 	 * Whether a user's stored Application Passwords are damaged: the row is a value that is not a list, or a list with an item that is not
-	 * an array. Core's reader throws on such an item, and its delete leaves such a row in place. False when the read fails, so an unreadable
-	 * row is never taken for a damaged one.
+	 * an array. Steadhand treats such a row as damaged and removes it whole on Disable, Revoke all or Delete, without core's per-password
+	 * delete hooks (see revoke_every_password()). Core's reader may read some of these rows leniently; Steadhand does not take them as
+	 * passwords. False when the read fails, so an unreadable row is never taken for a damaged one.
 	 *
 	 * @param int $user_id The user ID.
 	 * @return bool
@@ -1502,10 +1510,10 @@ final class AgentsHandler {
 	 * @return bool True when the user holds no Application Password afterwards.
 	 */
 	private function revoke_every_password( int $user_id ): bool {
-		// A damaged row (a value that is not a list, or a list with an item that is not an array) cannot be revoked by core: its read throws on
-		// such an item, and its delete leaves such a row in place. For a dedicated agent the whole row is deleted, when a checked read shows
-		// it. A person's row is never deleted here, and the check below confirms the row is gone. An item without a UUID is not damaged: core's
-		// delete gives it one and revokes it, with the delete hooks.
+		// A damaged row (a value that is not a list, or a list with an item that is not an array) is not revoked one password at a time: Steadhand
+		// does not treat its items as passwords, so no per-password delete hook fires for them. For a dedicated agent the whole row is deleted,
+		// when a checked read shows it. A person's row is never deleted here, and the check below confirms the row is gone. An item without a
+		// UUID is not damaged: core's delete gives it one and revokes it, with the delete hooks.
 		if ( $this->stored_connections_damaged( $user_id ) ) {
 			$agent = $this->fresh_user( $user_id );
 			if ( null !== $agent && Agents::is_agent( $agent ) ) {
@@ -1515,8 +1523,8 @@ final class AgentsHandler {
 
 		$deleted = \WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
-		// Core deletes a list of passwords only. A stored value that is not a list is left in place by its delete, so the row
-		// is deleted here, when a checked read has shown it. A failed read deletes nothing.
+		// Core's delete works through a list of passwords. A stored value that is not a list is not revoked by it, so the row is deleted
+		// here, when a checked read has shown it. A failed read deletes nothing.
 		if ( ! is_wp_error( $deleted ) && $this->stored_password_row_is_not_a_list( $user_id ) ) {
 			delete_user_meta( $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS );
 		}

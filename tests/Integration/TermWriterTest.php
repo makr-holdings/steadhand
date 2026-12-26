@@ -412,4 +412,35 @@ final class TermWriterTest extends PostWriteTestCase {
 		$this->assertSame( 'steadhand_error', $result->get_error_code(), 'The refusal is the generic read error.' );
 		$this->assertSame( array(), $this->term_ids_of( $post, 'post_tag' ), 'Nothing was assigned.' );
 	}
+
+	/**
+	 * A term that is still in the object cache, whose term_taxonomy row is gone from the database. The cached object passes the check against
+	 * the term asked for, so the stored-row check is what refuses it: the call is refused and nothing is written. The row count shows the
+	 * fixture really removed it.
+	 */
+	public function test_set_refuses_a_cached_term_whose_term_taxonomy_row_is_gone_and_writes_nothing(): void {
+		global $wpdb;
+
+		$this->act_as_agent();
+		$post = $this->admin_post();
+		$tag  = (int) self::factory()->term->create( array( 'taxonomy' => 'post_tag' ) );
+		$this->assertInstanceOf( \WP_Term::class, get_term( $tag, 'post_tag' ), 'The term is cached before its row is removed.' );
+
+		// Test fixture: the row is removed behind the object cache.
+		$wpdb->delete( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture, see above.
+			$wpdb->term_taxonomy,
+			array(
+				'term_id'  => $tag,
+				'taxonomy' => 'post_tag',
+			)
+		);
+		$rows = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $wpdb->term_taxonomy WHERE term_id = %d", $tag ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Test fixture: the removal is checked.
+		$this->assertSame( 0, $rows, 'The fixture: the term_taxonomy row is gone.' );
+
+		$result = $this->in_write( static fn(): mixed => TermWriter::set( $post, 'post_tag', array( $tag ), array(), static fn(): bool => true ) );
+
+		$this->assertInstanceOf( \WP_Error::class, $result, 'A term without a stored row is refused.' );
+		$this->assertSame( 'steadhand_invalid_input', $result->get_error_code() );
+		$this->assertSame( array(), $this->term_ids_of( $post, 'post_tag' ), 'Nothing was assigned.' );
+	}
 }

@@ -843,7 +843,8 @@ final class AgentsScreen {
 
 		echo '<tr>';
 		printf( '<td><a href="%s">%s</a></td>', esc_url( $url ), esc_html( $agent->user_login ) );
-		printf( '<td>%s</td>', esc_html( self::status_text( $agent, null === $passwords ? null : count( $passwords ) ) ) );
+		$damaged = $this->connections_damaged( $agent );
+		printf( '<td>%s</td>', esc_html( self::status_text( $agent, null === $passwords ? null : count( $passwords ), $damaged ) ) );
 		printf( '<td>%s</td>', esc_html( array() === $texts ? __( 'None', 'steadhand' ) : implode( ', ', $texts ) ) );
 		printf( '<td>%s</td>', esc_html( null === $passwords ? __( 'Could not be read', 'steadhand' ) : (string) count( $passwords ) ) );
 		printf( '<td>%s</td>', esc_html( $this->format_time( $newest > 0 ? $newest : null ) ) );
@@ -922,7 +923,7 @@ final class AgentsScreen {
 		printf(
 			'<p><strong>%s</strong> %s</p>',
 			esc_html__( 'Status:', 'steadhand' ),
-			esc_html( self::status_text( $agent, $this->connection_count( $agent ) ) )
+			esc_html( self::status_text( $agent, $this->connection_count( $agent ), $this->connections_damaged( $agent ) ) )
 		);
 
 		$this->capabilities_section( $agent, $can_edit );
@@ -993,11 +994,13 @@ final class AgentsScreen {
 		if ( ! $connect_on ) {
 			$this->open_form( AgentsHandler::ACTION_ENABLE, AgentsHandler::nonce_action( AgentsHandler::ACTION_ENABLE, $agent->ID ), $agent->ID );
 			submit_button( __( 'Enable agent', 'steadhand' ), 'secondary', 'submit', false );
-			// Enabling creates no connection. An agent that still holds some gets them back, so the help says so instead of "none".
+			// Enabling creates no connection. An agent that still holds some gets them back, so the help says so instead of "none". A damaged
+			// row refuses Enable, so the help says Disable removes it first.
 			printf(
 				'<p class="description">%s</p>',
 				esc_html(
 					match ( true ) {
+						$this->connections_damaged( $agent ) => __( 'Enabling is refused while the stored connections are damaged. Disable agent first removes them.', 'steadhand' ),
 						null === $connections => __( 'Lets the agent connect again. Its connections could not be counted, so they are not shown here.', 'steadhand' ),
 						0 === $connections    => __( 'Lets the agent connect again. It has no connection now, so add one above before it can connect.', 'steadhand' ),
 						default               => __( 'Lets the agent connect again. Its existing connections work again.', 'steadhand' ),
@@ -1082,7 +1085,11 @@ final class AgentsScreen {
 	private function connections_section( \WP_User $agent, bool $can_edit, bool $available ): void {
 		// A password saved without a UUID gets one from core's reader, as core's own screens do, so each row can be revoked by its UUID.
 		if ( $can_edit ) {
-			$this->handler->repair_uuid_less_passwords( $agent->ID );
+			try {
+				$this->handler->repair_uuid_less_passwords( $agent->ID );
+			} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- The comment below says why the catch is empty.
+				// The repair saves through core, so a listener that throws must not break the screen. The stored read below shows what there is.
+			}
 		}
 
 		$passwords = $this->handler->stored_passwords( $agent->ID );
@@ -1194,12 +1201,19 @@ final class AgentsScreen {
 	 * "No connections" when it holds no Application Password, and "Active" when it does.
 	 *
 	 * @param \WP_User $agent      The dedicated agent.
-	 * @param int      $connections The number of its Application Passwords.
+	 * @param int|null $connections The number of its Application Passwords, or null when they could not be read.
+	 * @param bool     $damaged     Whether the stored row is damaged (only meaningful when the count is null).
 	 * @return string
 	 */
-	private static function status_text( \WP_User $agent, ?int $connections ): string {
-		// A null count is a failed read: it is never shown as no connections.
+	private static function status_text( \WP_User $agent, ?int $connections, bool $damaged = false ): string {
+		// A null count is a failed read: it is never shown as no connections. A damaged row is named as damaged, not as a failed read.
 		if ( null === $connections ) {
+			if ( $damaged ) {
+				return Capabilities::user_has( $agent, Capabilities::CONNECT )
+					? __( 'Connections are damaged', 'steadhand' )
+					: __( 'Disabled (connections are damaged)', 'steadhand' );
+			}
+
 			return Capabilities::user_has( $agent, Capabilities::CONNECT )
 				? __( 'Connections could not be read', 'steadhand' )
 				: __( 'Disabled (connections could not be read)', 'steadhand' );
@@ -1233,6 +1247,16 @@ final class AgentsScreen {
 		$passwords = $this->handler->stored_passwords( $agent->ID );
 
 		return null === $passwords ? null : count( $passwords );
+	}
+
+	/**
+	 * Whether an agent's stored connections are damaged. Only asked when the count could not be read, so a readable row costs no extra read.
+	 *
+	 * @param \WP_User $agent The dedicated agent.
+	 * @return bool
+	 */
+	private function connections_damaged( \WP_User $agent ): bool {
+		return null === $this->connection_count( $agent ) && $this->handler->stored_connections_damaged( $agent->ID );
 	}
 
 	/**
