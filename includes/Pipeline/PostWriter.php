@@ -2374,7 +2374,8 @@ final class PostWriter {
 	 *
 	 * The answers are checked only for a checked save: one that sets its slug or takes the post to a live status. A save that is not
 	 * checked runs with the recorders and the frame only, so it makes no database read for them, and a slug the call did not send is
-	 * never changed by the checked path (SPEC section 5). The raise check runs for any save that ends in a live status and has no answer.
+	 * never changed by the checked path (SPEC section 5). The raise check runs for any save that WordPress made at a draft-like status and
+	 * that ends in a live status (see unique_slug_guard()), whether or not it has an answer.
 	 *
 	 * @param int         $target_id The post being saved, or 0 for an insert.
 	 * @param string      $post_type The post's type.
@@ -2538,11 +2539,13 @@ final class PostWriter {
 	 * opens a frame when it reaches that step (save_frame_recorder()), and the answers recorded after the frame are that save's own
 	 * (take_save_events()). The guard takes them at its own call, and verifies every one of them with Steadhand's checked read
 	 * (slug_taken()). A write that stores a live status is then stored exactly as core and the other plugins computed it:
-	 * - no answer recorded for this save (a plugin raised the status after core's slug step): $data is left alone;
+	 * - no answer recorded for this save: $data is left alone here. A save that WordPress made at a draft-like status and another plugin
+	 *   raised to a live status after core's slug step has no answer, and raised_slug_data() checks its slug;
 	 * - every answer verifies, or core returned an override without a read: $data is left alone, whatever its post_name is now, so
 	 *   another plugin's slug is stored as it would be on a site without Steadhand.
-	 * Only when a recorded answer cannot be verified (the read failed, an answer is taken, or a recorder was removed) does the guard
-	 * change the save (live_slug_fault()). Draft-like statuses keep the draft rule (held_slug()), as before.
+	 * Only when a recorded answer cannot be verified (the read failed, or an answer is taken) does the guard change the save
+	 * (live_slug_fault()). A removed recorder is treated as a failed check only for a checked save (see $intact in
+	 * checked_slug_data()). Draft-like statuses keep the draft rule (held_slug()), as before.
 	 *
 	 * A save nested inside this one (another plugin's insert or update from a callback) has its own frame and its own guard call, which
 	 * runs first. That call takes and drops the nested save's answers, so they are never verified as this save's. A nested save of this
@@ -2596,7 +2599,15 @@ final class PostWriter {
 					$data = self::checked_slug_data( $data, $own, $intact, $target_id, $post_type, $token, $verified, $draft, $marker );
 				}
 
-				return $raise ? self::raised_slug_data( $data, $own, $intact, $target_id, $post_type, $verified, $token, $marker ) : $data;
+				// The raise check is for a save WordPress made at a draft-like status, which core did not check. Its status is the one
+				// WordPress's slug step ran with ($postarr, which the filter receives as sanitised input), so it does not depend on the
+				// recorders, or on the answers. A fault already recorded for this save is kept as it is.
+				$made_draft = in_array( (string) ( $postarr['post_status'] ?? '' ), self::DRAFT_LIKE, true );
+				if ( ! $raise || ! $made_draft || isset( self::$slug_faults[ self::slug_fault_key( $target_id, $token ) ] ) ) {
+					return $data;
+				}
+
+				return self::raised_slug_data( $data, $target_id, $post_type, $verified, $token, $marker );
 			} finally {
 				$seen['paused'] = false;
 			}
@@ -2661,21 +2672,20 @@ final class PostWriter {
 	 * The check for a save that WordPress made at a draft-like status, and that another plugin raised to a live status.
 	 *
 	 * WordPress checks a slug for uniqueness only at a live status (wp_unique_post_slug() returns a draft-like status's slug unchanged, and
-	 * records no answer). A save raised after that step therefore has no answer for a live status, and nothing has checked its slug. So when
-	 * the save ends in a live status, its slug is not empty, every answer recorded for it is missing (none is a live answer, and no override
-	 * was returned), and the recorders are in place, this makes the check WordPress would have made had the status been live from the start:
-	 * wp_unique_post_slug() for the final status, verified by Steadhand's checked read (verified_live_slug()). The answer is stored as the
-	 * check gives it: the same slug is left alone, and a taken one gets the suffix WordPress gives. The call runs with the guard paused, so its
-	 * answers are not recorded, and it leaves nothing for a later guard call to take.
+	 * records no answer). A save raised after that step therefore has nothing that checked its slug. unique_slug_guard() calls this only when
+	 * the status WordPress's slug step ran with (the sanitised post array the filter receives) is draft-like, and no fault is recorded for the
+	 * save. It does not look at the recorders or at the answers, which a callback can remove or add to: a save that never recorded an answer,
+	 * or whose recorders were removed, is checked the same way. When the save ends in a live status and its slug is not empty, this makes the
+	 * check WordPress would have made had the status been live from the start: wp_unique_post_slug() for the final status, verified by
+	 * Steadhand's checked read (verified_live_slug()). The answer is stored as the check gives it: the same slug is left alone, and a taken one
+	 * gets the suffix WordPress gives. The call runs with the guard paused, so its answers are not recorded, and it leaves nothing for a later
+	 * guard call to take.
 	 *
 	 * When the answer cannot be verified, the same fallback as an unverifiable in-write answer is used (live_slug_fault()).
 	 *
-	 * A save that WordPress did check (any live answer or override recorded for it, whatever its slug) is not checked again here, so a
-	 * plugin's deliberate value, and every save that is not raised, make no extra read.
+	 * A save that is not raised (WordPress ran its slug step at a live status) makes no extra read here.
 	 *
 	 * @param array       $data        The save's data, slashed, as core passes it.
-	 * @param array       $own         The events this save recorded (take_save_events()).
-	 * @param bool        $intact      Whether the recorders and the frame were still in place at the guard call.
 	 * @param int         $target_id   The post's ID, or 0 for an insert.
 	 * @param string      $post_type   The post's type.
 	 * @param string|null $verified    The slug verified before the write, or null.
@@ -2683,12 +2693,12 @@ final class PostWriter {
 	 * @param string|null $marker      The bare trash marker a restore's save holds, or null.
 	 * @return array The data to store.
 	 */
-	private static function raised_slug_data( array $data, array $own, bool $intact, int $target_id, string $post_type, ?string $verified, ?string $token, ?string $marker ): array {
+	private static function raised_slug_data( array $data, int $target_id, string $post_type, ?string $verified, ?string $token, ?string $marker ): array {
 		$status      = (string) ( $data['post_status'] ?? '' );
 		$slug        = wp_unslash( (string) ( $data['post_name'] ?? '' ) );
 		$post_parent = (int) ( $data['post_parent'] ?? 0 );
 
-		if ( ! $intact || array() !== $own || ! self::slug_is_live( $status ) || '' === $slug ) {
+		if ( ! self::slug_is_live( $status ) || '' === $slug ) {
 			return $data;
 		}
 

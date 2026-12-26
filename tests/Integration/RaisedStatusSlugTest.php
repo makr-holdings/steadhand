@@ -588,6 +588,247 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 	// The statement counts: a save that is not raised runs no statement of the new code.
 
 	/**
+	 * Adds a callback, before everything else in the save (priority 1), that removes Steadhand's two core-answer recorders, as a plugin's
+	 * callback may. The save then has no recorders in place at its guard call.
+	 */
+	private function remove_recorders(): void {
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data ): array {
+				remove_all_filters( 'wp_unique_post_slug', PHP_INT_MIN );
+				remove_all_filters( 'pre_wp_unique_post_slug', PHP_INT_MAX );
+
+				return $data;
+			},
+			1,
+			1
+		);
+	}
+
+	/**
+	 * Adds a callback, before everything else in the save (priority 1), that asks core for a slug at a live status for the post being
+	 * saved (its own ID, or 0 for an insert), as a plugin's callback may. Core's answer is then recorded for this save.
+	 */
+	private function ask_core_during_save(): void {
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data, array $postarr ): array {
+				wp_unique_post_slug( 'zzz', (int) ( $postarr['ID'] ?? 0 ), 'publish', 'post', 0 );
+
+				return $data;
+			},
+			1,
+			2
+		);
+	}
+
+	// Raised saves with the guard's recorders removed, or with a callback's own answer recorded for the save.
+
+	/**
+	 * A title-only edit of a draft, whose slug a live post has, raised to publish by a save in which a callback removes the recorders. The
+	 * save sent no slug and WordPress made no check, so before the change the two live posts shared the slug and the call said ok.
+	 */
+	public function test_a_raised_title_edit_with_the_recorders_removed_gets_the_suffix_wordpress_gives(): void {
+		$this->live( 'dupe-target' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'dupe-target',
+				'post_title'  => 'Draft',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->remove_recorders();
+		$this->raise( 'draft', 'publish' );
+
+		$expected = wp_unique_post_slug( 'dupe-target', $draft, 'publish', 'post', 0 );
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $draft,
+				'title' => 'Renamed draft',
+			)
+		);
+
+		$this->assertSame(
+			array(
+				'slug'   => $expected,
+				'status' => 'publish',
+			),
+			$this->row_of( $draft ),
+			'The raised draft is stored with the slug WordPress gives a published post, though the recorders were removed.'
+		);
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'Only the first post keeps the slug.' );
+	}
+
+	/**
+	 * Control, not a regression test: a title-only create as a draft, with a title whose slug a live post has, raised to publish by a save in
+	 * which a callback removes the recorders. The created post's slug is made by WordPress after the insert, at the live status, so the
+	 * suffix is right on the previous code as well. The raised-create path is covered by the create test that asks core during the save.
+	 */
+	public function test_control_a_raised_title_only_create_with_the_recorders_removed_gets_the_suffix_wordpress_gives(): void {
+		$this->live( 'dupe-target' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->remove_recorders();
+		$this->raise( 'draft', 'publish' );
+
+		$out = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'dupe-target',
+				'status' => 'draft',
+			)
+		);
+
+		$this->assertSame( 'publish', $this->row_of( (int) $out['id'] )['status'], 'The created post is stored live.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'Only the first post keeps the slug.' );
+	}
+
+	/**
+	 * A title-only edit of a draft raised to publish, where a callback asks core for a slug for the same post during the save. That answer
+	 * was recorded for the save, so before the change the raise check was skipped, and the two live posts shared the slug.
+	 */
+	public function test_a_raised_title_edit_that_asks_core_for_its_own_post_gets_the_suffix_wordpress_gives(): void {
+		$this->live( 'dupe-target' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'dupe-target',
+				'post_title'  => 'Draft',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->ask_core_during_save();
+		$this->raise( 'draft', 'publish' );
+
+		$expected = wp_unique_post_slug( 'dupe-target', $draft, 'publish', 'post', 0 );
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $draft,
+				'title' => 'Renamed draft',
+			)
+		);
+
+		$this->assertSame(
+			array(
+				'slug'   => $expected,
+				'status' => 'publish',
+			),
+			$this->row_of( $draft ),
+			'A callback\'s own answer for the save does not switch the raise check off.'
+		);
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'Only the first post keeps the slug.' );
+	}
+
+	/**
+	 * A create as a draft with a slug a live post has, raised to publish, where a callback asks core for a slug for the insert (ID 0)
+	 * during the save. The same check as the update above: the raise check runs, and the created post gets the suffix.
+	 */
+	public function test_a_raised_create_that_asks_core_during_the_save_gets_the_suffix_wordpress_gives(): void {
+		$this->live( 'dupe-target' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->ask_core_during_save();
+		$this->raise( 'draft', 'publish' );
+
+		$expected = wp_unique_post_slug( 'dupe-target', 0, 'publish', 'post', 0 );
+		$out      = $this->output_of(
+			self::CREATE_TOOL,
+			array(
+				'title'  => 'Raised create',
+				'slug'   => 'dupe-target',
+				'status' => 'draft',
+			)
+		);
+
+		$this->assertSame(
+			array(
+				'slug'   => $expected,
+				'status' => 'publish',
+			),
+			$this->row_of( (int) $out['id'] ),
+			'A callback\'s own answer for the insert does not switch the raise check off.'
+		);
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'Only the first post keeps the slug.' );
+	}
+
+	/**
+	 * A draft page in the pinned case: a drafts-only agent edits the title of a draft page whose slug is taken by a live sibling, and the page
+	 * has a live child. The page is locked, so its slug is pinned, and a plugin raises it to publish. The pin is the last word, and the save
+	 * says ok: the slug stays with the page, and the child's address does not move. The check is not run for a locked post (save()).
+	 */
+	public function test_a_locked_draft_page_raised_to_publish_keeps_its_pinned_slug_and_is_not_suffixed(): void {
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_name'   => 'taken',
+			)
+		);
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_name'   => 'taken',
+				'post_title'  => 'Draft page',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_name'   => 'kid',
+				'post_parent' => $page,
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->raise( 'draft', 'publish' );
+
+		$result = $this->tool_result(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $page,
+				'title' => 'Renamed page',
+			)
+		);
+
+		// The row is checked first, so a failure shows what was stored, then the call is required to be ok.
+		$this->assertSame(
+			array(
+				'slug'   => 'taken',
+				'status' => 'publish',
+			),
+			$this->row_of( $page ),
+			'The locked page keeps its pinned slug when a plugin raises it to publish.'
+		);
+		$this->assertFalse( $result['isError'], 'The call is ok: ' . ( $result['content'][0]['text'] ?? '' ) );
+	}
+
+	/**
 	 * Runs $work and returns how many statements ran while a frame of the named PostWriter method was on the call stack. The statements
 	 * of the work that are not inside that method are not counted.
 	 *
@@ -766,6 +1007,33 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 		$this->assertSame( 0, $raised, 'A live save that WordPress already checked makes no statement in the raised check.' );
 		$this->assertSame( 0, $checked, 'A save that sends no slug is not checked, so the checked path runs no statement either.' );
 		$this->assertSame( 'stay-live', $this->row_of( $post )['slug'] );
+	}
+
+	/**
+	 * Control for the zero counts of checked_slug_data() below: a live update that sends a free slug is checked, and that check reads the
+	 * database, so the counter sees its statements.
+	 */
+	public function test_control_a_checked_save_runs_statements_inside_the_checked_check(): void {
+		$mine = $this->live( 'my-own-slug' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$inside = $this->statements_inside(
+			'checked_slug_data',
+			fn() => $this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $mine,
+					'slug' => 'free-slug',
+				)
+			)
+		);
+
+		$this->assertGreaterThan( 0, $inside, 'Control: the checked path runs its own read for a live slug.' );
+		$this->assertSame( 'free-slug', $this->row_of( $mine )['slug'] );
 	}
 
 	/**
