@@ -781,6 +781,55 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 		$this->assertStringContainsString( 'dupe-target-2', $this->refusal_text( $result ) );
 	}
 
+	/**
+	 * A create with a slug a live post has, saved as a draft and raised to publish by another plugin, while Steadhand's own verifying read is
+	 * blanked. The raise check cannot verify the slug, so the fault is recorded under the save's token (the insert has no ID yet), and the
+	 * call reports it as partial, naming what is stored. It is not reported as a success.
+	 */
+	public function test_a_create_raised_to_publish_with_a_taken_slug_is_reported_as_partial_when_steadhand_read_is_blanked(): void {
+		$this->live( 'dupe-target' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data ): array {
+				if ( 'draft' === $data['post_status'] ) {
+					$data['post_status'] = 'publish';
+				}
+
+				return $data;
+			},
+			10,
+			1
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static fn( string $query ): bool => str_contains( $query, 'steadhand:held_slug' ),
+			$faults
+		);
+		try {
+			$result = $this->tool_result(
+				self::CREATE_TOOL,
+				array(
+					'title'  => 'Raised create',
+					'slug'   => 'dupe-target',
+					'status' => 'draft',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'Steadhand\'s verifying read must have been blanked.' );
+		$this->assertSame( 'steadhand_update_partial', $this->refusal_code( $result ), 'The raised create is reported as partial, not as ok.' );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'The taken slug is not stored on a second live post.' );
+	}
+
 	// The trash rollback to a live status: held to draft, reported as partial.
 
 	/**
@@ -2054,5 +2103,120 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 			)
 		)->get_error_message();
 		$this->assertStringContainsString( 'stored-slug-s3', $readable, 'Control: a readable post names the slug it has.' );
+	}
+
+	// Raised statuses (RaisedStatusSlugTest): a save that another plugin raises to a live status, whose check cannot be made.
+
+	/**
+	 * A pending save with a taken slug, raised to publish by another plugin, while Steadhand's verifying read is blanked. The check
+	 * cannot be made, so the save takes the fallback an unverifiable live answer takes: the post is stored as a draft that keeps its own
+	 * slug, no second live post has the taken slug, and the call is a partial result that names the status and the slug the post has.
+	 */
+	public function test_a_raised_pending_save_whose_verifying_read_is_blanked_is_held_to_draft_with_no_duplicate(): void {
+		$this->live( 'dupe-target' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'draft-own',
+				'post_title'  => 'Draft',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data ): array {
+				if ( 'pending' === $data['post_status'] ) {
+					$data['post_status'] = 'publish';
+				}
+
+				return $data;
+			},
+			10,
+			1
+		);
+
+		$faults = 0;
+		$this->blank_when( static fn( string $query ): bool => str_contains( $query, self::CHECK_READ ), $faults );
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'     => $draft,
+					'slug'   => 'dupe-target',
+					'status' => 'pending',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The verifying read must have been blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'No second live post has the taken slug.' );
+		$state = $this->state_of( $draft );
+		$this->assertSame( 'draft', $state['status'], 'The raised post is held to draft.' );
+		$this->assertSame( 'draft-own', $state['slug'], 'The draft keeps the slug it had.' );
+
+		$text = $this->refusal_text( $result );
+		$this->assertStringContainsString( 'draft', $text, 'The message names the status the post has.' );
+		$this->assertStringContainsString( 'draft-own', $text, 'The message names the slug the post has.' );
+	}
+
+	/**
+	 * A pending save with a taken slug, raised to publish, while core's own read inside the extra check is blanked. Core then reports the
+	 * slug free, Steadhand's verifying read finds the taken slug, and the save falls back: no second live post, and a partial result.
+	 */
+	public function test_a_raised_save_whose_core_read_is_blanked_while_the_slug_is_taken_gets_no_duplicate(): void {
+		$this->live( 'dupe-target' );
+		$draft = $this->admin_post(
+			array(
+				'post_status' => 'draft',
+				'post_name'   => 'draft-own',
+				'post_title'  => 'Draft',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->on(
+			'wp_insert_post_data',
+			static function ( array $data ): array {
+				if ( 'pending' === $data['post_status'] ) {
+					$data['post_status'] = 'publish';
+				}
+
+				return $data;
+			},
+			10,
+			1
+		);
+
+		$faults = 0;
+		$this->blank_core_read( 'dupe-target', $draft, $faults );
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'     => $draft,
+					'slug'   => 'dupe-target',
+					'status' => 'pending',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'Core\'s read of the taken slug must have been blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertSame( 1, $this->live_posts_with_slug( 'dupe-target' ), 'No second live post has the taken slug.' );
+		$this->assertSame( 'draft', $this->state_of( $draft )['status'], 'The raised post is held to draft.' );
 	}
 }
