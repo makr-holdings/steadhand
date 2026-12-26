@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace Steadhand\Abilities;
 
+use Steadhand\Log\CheckedRead;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -181,11 +183,49 @@ final class TermReader {
 	}
 
 	/**
+	 * Of the given term IDs, the ones with a stored term of the taxonomy: a term_taxonomy row with that taxonomy whose term row exists. One
+	 * checked read for all of them, so a term that is cached but deleted from the database is not found. Callers refuse any ID not returned.
+	 *
+	 * @param int[]  $term_ids Term IDs, each a positive integer.
+	 * @param string $taxonomy Taxonomy name, already checked against the allowlist.
+	 * @return int[]|null The IDs that have a stored term, ascending; null when the read did not run cleanly.
+	 */
+	public static function stored_term_ids( array $term_ids, string $taxonomy ): ?array {
+		global $wpdb;
+
+		$term_ids = array_values( array_unique( array_map( 'intval', $term_ids ) ) );
+		if ( array() === $term_ids ) {
+			return array();
+		}
+
+		$placeholders = implode( ',', array_fill( 0, count( $term_ids ), '%d' ) );
+		$rows         = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:term_rows */ tt.term_id FROM {$wpdb->term_taxonomy} AS tt INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s AND tt.term_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the taxonomy and the IDs go through prepare().
+				array_merge( array( $taxonomy ), $term_ids )
+			)
+		);
+		if ( null === $rows ) {
+			return null;
+		}
+
+		$found = array();
+		foreach ( $rows as $row ) {
+			$found[] = (int) ( $row['term_id'] ?? 0 );
+		}
+
+		$found = array_values( array_unique( $found ) );
+		sort( $found, SORT_NUMERIC );
+
+		return $found;
+	}
+
+	/**
 	 * The error for a term read that did not run cleanly. It is the generic error, so no database text is passed on.
 	 *
 	 * @return \WP_Error
 	 */
-	private static function read_failed(): \WP_Error {
+	public static function read_failed(): \WP_Error {
 		return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
 	}
 

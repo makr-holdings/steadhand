@@ -724,6 +724,7 @@ final class AgentsScreen {
 			'extra_role'                     => array( 'error', __( 'The agent could not be created, because another plugin gave the new user an extra role or capability. Steadhand only creates users whose single role is the agent role.', 'steadhand' ) ),
 			'password_failed'                => array( 'error', __( 'The password could not be saved. Nothing was left behind.', 'steadhand' ) ),
 			'revoke_failed'                  => array( 'error', __( 'The password could not be revoked. It may still work. Try again, or remove it on the user\'s profile.', 'steadhand' ) ),
+			'connections_unreadable'         => array( 'error', __( 'The agent\'s connections could not be read from the database, so Steadhand cannot tell what it holds. Nothing was changed. Try again.', 'steadhand' ) ),
 			'capabilities_failed'            => array( 'error', __( 'The capabilities could not be confirmed. Check them on the Users screen before the agent is used.', 'steadhand' ) ),
 			'role_missing'                   => array( 'error', __( 'The Steadhand agent role is missing. Deactivate and reactivate Steadhand to restore it.', 'steadhand' ) ),
 			'multisite'                      => array( 'warning', __( 'Agent management is not available on multisite networks.', 'steadhand' ) ),
@@ -824,10 +825,11 @@ final class AgentsScreen {
 	 * @return void
 	 */
 	private function list_row( \WP_User $agent ): void {
-		$passwords = \WP_Application_Passwords::get_user_application_passwords( $agent->ID );
+		// A failed read is shown as unreadable, never as no connections.
+		$passwords = $this->handler->stored_passwords( $agent->ID );
 
 		$newest = 0;
-		foreach ( $passwords as $password ) {
+		foreach ( $passwords ?? array() as $password ) {
 			$used = $password['last_used'] ?? null;
 			if ( is_int( $used ) && $used > $newest ) {
 				$newest = $used;
@@ -840,9 +842,9 @@ final class AgentsScreen {
 
 		echo '<tr>';
 		printf( '<td><a href="%s">%s</a></td>', esc_url( $url ), esc_html( $agent->user_login ) );
-		printf( '<td>%s</td>', esc_html( self::status_text( $agent, count( $passwords ) ) ) );
+		printf( '<td>%s</td>', esc_html( self::status_text( $agent, null === $passwords ? null : count( $passwords ) ) ) );
 		printf( '<td>%s</td>', esc_html( array() === $texts ? __( 'None', 'steadhand' ) : implode( ', ', $texts ) ) );
-		printf( '<td>%s</td>', esc_html( (string) count( $passwords ) ) );
+		printf( '<td>%s</td>', esc_html( null === $passwords ? __( 'Could not be read', 'steadhand' ) : (string) count( $passwords ) ) );
 		printf( '<td>%s</td>', esc_html( $this->format_time( $newest > 0 ? $newest : null ) ) );
 		printf( '<td><a href="%s" class="button button-small">%s</a></td>', esc_url( $url ), esc_html__( 'Manage', 'steadhand' ) );
 		echo '</tr>';
@@ -919,7 +921,7 @@ final class AgentsScreen {
 		printf(
 			'<p><strong>%s</strong> %s</p>',
 			esc_html__( 'Status:', 'steadhand' ),
-			esc_html( self::status_text( $agent, count( \WP_Application_Passwords::get_user_application_passwords( $agent->ID ) ) ) )
+			esc_html( self::status_text( $agent, $this->connection_count( $agent ) ) )
 		);
 
 		$this->capabilities_section( $agent, $can_edit );
@@ -976,10 +978,11 @@ final class AgentsScreen {
 		echo '<h3>' . esc_html__( 'Disable or delete', 'steadhand' ) . '</h3>';
 
 		$connect_on  = Capabilities::user_has( $agent, Capabilities::CONNECT );
-		$connections = count( \WP_Application_Passwords::get_user_application_passwords( $agent->ID ) );
+		$connections = $this->connection_count( $agent );
 
 		// Disable is offered while connect is on, and also while it is off but connections remain, so the administrator can revoke them.
-		if ( $connect_on || $connections > 0 ) {
+		// A count that cannot be read is offered the same way: disabling is the safe step when the connections are unknown.
+		if ( $connect_on || null === $connections || $connections > 0 ) {
 			$this->open_form( AgentsHandler::ACTION_DISABLE, AgentsHandler::nonce_action( AgentsHandler::ACTION_DISABLE, $agent->ID ), $agent->ID );
 			submit_button( __( 'Disable agent', 'steadhand' ), 'secondary', 'submit', false );
 			printf( '<p class="description">%s</p>', esc_html__( 'Revokes every connection and stops the agent connecting. The user account, its drafts and its change-log entries stay.', 'steadhand' ) );
@@ -1074,19 +1077,22 @@ final class AgentsScreen {
 	 * @return void
 	 */
 	private function connections_section( \WP_User $agent, bool $can_edit, bool $available ): void {
-		$passwords = \WP_Application_Passwords::get_user_application_passwords( $agent->ID );
+		$passwords = $this->handler->stored_passwords( $agent->ID );
 
 		echo '<h3>' . esc_html__( 'Connections', 'steadhand' ) . '</h3>';
 		printf( '<p>%s</p>', esc_html__( 'Each connection is an Application Password that one app uses to sign in as this agent.', 'steadhand' ) );
 
-		// A disabled agent that still holds passwords: they no longer reach Steadhand, but nothing revoked them, so the warning says what to do.
-		if ( $can_edit && ! Capabilities::user_has( $agent, Capabilities::CONNECT ) && array() !== $passwords ) {
+		// A failed read is not "no connections": the table is not shown, and the notice says the connections could not be read.
+		if ( null === $passwords ) {
+			$this->notice( 'error', __( 'The connections could not be read from the database, so they are not shown. This does not mean the agent has none. Try again. Disable agent removes the connections it can read.', 'steadhand' ) );
+		} elseif ( $can_edit && ! Capabilities::user_has( $agent, Capabilities::CONNECT ) && array() !== $passwords ) {
+			// A disabled agent that still holds passwords: they no longer reach Steadhand, but nothing revoked them, so the warning says what to do.
 			$this->notice( 'warning', __( 'This agent is disabled, but its connections were not revoked: they no longer reach Steadhand, but they still exist, so use Disable agent or Revoke all passwords to remove them.', 'steadhand' ) );
 		}
 
-		if ( array() === $passwords ) {
+		if ( null !== $passwords && array() === $passwords ) {
 			printf( '<p>%s</p>', esc_html__( 'This agent has no connections, so it cannot connect.', 'steadhand' ) );
-		} else {
+		} elseif ( null !== $passwords ) {
 			echo '<table class="widefat striped"><thead><tr>';
 			printf(
 				'<th scope="col">%s</th><th scope="col">%s</th><th scope="col">%s</th><th scope="col">%s</th><th scope="col"><span class="screen-reader-text">%s</span></th>',
@@ -1180,7 +1186,14 @@ final class AgentsScreen {
 	 * @param int      $connections The number of its Application Passwords.
 	 * @return string
 	 */
-	private static function status_text( \WP_User $agent, int $connections ): string {
+	private static function status_text( \WP_User $agent, ?int $connections ): string {
+		// A null count is a failed read: it is never shown as no connections.
+		if ( null === $connections ) {
+			return Capabilities::user_has( $agent, Capabilities::CONNECT )
+				? __( 'Connections could not be read', 'steadhand' )
+				: __( 'Disabled (connections could not be read)', 'steadhand' );
+		}
+
 		// The effective value, not only the stored one: a dedicated agent with no stored value still connects through the role's grant, so it
 		// must not read as disabled. A stored false overrides the grant, so a disabled agent reads as disabled.
 		if ( ! Capabilities::user_has( $agent, Capabilities::CONNECT ) ) {
@@ -1197,6 +1210,18 @@ final class AgentsScreen {
 		}
 
 		return 0 === $connections ? __( 'No connections', 'steadhand' ) : __( 'Active', 'steadhand' );
+	}
+
+	/**
+	 * The number of an agent's connections, from a checked read, or null when they could not be read.
+	 *
+	 * @param \WP_User $agent The dedicated agent.
+	 * @return int|null
+	 */
+	private function connection_count( \WP_User $agent ): ?int {
+		$passwords = $this->handler->stored_passwords( $agent->ID );
+
+		return null === $passwords ? null : count( $passwords );
 	}
 
 	/**

@@ -103,6 +103,7 @@ final class AgentsHandler {
 		'extra_role',
 		'password_failed',
 		'revoke_failed',
+		'connections_unreadable',
 		'capabilities_failed',
 		'role_missing',
 		'multisite',
@@ -133,6 +134,7 @@ final class AgentsHandler {
 		'passwords_revoked',
 		'password_not_found',
 		'revoke_failed',
+		'connections_unreadable',
 		'not_agent',
 		'capabilities_saved',
 		'capabilities_mismatch',
@@ -438,11 +440,18 @@ final class AgentsHandler {
 			return $this->result( 'invalid_label' );
 		}
 
-		if ( count( \WP_Application_Passwords::get_user_application_passwords( $user_id ) ) >= self::MAX_PASSWORDS ) {
+		// The limit and the label are decided on a checked read. A failed read is not an empty list, so it refuses: a limit cannot be passed
+		// because the connections could not be counted.
+		$existing = $this->stored_passwords( $user_id );
+		if ( null === $existing ) {
+			return $this->result( 'connections_unreadable', $user_id );
+		}
+
+		if ( count( $existing ) >= self::MAX_PASSWORDS ) {
 			return $this->result( 'too_many_passwords' );
 		}
 
-		if ( \WP_Application_Passwords::application_name_exists_for_user( $user_id, $label ) ) {
+		if ( self::named( $existing, $label ) > 0 ) {
 			return $this->result( 'label_taken' );
 		}
 
@@ -485,18 +494,16 @@ final class AgentsHandler {
 			return $this->undo_add( $user_id, $uuid, 'agent_disabled_no_password' );
 		}
 
-		$passwords = \WP_Application_Passwords::get_user_application_passwords( $user_id );
+		$passwords = $this->stored_passwords( $user_id );
+		if ( null === $passwords ) {
+			return $this->undo_add( $user_id, $uuid, 'connections_unreadable' );
+		}
+
 		if ( count( $passwords ) > self::MAX_PASSWORDS ) {
 			return $this->undo_add( $user_id, $uuid, 'too_many_passwords' );
 		}
 
-		$same_label = count(
-			array_filter(
-				$passwords,
-				static fn( array $saved ): bool => strtolower( (string) $saved['name'] ) === strtolower( $label )
-			)
-		);
-		if ( $same_label > 1 ) {
+		if ( self::named( $passwords, $label ) > 1 ) {
 			return $this->undo_add( $user_id, $uuid, 'label_taken' );
 		}
 
@@ -831,6 +838,13 @@ final class AgentsHandler {
 			return $this->result( 'not_agent' );
 		}
 
+		// The connections are read before the change. A failed read is refused, not taken for none: the agent is not enabled, and the
+		// administrator is told that the connections could not be read.
+		$connections = $this->stored_passwords( $user_id );
+		if ( null === $connections ) {
+			return $this->result( 'connections_unreadable', $user_id );
+		}
+
 		self::quietly( fn(): bool => $this->set_connect( $user_id, true ) );
 
 		$fresh = $this->fresh_user( $user_id );
@@ -839,7 +853,7 @@ final class AgentsHandler {
 		}
 
 		// The notice depends on whether the agent still holds connections: they work again, and an agent with none must be given one.
-		$code = array() === \WP_Application_Passwords::get_user_application_passwords( $user_id ) ? 'agent_enabled' : 'agent_enabled_with_connections';
+		$code = array() === $connections ? 'agent_enabled' : 'agent_enabled_with_connections';
 
 		try {
 			/**
@@ -1263,6 +1277,50 @@ final class AgentsHandler {
 	 * @return string[]|null
 	 */
 	private function stored_password_uuids( int $user_id ): ?array {
+		$passwords = $this->stored_passwords( $user_id );
+
+		return null === $passwords ? null : array_column( $passwords, 'uuid' );
+	}
+
+	/**
+	 * The Application Passwords stored for a user, each as the stored item (name, created, last_used, last_ip and uuid), read with a checked
+	 * read of the user's password row. Null when the read did not run cleanly, or a stored row is not a list whose every item is a password
+	 * with a UUID: the caller then cannot tell which passwords exist. The Agents screen and every decision about the connections use it.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return array<int, array<string, mixed>>|null
+	 */
+	public function stored_passwords( int $user_id ): ?array {
+		$values = $this->stored_password_values( $user_id );
+		if ( null === $values ) {
+			return null;
+		}
+
+		$passwords = array();
+		foreach ( $values as $list ) {
+			if ( ! is_array( $list ) ) {
+				return null;
+			}
+
+			foreach ( $list as $item ) {
+				if ( ! self::is_password_item( $item ) ) {
+					return null;
+				}
+
+				$passwords[] = $item;
+			}
+		}
+
+		return $passwords;
+	}
+
+	/**
+	 * The unserialized value of each stored Application Passwords row of a user, from one checked read. Null when the read did not run cleanly.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return array<int, mixed>|null
+	 */
+	private function stored_password_values( int $user_id ): ?array {
 		global $wpdb;
 
 		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:password_uuids */ meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared above; the table is core's.
@@ -1270,23 +1328,61 @@ final class AgentsHandler {
 			return null;
 		}
 
-		$uuids = array();
-		foreach ( $rows as $row ) {
-			$list = maybe_unserialize( $row['meta_value'] ?? null );
+		return array_map( static fn( array $row ): mixed => maybe_unserialize( $row['meta_value'] ?? null ), $rows );
+	}
+
+	/**
+	 * Whether a stored Application Passwords row is a list with an item that is not a password with a UUID, read with a checked read. Core
+	 * cannot revoke such a list one item at a time: its read throws on an item that is not an array. False when the read fails.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return bool
+	 */
+	private function stored_list_is_malformed( int $user_id ): bool {
+		$values = $this->stored_password_values( $user_id );
+		if ( null === $values ) {
+			return false;
+		}
+
+		foreach ( $values as $list ) {
 			if ( ! is_array( $list ) ) {
-				return null;
+				continue;
 			}
 
 			foreach ( $list as $item ) {
-				if ( ! is_array( $item ) || ! is_string( $item['uuid'] ?? null ) ) {
-					return null;
+				if ( ! self::is_password_item( $item ) ) {
+					return true;
 				}
-
-				$uuids[] = $item['uuid'];
 			}
 		}
 
-		return $uuids;
+		return false;
+	}
+
+	/**
+	 * Whether a stored item is an Application Password: an array with a UUID string.
+	 *
+	 * @param mixed $item The stored item.
+	 * @return bool
+	 */
+	private static function is_password_item( mixed $item ): bool {
+		return is_array( $item ) && is_string( $item['uuid'] ?? null );
+	}
+
+	/**
+	 * How many of the given passwords have a name that matches the label, without regard to case (core's own rule for a duplicate name).
+	 *
+	 * @param array<int, array<string, mixed>> $passwords The stored passwords.
+	 * @param string                           $label     The name asked for.
+	 * @return int
+	 */
+	private static function named( array $passwords, string $label ): int {
+		return count(
+			array_filter(
+				$passwords,
+				static fn( array $saved ): bool => strtolower( (string) ( $saved['name'] ?? '' ) ) === strtolower( $label )
+			)
+		);
 	}
 
 	/**
@@ -1356,6 +1452,16 @@ final class AgentsHandler {
 	 * @return bool True when the user holds no Application Password afterwards.
 	 */
 	private function revoke_every_password( int $user_id ): bool {
+		// A list with an item that is not a password with a UUID cannot be revoked one item at a time: core's read throws on it, so every
+		// revoke of the user fails. For a dedicated agent the whole row is deleted, when a checked read shows it. A person's row is never
+		// deleted here, and the check below confirms the row is gone.
+		if ( $this->stored_list_is_malformed( $user_id ) ) {
+			$agent = $this->fresh_user( $user_id );
+			if ( null !== $agent && Agents::is_agent( $agent ) ) {
+				delete_user_meta( $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS );
+			}
+		}
+
 		$deleted = \WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
 		// Core deletes a list of passwords only. A stored value that is not a list is left in place by its delete, so the row

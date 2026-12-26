@@ -911,7 +911,7 @@ final class UploadMediaTest extends PostWriteTestCase {
 	 * unlimited unless a filter raises it above the PHP limit. The filter sets 280 MB, above the 256 MB PHP limit. A 4000 by
 	 * 4000 image needs about 122 MB of pixels, plus the 64 MB overhead and the memory in use, which the 80 MB ballast makes at
 	 * least 80 MB more: about 266 MB or more, which is more than 280 MB once the process's own memory is counted, so it is
-	 * refused. The ballast is released straight after the call.
+	 * refused. The ballast is sized from the memory in use and is released straight after the call.
 	 */
 	public function test_a_memory_refusal_is_blocked_and_does_not_use_up_the_daily_cap(): void {
 		$agent = $this->act_as_agent( array( 'steadhand_media' => true ) );
@@ -919,7 +919,10 @@ final class UploadMediaTest extends PostWriteTestCase {
 		add_filter( 'image_memory_limit', static fn(): string => '280M' );
 		$this->daily_rows( $agent, DailyUploadLimit::LIMIT - 1, 7200 );
 
-		$ballast = str_repeat( "\0", 80 * 1024 * 1024 );
+		// The ballast only has to bring the memory in use to about 110 MB; late in a long run the process holds that much or
+		// more already, and a fixed 80 MB on top of it would pass the PHP limit itself.
+		gc_collect_cycles();
+		$ballast = str_repeat( "\0", max( 1, min( 80, 110 - (int) ceil( memory_get_usage() / 1048576 ) ) ) * 1024 * 1024 );
 		$result  = $this->refused( $this->args( $this->png_header( 4000, 4000 ), 'memory.png' ), 'steadhand_invalid_input' );
 		unset( $ballast );
 

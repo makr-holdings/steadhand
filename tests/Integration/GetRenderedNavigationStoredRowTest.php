@@ -499,4 +499,55 @@ final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 		}
 		wp_cache_set( $id, $copy, 'posts' );
 	}
+
+	/**
+	 * A navigation link to a published page renders when its cached object says draft. The link's check reads the stored row (published),
+	 * and core's own check reads the cached object, so the cache is made fresh first: both then read the published row, and the link shows.
+	 * The control shows the page's own content.
+	 */
+	public function test_a_post_link_to_a_published_page_whose_cached_object_says_draft_is_shown(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$target = $this->page( 'TARGET-PAGE-BODY-7731' );
+		$page   = $this->page( $this->post_link_block( $target, 'LINK-CACHE-PUBLISHED-7731' ) . "\n\n" . $this->control_paragraph( 'CONTROL-LINK-PUBLISHED' ) );
+		$this->poison_cached_status( $target, 'draft' );
+		$this->assertSame( 'publish', $this->stored_status( $target ), 'The stored row must be published.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringContainsString( 'CONTROL-LINK-PUBLISHED', $html );
+		$this->assertStringContainsString( 'LINK-CACHE-PUBLISHED-7731', $html, 'The link shows: the stored row and the object core reads agree.' );
+	}
+
+	/**
+	 * A navigation link to a draft page renders nothing, even when its cached object says publish: the stored row is the draft.
+	 */
+	public function test_a_post_link_to_a_draft_page_whose_cached_object_says_publish_is_not_shown(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$target = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => 'TARGET-DRAFT-BODY-7731',
+			)
+		);
+		$page   = $this->page( $this->post_link_block( $target, 'LINK-CACHE-DRAFT-7731' ) . "\n\n" . $this->control_paragraph( 'CONTROL-LINK-DRAFT' ) );
+		$this->poison_cached_status( $target, 'publish' );
+		$this->assertSame( 'draft', $this->stored_status( $target ), 'The stored row must be a draft.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringContainsString( 'CONTROL-LINK-DRAFT', $html );
+		$this->assertStringNotContainsString( 'LINK-CACHE-DRAFT-7731', $html, 'A draft is not linked.' );
+	}
+
+	/**
+	 * A navigation block with one link to a post, by ID, as core stores it.
+	 *
+	 * @param int    $post  The linked post's ID.
+	 * @param string $label The link's label.
+	 */
+	private function post_link_block( int $post, string $label ): string {
+		return '<!-- wp:navigation --><!-- wp:navigation-link {"label":"' . $label . '","id":' . $post . ',"kind":"post-type","type":"page","url":"https://example.org/p"} /--><!-- /wp:navigation -->';
+	}
 }

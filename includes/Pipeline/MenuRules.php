@@ -224,7 +224,7 @@ final class MenuRules {
 			update_menu_item_cache( $items );
 		}
 
-		return self::rows( $items, self::stored_parents( $ids ) );
+		return self::rows( $items, self::stored_links( $ids ) );
 	}
 
 	/**
@@ -248,20 +248,31 @@ final class MenuRules {
 	/**
 	 * The rows of a list of menu items, in the list's order, as items_raw() documents them.
 	 *
-	 * @param \WP_Post[]           $items         The items.
-	 * @param array<int, int>|null $fresh_parents The parent of each item from stored_parents(), for a decision; null for the cached parents.
+	 * @param \WP_Post[]                                          $items The items.
+	 * @param array<int, array{parent: int, orphaned: bool}>|null $fresh The stored parent and orphan mark of each item from stored_links(), for a
+	 *          decision; null for the cached values.
 	 * @return array<int, array{id: int, parent: int, order: int, status: string, orphaned: bool, post: \WP_Post}>
 	 */
-	private static function rows( array $items, ?array $fresh_parents = null ): array {
+	private static function rows( array $items, ?array $fresh = null ): array {
 		$rows = array();
 		foreach ( $items as $item ) {
-			// A parent link that cannot be read is -1, which matches no item, as a malformed value is. fresh_state() refuses such an item.
+			$id = (int) $item->ID;
+			if ( null === $fresh ) {
+				$parent   = self::cached_parent_of( $id );
+				$orphaned = self::is_orphaned( $id );
+			} else {
+				// A link that cannot be read is -1 (matches no item) and an orphan mark. Both refuse: each caller of items_fresh() refuses an
+				// orphan, and fresh_state() refuses an item whose parent is not readable.
+				$parent   = $fresh[ $id ]['parent'] ?? -1;
+				$orphaned = $fresh[ $id ]['orphaned'] ?? true;
+			}
+
 			$rows[] = array(
-				'id'       => (int) $item->ID,
-				'parent'   => null === $fresh_parents ? self::cached_parent_of( (int) $item->ID ) : ( $fresh_parents[ (int) $item->ID ] ?? -1 ),
+				'id'       => $id,
+				'parent'   => $parent,
 				'order'    => (int) $item->menu_order,
 				'status'   => (string) $item->post_status,
-				'orphaned' => self::is_orphaned( (int) $item->ID ),
+				'orphaned' => $orphaned,
 				'post'     => $item,
 			);
 		}
@@ -313,7 +324,7 @@ final class MenuRules {
 
 	/**
 	 * The stored parent of an item from the post meta cache (get_post_meta()), for the rows of items_raw(), which decides nothing and
-	 * reads through the cache on purpose. The decisions use stored_parents() or fresh_links().
+	 * reads through the cache on purpose. The decisions use stored_links() or fresh_links().
 	 *
 	 * @param int $item_id Item post ID.
 	 */
@@ -322,14 +333,15 @@ final class MenuRules {
 	}
 
 	/**
-	 * The parent links of several items from one checked read of their parent rows, for the rows that a decision uses (items_fresh()).
-	 * One query, however many items there are. An item with no row is top level (0). When the read does not run cleanly every item is
-	 * -1, which matches no item, so no item is taken for top level.
+	 * The stored parent link and orphan mark of several items, from one checked read of their meta rows, for the rows that a decision uses
+	 * (items_fresh()). One query, however many items there are. An item with no parent row is top level (0). The orphan mark is any row of its
+	 * key, as fresh_links() reads it. When the read does not run cleanly every item is -1 with its orphan mark set: no item is taken for top
+	 * level, and every item is taken for an orphan, which each caller refuses.
 	 *
 	 * @param int[] $item_ids Item post IDs.
-	 * @return array<int, int> The parent of each item ID.
+	 * @return array<int, array{parent: int, orphaned: bool}> The link and mark of each item ID.
 	 */
-	private static function stored_parents( array $item_ids ): array {
+	private static function stored_links( array $item_ids ): array {
 		global $wpdb;
 
 		$item_ids = array_values( array_unique( array_map( 'intval', $item_ids ) ) );
@@ -337,35 +349,45 @@ final class MenuRules {
 			return array();
 		}
 
+		$keys         = array( self::PARENT_META, self::ORPHANED_META );
+		$key_holders  = implode( ',', array_fill( 0, count( $keys ), '%s' ) );
 		$placeholders = implode( ',', array_fill( 0, count( $item_ids ), '%d' ) );
-		$args         = array_merge( array( self::PARENT_META ), $item_ids );
 		$rows         = CheckedRead::rows(
 			$wpdb->prepare(
-				"SELECT /* steadhand:menu_links */ post_id, meta_key, meta_value FROM $wpdb->postmeta WHERE meta_key = %s AND post_id IN ($placeholders) ORDER BY meta_id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; the placeholders are %d.
-				$args
+				"SELECT /* steadhand:menu_links */ post_id, meta_key, meta_value FROM $wpdb->postmeta WHERE meta_key IN ($key_holders) AND post_id IN ($placeholders) ORDER BY meta_id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Core's table name. The placeholders are built from the number of keys (%s) and of IDs (%d), which the sniff cannot count.
+				array_merge( $keys, $item_ids )
 			)
 		);
 		if ( null === $rows ) {
-			return array_fill_keys( $item_ids, -1 );
+			return array_fill_keys(
+				$item_ids,
+				array(
+					'parent'   => -1,
+					'orphaned' => true,
+				)
+			);
 		}
 
-		$parents = array();
+		$parents  = array();
+		$orphaned = array();
 		foreach ( $rows as $row ) {
-			// The collation matches the key without case; only a row whose key is exactly PARENT_META is this link.
-			if ( self::PARENT_META !== (string) ( $row['meta_key'] ?? '' ) ) {
-				continue;
-			}
-
-			$id = (int) ( $row['post_id'] ?? 0 );
-			// The first row by meta ID, as get_post_meta() gives it.
-			if ( ! array_key_exists( $id, $parents ) ) {
+			// The collation matches the keys without case; only a row whose key is exactly one of them is this link or this mark.
+			$id  = (int) ( $row['post_id'] ?? 0 );
+			$key = (string) ( $row['meta_key'] ?? '' );
+			if ( self::ORPHANED_META === $key ) {
+				$orphaned[ $id ] = true;
+			} elseif ( self::PARENT_META === $key && ! array_key_exists( $id, $parents ) ) {
+				// The first row by meta ID, as get_post_meta() gives it.
 				$parents[ $id ] = self::parse_parent( $row['meta_value'] ?? null );
 			}
 		}
 
 		$result = array();
 		foreach ( $item_ids as $id ) {
-			$result[ $id ] = $parents[ $id ] ?? 0;
+			$result[ $id ] = array(
+				'parent'   => $parents[ $id ] ?? 0,
+				'orphaned' => isset( $orphaned[ $id ] ),
+			);
 		}
 
 		return $result;

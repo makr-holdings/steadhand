@@ -497,7 +497,7 @@ final class WritePathReadsBatchTest extends MenuWriteTestCase {
 		$this->custom_item( $menu, 'Child', 'https://example.test/child', $parent, 2 );
 		$term = $this->menu_term( $menu );
 
-		$this->blank_reads_from( 'steadhand:menu_links', MenuRules::class, 'items_fresh', 'stored_parents' );
+		$this->blank_reads_from( 'steadhand:menu_links', MenuRules::class, 'items_fresh', 'stored_links' );
 		$rows = MenuRules::items_fresh( $term );
 		$this->stop_blanking();
 
