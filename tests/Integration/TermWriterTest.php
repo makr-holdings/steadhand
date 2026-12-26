@@ -17,6 +17,7 @@ use Steadhand\Pipeline\TermWriter;
  * the one that checks the writer refuses to run outside a write.
  */
 final class TermWriterTest extends PostWriteTestCase {
+	use ReadFaults;
 
 	private const NAVIGATION = 'steadhand_nav_test';
 	private const BOOK_TYPE  = 'steadhand_book';
@@ -25,7 +26,9 @@ final class TermWriterTest extends PostWriteTestCase {
 	 * Removes the taxonomies and post types this file registers.
 	 */
 	protected function tearDown(): void {
-		foreach ( array( self::NAVIGATION, 'steadhand_test_pages' ) as $taxonomy ) {
+		$this->clear_faults();
+		remove_all_filters( 'get_term' );
+		foreach ( array( self::NAVIGATION, 'steadhand_test_pages', 'topic', 'Topic' ) as $taxonomy ) {
 			if ( taxonomy_exists( $taxonomy ) ) {
 				unregister_taxonomy( $taxonomy );
 			}
@@ -338,5 +341,106 @@ final class TermWriterTest extends PostWriteTestCase {
 		$this->assertSame( 'steadhand_refused_content_changed', $this->refusal_code( $result ) );
 		$this->assertSame( 409, $result->get_error_data()['status'] );
 		$this->assertSame( array( min( $first, $other ), max( $first, $other ) ), $this->term_ids_of( $post, 'post_tag' ) );
+	}
+
+	/**
+	 * A get_term filter that swaps the term asked for is refused by the writer too, which calls get_term() itself. The stored row of the
+	 * swapped term is valid, so only the ID-and-taxonomy check refuses it. Nothing is written. The swap is shown to happen first.
+	 */
+	public function test_set_refuses_a_term_that_get_term_swaps_for_another_and_writes_nothing(): void {
+		$this->act_as_agent();
+		$post  = $this->admin_post();
+		$asked = (int) self::factory()->term->create( array( 'taxonomy' => 'post_tag' ) );
+		$other = (int) self::factory()->term->create( array( 'taxonomy' => 'post_tag' ) );
+
+		$swap = static function ( $term ) use ( $asked, $other ) {
+			return $term instanceof \WP_Term && $asked === (int) $term->term_id ? \WP_Term::get_instance( $other, 'post_tag' ) : $term;
+		};
+		add_filter( 'get_term', $swap, 10, 1 );
+		try {
+			$this->assertSame( $other, (int) get_term( $asked, 'post_tag' )->term_id, 'The fault: the filter swaps the term.' );
+			$result = $this->set_in_write( $post, 'post_tag', array( $asked ) );
+		} finally {
+			remove_filter( 'get_term', $swap, 10 );
+		}
+
+		$this->assertInstanceOf( \WP_Error::class, $result, 'A swapped term is refused.' );
+		$this->assertSame( 'steadhand_invalid_input', $result->get_error_code(), 'It is refused as not the term asked for.' );
+		$this->assertStringContainsString( 'of this taxonomy', $result->get_error_message(), 'The writer\'s own check refuses it.' );
+		$this->assertSame( array(), $this->term_ids_of( $post, 'post_tag' ), 'Nothing was assigned.' );
+	}
+
+	/**
+	 * The writer refuses a term of a taxonomy whose name differs from the stored one only in case. The SQL would match the rows; the taxonomy
+	 * is compared exactly, so nothing is written.
+	 */
+	public function test_set_refuses_a_term_of_a_taxonomy_that_differs_only_in_case_and_writes_nothing(): void {
+		register_taxonomy( 'topic', 'post', array( 'public' => true ) );
+		register_taxonomy( 'Topic', 'post', array( 'public' => false ) );
+		$secret = (int) self::factory()->term->create(
+			array(
+				'taxonomy' => 'Topic',
+				'name'     => 'Secret',
+			)
+		);
+		$this->act_as_agent();
+		$post = $this->admin_post();
+
+		$result = $this->set_in_write( $post, 'topic', array( $secret ) );
+
+		$this->assertInstanceOf( \WP_Error::class, $result, 'A term of the other taxonomy is refused.' );
+		$this->assertSame( 'steadhand_invalid_input', $result->get_error_code(), 'It is refused as not a term of the taxonomy.' );
+		$this->assertStringContainsString( 'of this taxonomy', $result->get_error_message(), 'The writer\'s own check refuses it.' );
+		$this->assertSame( array(), $this->term_ids_of( $post, 'topic' ), 'Nothing was assigned.' );
+	}
+
+	/**
+	 * Only the writer's own stored-row read fails. Called directly, the writer refuses the call, and nothing is written. The count of blanked
+	 * reads shows the fault happened.
+	 */
+	public function test_set_refuses_when_only_its_own_stored_row_read_fails_and_writes_nothing(): void {
+		$this->act_as_agent();
+		$post = $this->admin_post();
+		$tag  = (int) self::factory()->term->create( array( 'taxonomy' => 'post_tag' ) );
+
+		$blanked = 0;
+		$this->blank_shape( 'steadhand:term_rows', TermWriter::class, 'set', null, $blanked );
+		$result = $this->set_in_write( $post, 'post_tag', array( $tag ) );
+
+		$this->assertGreaterThan( 0, $blanked, 'The fault must have reached the writer\'s stored-row read.' );
+		$this->assertInstanceOf( \WP_Error::class, $result, 'A failed read in the writer refuses the call.' );
+		$this->assertSame( 'steadhand_error', $result->get_error_code(), 'The refusal is the generic read error.' );
+		$this->assertSame( array(), $this->term_ids_of( $post, 'post_tag' ), 'Nothing was assigned.' );
+	}
+
+	/**
+	 * A term that is still in the object cache, whose term_taxonomy row is gone from the database. The cached object passes the check against
+	 * the term asked for, so the stored-row check is what refuses it: the call is refused and nothing is written. The row count shows the
+	 * fixture really removed it.
+	 */
+	public function test_set_refuses_a_cached_term_whose_term_taxonomy_row_is_gone_and_writes_nothing(): void {
+		global $wpdb;
+
+		$this->act_as_agent();
+		$post = $this->admin_post();
+		$tag  = (int) self::factory()->term->create( array( 'taxonomy' => 'post_tag' ) );
+		$this->assertInstanceOf( \WP_Term::class, get_term( $tag, 'post_tag' ), 'The term is cached before its row is removed.' );
+
+		// Test fixture: the row is removed behind the object cache.
+		$wpdb->delete( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture, see above.
+			$wpdb->term_taxonomy,
+			array(
+				'term_id'  => $tag,
+				'taxonomy' => 'post_tag',
+			)
+		);
+		$rows = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $wpdb->term_taxonomy WHERE term_id = %d", $tag ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Test fixture: the removal is checked.
+		$this->assertSame( 0, $rows, 'The fixture: the term_taxonomy row is gone.' );
+
+		$result = $this->in_write( static fn(): mixed => TermWriter::set( $post, 'post_tag', array( $tag ), array(), static fn(): bool => true ) );
+
+		$this->assertInstanceOf( \WP_Error::class, $result, 'A term without a stored row is refused.' );
+		$this->assertSame( 'steadhand_invalid_input', $result->get_error_code() );
+		$this->assertSame( array(), $this->term_ids_of( $post, 'post_tag' ), 'Nothing was assigned.' );
 	}
 }

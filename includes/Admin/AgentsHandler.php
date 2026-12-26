@@ -103,6 +103,8 @@ final class AgentsHandler {
 		'extra_role',
 		'password_failed',
 		'revoke_failed',
+		'connections_unreadable',
+		'connections_damaged',
 		'capabilities_failed',
 		'role_missing',
 		'multisite',
@@ -133,6 +135,8 @@ final class AgentsHandler {
 		'passwords_revoked',
 		'password_not_found',
 		'revoke_failed',
+		'connections_unreadable',
+		'connections_damaged',
 		'not_agent',
 		'capabilities_saved',
 		'capabilities_mismatch',
@@ -438,11 +442,18 @@ final class AgentsHandler {
 			return $this->result( 'invalid_label' );
 		}
 
-		if ( count( \WP_Application_Passwords::get_user_application_passwords( $user_id ) ) >= self::MAX_PASSWORDS ) {
+		// The limit and the label are decided on a checked read. A failed read is not an empty list, so it refuses: a limit cannot be passed
+		// because the connections could not be counted.
+		$existing = $this->stored_passwords( $user_id );
+		if ( null === $existing ) {
+			return $this->result( $this->unreadable_code( $user_id ), $user_id );
+		}
+
+		if ( count( $existing ) >= self::MAX_PASSWORDS ) {
 			return $this->result( 'too_many_passwords' );
 		}
 
-		if ( \WP_Application_Passwords::application_name_exists_for_user( $user_id, $label ) ) {
+		if ( self::named( $existing, $label ) > 0 ) {
 			return $this->result( 'label_taken' );
 		}
 
@@ -485,18 +496,16 @@ final class AgentsHandler {
 			return $this->undo_add( $user_id, $uuid, 'agent_disabled_no_password' );
 		}
 
-		$passwords = \WP_Application_Passwords::get_user_application_passwords( $user_id );
+		$passwords = $this->stored_passwords( $user_id );
+		if ( null === $passwords ) {
+			return $this->undo_add( $user_id, $uuid, $this->unreadable_code( $user_id ) );
+		}
+
 		if ( count( $passwords ) > self::MAX_PASSWORDS ) {
 			return $this->undo_add( $user_id, $uuid, 'too_many_passwords' );
 		}
 
-		$same_label = count(
-			array_filter(
-				$passwords,
-				static fn( array $saved ): bool => strtolower( (string) $saved['name'] ) === strtolower( $label )
-			)
-		);
-		if ( $same_label > 1 ) {
+		if ( self::named( $passwords, $label ) > 1 ) {
 			return $this->undo_add( $user_id, $uuid, 'label_taken' );
 		}
 
@@ -533,6 +542,16 @@ final class AgentsHandler {
 		}
 
 		// Ownership is decided from the stored password row, read with a checked read. A failed read is not a password that is missing.
+		// A password saved without a UUID gets one from core's reader, which saves the row, so it can then be revoked by its UUID. The repair is
+		// a save through core, so a listener that throws during it must not escape the revoke: the stored read below decides the result.
+		self::quietly(
+			function () use ( $user_id ): bool {
+				$this->repair_uuid_less_passwords( $user_id );
+
+				return true;
+			}
+		);
+
 		$uuids = $this->stored_password_uuids( $user_id );
 		if ( null === $uuids ) {
 			return $this->result( 'revoke_failed', $user_id );
@@ -793,7 +812,7 @@ final class AgentsHandler {
 
 		$fresh = $this->fresh_user( $user_id );
 		// The passwords are read with a checked read: a failed read is not a list with no passwords in it.
-		if ( null === $fresh || ! self::connect_is( $fresh, false ) || array() !== $this->stored_password_uuids( $user_id ) ) {
+		if ( null === $fresh || ! self::connect_is( $fresh, false ) || array() !== $this->stored_passwords( $user_id ) ) {
 			return $this->result( 'disable_failed', $user_id );
 		}
 
@@ -831,6 +850,13 @@ final class AgentsHandler {
 			return $this->result( 'not_agent' );
 		}
 
+		// The connections are read before the change. A failed read is refused, not taken for none: the agent is not enabled, and the
+		// administrator is told that the connections could not be read.
+		$connections = $this->stored_passwords( $user_id );
+		if ( null === $connections ) {
+			return $this->result( $this->unreadable_code( $user_id ), $user_id );
+		}
+
 		self::quietly( fn(): bool => $this->set_connect( $user_id, true ) );
 
 		$fresh = $this->fresh_user( $user_id );
@@ -839,7 +865,7 @@ final class AgentsHandler {
 		}
 
 		// The notice depends on whether the agent still holds connections: they work again, and an agent with none must be given one.
-		$code = array() === \WP_Application_Passwords::get_user_application_passwords( $user_id ) ? 'agent_enabled' : 'agent_enabled_with_connections';
+		$code = array() === $connections ? 'agent_enabled' : 'agent_enabled_with_connections';
 
 		try {
 			/**
@@ -1256,13 +1282,130 @@ final class AgentsHandler {
 	}
 
 	/**
-	 * The UUIDs of the Application Passwords stored for a user, read with a checked read of the user's password row. Null when the read
-	 * did not run cleanly, or a stored row is not a list of passwords with UUIDs: the caller then cannot tell which passwords exist.
+	 * The UUIDs of the Application Passwords stored for a user, read with a checked read of the user's password row. An item saved without a
+	 * UUID has none here, so it is not listed; repair_uuid_less_passwords() gives it one. Null when the read did not run cleanly, or a stored
+	 * row is damaged (see stored_connections_damaged()): the caller then cannot tell which passwords exist.
 	 *
 	 * @param int $user_id The user ID.
 	 * @return string[]|null
 	 */
 	private function stored_password_uuids( int $user_id ): ?array {
+		$passwords = $this->stored_passwords( $user_id );
+		if ( null === $passwords ) {
+			return null;
+		}
+
+		return array_values( array_filter( array_column( $passwords, 'uuid' ), 'is_string' ) );
+	}
+
+	/**
+	 * The Application Passwords stored for a user, each as the stored item (name, created, last_used, last_ip and uuid), read with a checked
+	 * read of the user's password row. Every item counts, including one saved without a UUID: core gives such an item a UUID when it next reads
+	 * the list, so the count and the list do not depend on it.
+	 *
+	 * Null when the read did not run cleanly, or the row is damaged: a stored value that is not a list, or a list with an item that is not an
+	 * array. The caller then cannot tell which passwords exist.
+	 *
+	 * The items include each password's hash (the password field). Callers must never print or log them: the screen shows the name, the dates
+	 * and the UUID only.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return array<int, array<string, mixed>>|null
+	 */
+	public function stored_passwords( int $user_id ): ?array {
+		$values = $this->stored_password_values( $user_id );
+		if ( null === $values ) {
+			return null;
+		}
+
+		$passwords = array();
+		foreach ( $values as $list ) {
+			if ( ! is_array( $list ) ) {
+				return null;
+			}
+
+			foreach ( $list as $item ) {
+				if ( ! self::is_password_item( $item ) ) {
+					return null;
+				}
+
+				$passwords[] = $item;
+			}
+		}
+
+		return $passwords;
+	}
+
+	/**
+	 * Gives every stored Application Password a UUID, when one lacks it, by calling core's reader: it fills in the missing UUID and saves the
+	 * row. Nothing is called when every item already has one, or when the row is damaged. Core's reader is the only code that repairs a row,
+	 * so a repaired row is written by core, as it is for core's own screens.
+	 *
+	 * @param int $user_id The user ID.
+	 */
+	public function repair_uuid_less_passwords( int $user_id ): void {
+		$passwords = $this->stored_passwords( $user_id );
+		if ( null === $passwords ) {
+			return;
+		}
+
+		foreach ( $passwords as $password ) {
+			if ( ! is_string( $password['uuid'] ?? null ) ) {
+				\WP_Application_Passwords::get_user_application_passwords( $user_id );
+
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Whether a user's stored Application Passwords are damaged: the row is a value that is not a list, or a list with an item that is not
+	 * an array. Steadhand treats such a row as damaged and removes it whole on Disable, Revoke all or Delete, without core's per-password
+	 * delete hooks (see revoke_every_password()). Core's reader may read some of these rows leniently; Steadhand does not take them as
+	 * passwords. False when the read fails, so an unreadable row is never taken for a damaged one.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return bool
+	 */
+	public function stored_connections_damaged( int $user_id ): bool {
+		$values = $this->stored_password_values( $user_id );
+		if ( null === $values ) {
+			return false;
+		}
+
+		foreach ( $values as $list ) {
+			if ( ! is_array( $list ) ) {
+				return true;
+			}
+
+			foreach ( $list as $item ) {
+				if ( ! self::is_password_item( $item ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The result code for a read of the connections that did not give a list: the damaged row has its own code, because the stored
+	 * connections are there but cannot be used, and Disable removes them. Any other failed read keeps the generic code.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return string
+	 */
+	private function unreadable_code( int $user_id ): string {
+		return $this->stored_connections_damaged( $user_id ) ? 'connections_damaged' : 'connections_unreadable';
+	}
+
+	/**
+	 * The unserialized value of each stored Application Passwords row of a user, from one checked read. Null when the read did not run cleanly.
+	 *
+	 * @param int $user_id The user ID.
+	 * @return array<int, mixed>|null
+	 */
+	private function stored_password_values( int $user_id ): ?array {
 		global $wpdb;
 
 		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:password_uuids */ meta_value FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared above; the table is core's.
@@ -1270,23 +1413,34 @@ final class AgentsHandler {
 			return null;
 		}
 
-		$uuids = array();
-		foreach ( $rows as $row ) {
-			$list = maybe_unserialize( $row['meta_value'] ?? null );
-			if ( ! is_array( $list ) ) {
-				return null;
-			}
+		return array_map( static fn( array $row ): mixed => maybe_unserialize( $row['meta_value'] ?? null ), $rows );
+	}
 
-			foreach ( $list as $item ) {
-				if ( ! is_array( $item ) || ! is_string( $item['uuid'] ?? null ) ) {
-					return null;
-				}
+	/**
+	 * Whether a stored item is an Application Password. Only the shape that core's reader can handle counts: an array. An item without a
+	 * UUID is one, since core gives it a UUID when it reads the list.
+	 *
+	 * @param mixed $item The stored item.
+	 * @return bool
+	 */
+	private static function is_password_item( mixed $item ): bool {
+		return is_array( $item );
+	}
 
-				$uuids[] = $item['uuid'];
-			}
-		}
-
-		return $uuids;
+	/**
+	 * How many of the given passwords have a name that matches the label, without regard to case (core's own rule for a duplicate name).
+	 *
+	 * @param array<int, array<string, mixed>> $passwords The stored passwords.
+	 * @param string                           $label     The name asked for.
+	 * @return int
+	 */
+	private static function named( array $passwords, string $label ): int {
+		return count(
+			array_filter(
+				$passwords,
+				static fn( array $saved ): bool => strtolower( (string) ( $saved['name'] ?? '' ) ) === strtolower( $label )
+			)
+		);
 	}
 
 	/**
@@ -1356,16 +1510,27 @@ final class AgentsHandler {
 	 * @return bool True when the user holds no Application Password afterwards.
 	 */
 	private function revoke_every_password( int $user_id ): bool {
+		// A damaged row (a value that is not a list, or a list with an item that is not an array) is not revoked one password at a time: Steadhand
+		// does not treat its items as passwords, so no per-password delete hook fires for them. For a dedicated agent the whole row is deleted,
+		// when a checked read shows it. A person's row is never deleted here, and the check below confirms the row is gone. An item without a
+		// UUID is not damaged: core's delete gives it one and revokes it, with the delete hooks.
+		if ( $this->stored_connections_damaged( $user_id ) ) {
+			$agent = $this->fresh_user( $user_id );
+			if ( null !== $agent && Agents::is_agent( $agent ) ) {
+				delete_user_meta( $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS );
+			}
+		}
+
 		$deleted = \WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
-		// Core deletes a list of passwords only. A stored value that is not a list is left in place by its delete, so the row
-		// is deleted here, when a checked read has shown it. A failed read deletes nothing.
+		// Core's delete works through a list of passwords. A stored value that is not a list is not revoked by it, so the row is deleted
+		// here, when a checked read has shown it. A failed read deletes nothing.
 		if ( ! is_wp_error( $deleted ) && $this->stored_password_row_is_not_a_list( $user_id ) ) {
 			delete_user_meta( $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS );
 		}
 
 		// A failed read of the stored passwords is not an empty list: the revoke is then not confirmed.
-		return ! is_wp_error( $deleted ) && array() === $this->stored_password_uuids( $user_id );
+		return ! is_wp_error( $deleted ) && array() === $this->stored_passwords( $user_id );
 	}
 
 	/**

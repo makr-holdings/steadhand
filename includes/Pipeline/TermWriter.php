@@ -74,6 +74,21 @@ final class TermWriter {
 			}
 		}
 
+		// Every term is also confirmed against its stored rows, in one checked read. A cached object of a deleted term is not a term, and a
+		// failed read is not a term either: the call is refused before anything is written. Both checks must pass.
+		$stored = TermReader::stored_term_ids( $term_ids, $taxonomy );
+		if ( null === $stored ) {
+			return TermReader::read_failed();
+		}
+
+		if ( array() !== array_diff( $term_ids, $stored ) ) {
+			return new \WP_Error(
+				'steadhand_invalid_input',
+				__( 'At least one term ID is not a term of this taxonomy. Use steadhand/list-terms to find the IDs.', 'steadhand' ),
+				array( 'status' => 400 )
+			);
+		}
+
 		// The permission check, run again on the post as it is now, immediately before the write.
 		if ( ! $still_allowed( $post ) ) {
 			return new \WP_Error( 'steadhand_forbidden', __( 'Not found, or this agent may not access it.', 'steadhand' ), array( 'status' => 403 ) );

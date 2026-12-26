@@ -1402,8 +1402,18 @@ final class GetRendered extends Ability {
 		}
 
 		$id = (int) $attrs['id'];
+		if ( $id < 1 ) {
+			return true;
+		}
 
-		return $id < 1 || null === PostReader::readable_post( $id );
+		// Core decides whether the link renders from the cached post, so the cache is made fresh first. The check then approves the same
+		// object core reads: without it, a cached post that differs from its stored row could pass here and still be read as it is cached.
+		// A cache that cannot be made fresh (invalidation suspended) refuses the link.
+		if ( ! FreshPost::refresh( array( $id ) ) ) {
+			return true;
+		}
+
+		return null === PostReader::readable_post( $id );
 	}
 
 	/**

@@ -390,7 +390,8 @@ final class IdentityReadsBatchTest extends MenuWriteTestCase {
 
 		$agent = $this->agent( 1 );
 		$reads = 0;
-		$this->blank_shape( self::password_row_fragment(), AgentsHandler::class, 'stored_password_uuids', null, $reads );
+		// Disable reads the stored passwords through stored_passwords(), which is what its check decides on.
+		$this->blank_shape( self::password_row_fragment(), AgentsHandler::class, 'stored_passwords', null, $reads );
 
 		$result = $this->handler->disable( $this->nonce( AgentsHandler::ACTION_DISABLE, $agent ), $agent );
 
@@ -842,7 +843,7 @@ final class IdentityReadsBatchTest extends MenuWriteTestCase {
 		$agent = $this->agent( 0 );
 		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, '' );
 		$reads = 0;
-		$this->blank_shape( 'steadhand:password_uuids', AgentsHandler::class, 'stored_password_uuids', null, $reads );
+		$this->blank_shape( 'steadhand:password_uuids', AgentsHandler::class, 'stored_passwords', null, $reads );
 
 		$result = $this->handler->disable( $this->nonce( AgentsHandler::ACTION_DISABLE, $agent ), $agent );
 

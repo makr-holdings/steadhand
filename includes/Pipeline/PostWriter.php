@@ -96,10 +96,11 @@ final class PostWriter {
 	private static array $written = array();
 
 	/**
-	 * The slug faults the guard recorded during a write, keyed by slug_fault_key(), until the writer takes them. The value is the kind:
-	 * 'checked' (the slug verified before the write was stored), 'kept' (the post's stored slug was kept) or 'draft' (the post was held to draft).
+	 * The slug faults the guard recorded during a write, keyed by slug_fault_key(), until the writer takes them. Each holds the kind:
+	 * 'checked' (the slug verified before the write was set), 'kept' (the post's stored slug was kept) or 'draft' (the post was held to
+	 * draft), and for 'checked' the slug the guard set, which the message compares with the stored slug.
 	 *
-	 * @var array<string, string>
+	 * @var array<string, array{kind: string, set: string}>
 	 */
 	private static array $slug_faults = array();
 
@@ -2648,7 +2649,7 @@ final class PostWriter {
 			);
 			if ( false === self::slug_taken( $target_id, array( $check ) ) ) {
 				$data['post_name'] = wp_slash( $verified );
-				self::note_slug_fault( $key, 'checked' );
+				self::note_slug_fault( $key, 'checked', $verified );
 
 				return $data;
 			}
@@ -2702,9 +2703,13 @@ final class PostWriter {
 	 *
 	 * @param string $key  The key from slug_fault_key().
 	 * @param string $kind 'checked', 'kept' or 'draft'.
+	 * @param string $set  For 'checked', the slug the guard set. Empty otherwise.
 	 */
-	private static function note_slug_fault( string $key, string $kind ): void {
-		self::$slug_faults[ $key ] = $kind;
+	private static function note_slug_fault( string $key, string $kind, string $set = '' ): void {
+		self::$slug_faults[ $key ] = array(
+			'kind' => $kind,
+			'set'  => $set,
+		);
 	}
 
 	/**
@@ -2712,14 +2717,14 @@ final class PostWriter {
 	 *
 	 * @param int         $target_id The post's ID, or 0 for an insert.
 	 * @param string|null $token     The save's token, for an insert.
-	 * @return string|null 'checked', 'kept', 'draft', or null.
+	 * @return array{kind: string, set: string}|null The kind ('checked', 'kept' or 'draft') and, for 'checked', the slug the guard set; or null.
 	 */
-	private static function take_slug_fault( int $target_id, ?string $token ): ?string {
-		$key  = self::slug_fault_key( $target_id, $token );
-		$kind = self::$slug_faults[ $key ] ?? null;
+	private static function take_slug_fault( int $target_id, ?string $token ): ?array {
+		$key   = self::slug_fault_key( $target_id, $token );
+		$fault = self::$slug_faults[ $key ] ?? null;
 		unset( self::$slug_faults[ $key ] );
 
-		return $kind;
+		return $fault;
 	}
 
 	/**
@@ -2727,12 +2732,13 @@ final class PostWriter {
 	 * because the adapter sends the error's data to the agent as nothing but the message. A new post's message also tells the agent
 	 * to check that post before it creates another, as CreatePost's read-back partial does.
 	 *
-	 * @param int    $post_id The post's ID.
-	 * @param string $kind    'checked', 'kept' or 'draft' (see take_slug_fault()).
-	 * @param bool   $created Whether this write created the post.
+	 * @param int                              $post_id The post's ID.
+	 * @param array{kind: string, set: string} $fault   The fault (see take_slug_fault()).
+	 * @param bool                             $created Whether this write created the post.
 	 * @return \WP_Error
 	 */
-	private static function slug_fault_error( int $post_id, string $kind, bool $created = false ): \WP_Error {
+	private static function slug_fault_error( int $post_id, array $fault, bool $created = false ): \WP_Error {
+		$kind   = $fault['kind'];
 		$post   = self::read_row( $post_id );
 		$status = null === $post ? 'missing' : (string) $post->post_status;
 		$slug   = null === $post ? '' : (string) $post->post_name;
@@ -2743,6 +2749,23 @@ final class PostWriter {
 				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it saved the post as %2$s, with the slug "%3$s". Check the post before you continue.', 'steadhand' ),
 				$post_id,
 				$status,
+				$slug
+			);
+		} elseif ( 'checked' === $kind && null === $post ) {
+			// The row could not be read after the save, so no slug is named: an empty one would read as a slug that is really empty.
+			$message = sprintf(
+				/* translators: %d: the post's ID. */
+				__( 'Steadhand could not read the post with ID %d after the save, so it cannot tell which slug the post has now. Check the post with steadhand/get-post before you continue.', 'steadhand' ),
+				$post_id
+			);
+		} elseif ( 'checked' === $kind && $slug !== $fault['set'] ) {
+			// The guard set a slug it had checked, and something after that set another one. The message names the stored slug, and does
+			// not say it was checked before the save.
+			$message = sprintf(
+				/* translators: 1: the post's ID. 2: the slug Steadhand set after checking it. 3: the slug the post has now. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, and it had set the slug "%2$s". The post now has the slug "%3$s", so something changed the slug after Steadhand set it. Check the post before you continue.', 'steadhand' ),
+				$post_id,
+				$fault['set'],
 				$slug
 			);
 		} elseif ( 'kept' === $kind ) {

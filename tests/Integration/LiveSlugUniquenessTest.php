@@ -1886,4 +1886,173 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 		$this->assertTrue( $result['isError'], 'The update is not reported as ok.' );
 		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
 	}
+
+	// Follow-ups: the message of a fallback names the slug stored, and a fault does not outlive its write.
+
+	/**
+	 * The guard set a checked slug, and the write's read was blanked, so the save is a fallback. A save_post listener then renames the post.
+	 * The message names the slug the post has now, and does not say the slug was checked before the save: it was set, then changed.
+	 */
+	public function test_a_fallback_renamed_by_a_save_post_listener_is_reported_with_the_stored_slug_not_as_checked(): void {
+		$this->live( 'dupe-target' );
+		$mine = $this->live( 'my-own-slug' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static function ( string $query ) use ( $mine ): bool {
+				return str_starts_with( $query, self::CORE_READ ) && str_contains( $query, "post_name = 'dupe-target'" ) && str_contains( $query, "ID != $mine" ) && self::on_stack( 'wp_insert_post' );
+			},
+			$faults
+		);
+		$rename = static function ( int $post_id ) use ( $mine ): void {
+			global $wpdb;
+
+			if ( $post_id === $mine ) {
+				$wpdb->update( $wpdb->posts, array( 'post_name' => 'renamed-by-listener' ), array( 'ID' => $post_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A rename made by a listener after the save, on purpose.
+				clean_post_cache( $post_id );
+			}
+		};
+		add_action( 'save_post', $rename, PHP_INT_MAX, 1 );
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $mine,
+					'slug' => 'dupe-target',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+			remove_action( 'save_post', $rename, PHP_INT_MAX );
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( 'renamed-by-listener', $this->state_of( $mine )['slug'], 'The listener renamed the post after the save.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$text = $this->refusal_text( $result );
+		$this->assertStringContainsString( 'renamed-by-listener', $text, 'The message names the slug the post has now.' );
+		$this->assertStringNotContainsString( 'checked before the save', $text, 'The slug was changed after the check, so the message does not say it was checked before the save.' );
+	}
+
+	/**
+	 * Control for the test above: the same fallback, with no listener, names the slug it set, and says it was checked before the save.
+	 */
+	public function test_a_fallback_that_is_not_renamed_still_says_the_slug_was_checked_before_the_save(): void {
+		$this->live( 'dupe-target' );
+		$mine = $this->live( 'my-own-slug' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static function ( string $query ) use ( $mine ): bool {
+				return str_starts_with( $query, self::CORE_READ ) && str_contains( $query, "post_name = 'dupe-target'" ) && str_contains( $query, "ID != $mine" ) && self::on_stack( 'wp_insert_post' );
+			},
+			$faults
+		);
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $mine,
+					'slug' => 'dupe-target',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The write\'s read was blanked.' );
+		$this->assertSame( 'dupe-target-2', $this->state_of( $mine )['slug'] );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertStringContainsString( 'checked before the save', $this->refusal_text( $result ), 'Control: the slug stored is the slug checked.' );
+	}
+
+	/**
+	 * A restore whose slug fault is reported as partial leaves no fault behind: a healthy update of the same post later in the same request
+	 * reports ok, with the slug it asked for.
+	 */
+	public function test_a_restore_fault_does_not_surface_on_a_later_healthy_update_of_the_same_post(): void {
+		$post = $this->live( 'fault-en' );
+		$this->act_as_agent(
+			array(
+				Capabilities::TRASH        => true,
+				Capabilities::PUBLISH      => true,
+				Capabilities::WRITE_DRAFTS => true,
+			)
+		);
+		$this->assertFalse( is_wp_error( $this->trash( $post ) ), 'Control: the post is in the trash.' );
+
+		$armed = false;
+		$this->race_for( $post, 'fault-en', $armed );
+		$faults = 0;
+		$this->blank_write_read( 'fault-en', $post, $armed, $faults );
+		try {
+			$restore = $this->tool_result( self::RESTORE_TOOL, array( 'id' => $post ) );
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The restore\'s write read was blanked.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $restore ), 'The restore reports its own fault.' );
+
+		$later = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $post,
+				'slug' => 'healthy-later-slug',
+			)
+		);
+
+		$this->assertSame( 'healthy-later-slug', $later['slug'], 'A healthy update later in the request is not refused or reported with the earlier fault.' );
+		$this->assertSame( 'healthy-later-slug', $this->state_of( $post )['slug'] );
+	}
+
+	/**
+	 * A checked fault whose post row cannot be read after the save names no slug. The message says the post could not be read and points to
+	 * steadhand/get-post, and does not report an empty slug as the one the post has. The control: a readable post names its stored slug.
+	 */
+	public function test_a_checked_fault_whose_post_row_cannot_be_read_names_no_slug(): void {
+		$method = new \ReflectionMethod( \Steadhand\Pipeline\PostWriter::class, 'slug_fault_error' );
+
+		$missing = $method->invoke(
+			null,
+			99999999,
+			array(
+				'kind' => 'checked',
+				'set'  => 'abc',
+			)
+		);
+		$this->assertInstanceOf( \WP_Error::class, $missing );
+		$text = $missing->get_error_message();
+
+		$this->assertStringContainsString( 'steadhand/get-post', $text, 'The message points to the post check.' );
+		$this->assertStringContainsString( 'could not read the post with ID 99999999', $text, 'The message says the post could not be read.' );
+		$this->assertStringNotContainsString( 'the slug ""', $text, 'An empty slug is not reported as the slug the post has.' );
+		$this->assertStringNotContainsString( 'so something changed the slug', $text, 'It does not say the slug changed.' );
+
+		$post = $this->admin_post(
+			array(
+				'post_name' => 'stored-slug-s3',
+			)
+		);
+
+		$readable = $method->invoke(
+			null,
+			$post,
+			array(
+				'kind' => 'checked',
+				'set'  => 'abc',
+			)
+		)->get_error_message();
+		$this->assertStringContainsString( 'stored-slug-s3', $readable, 'Control: a readable post names the slug it has.' );
+	}
 }

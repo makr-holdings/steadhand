@@ -499,4 +499,85 @@ final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 		}
 		wp_cache_set( $id, $copy, 'posts' );
 	}
+
+	/**
+	 * A navigation link to a published page renders when its cached object says draft. The link's check reads the stored row (published),
+	 * and core's own check reads the cached object, so the cache is made fresh first: both then read the published row, and the link shows.
+	 * The control shows the page's own content.
+	 */
+	public function test_a_post_link_to_a_published_page_whose_cached_object_says_draft_is_shown(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$target = $this->page( 'TARGET-PAGE-BODY-7731' );
+		$page   = $this->page( $this->post_link_block( $target, 'LINK-CACHE-PUBLISHED-7731' ) . "\n\n" . $this->control_paragraph( 'CONTROL-LINK-PUBLISHED' ) );
+		$this->poison_cached_status( $target, 'draft' );
+		$this->assertSame( 'publish', $this->stored_status( $target ), 'The stored row must be published.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringContainsString( 'CONTROL-LINK-PUBLISHED', $html );
+		$this->assertStringContainsString( 'LINK-CACHE-PUBLISHED-7731', $html, 'The link shows: the stored row and the object core reads agree.' );
+	}
+
+	/**
+	 * A navigation link to a draft page renders nothing, even when its cached object says publish: the stored row is the draft.
+	 */
+	public function test_a_post_link_to_a_draft_page_whose_cached_object_says_publish_is_not_shown(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$target = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => 'TARGET-DRAFT-BODY-7731',
+			)
+		);
+		$page   = $this->page( $this->post_link_block( $target, 'LINK-CACHE-DRAFT-7731' ) . "\n\n" . $this->control_paragraph( 'CONTROL-LINK-DRAFT' ) );
+		$this->poison_cached_status( $target, 'publish' );
+		$this->assertSame( 'draft', $this->stored_status( $target ), 'The stored row must be a draft.' );
+
+		$html = $this->html_of( $page );
+
+		$this->assertStringContainsString( 'CONTROL-LINK-DRAFT', $html );
+		$this->assertStringNotContainsString( 'LINK-CACHE-DRAFT-7731', $html, 'A draft is not linked.' );
+	}
+
+	/**
+	 * While core's cache invalidation is suspended, a fresh read of a post is refused, so a navigation link to a published post is refused
+	 * too: the check cannot make the cached post fresh. The control, with the suspension off, shows the link. The setting is restored.
+	 */
+	public function test_a_post_link_is_refused_while_cache_invalidation_is_suspended(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$target = $this->admin_post(
+			array(
+				'post_status'  => 'publish',
+				'post_content' => 'TARGET-SUSPENDED-BODY-7731',
+			)
+		);
+
+		$page = $this->page( $this->post_link_block( $target, 'LINK-SUSPENDED-7731' ) . "\n\n" . $this->control_paragraph( 'CONTROL-LINK-SUSPENDED' ) );
+
+		$control = $this->html_of( $page );
+		$this->assertStringContainsString( 'LINK-SUSPENDED-7731', $control, 'Control: a published post is linked.' );
+
+		wp_suspend_cache_invalidation( true );
+		try {
+			$html = $this->html_of( $page );
+		} finally {
+			wp_suspend_cache_invalidation( false );
+		}
+
+		$this->assertStringContainsString( 'CONTROL-LINK-SUSPENDED', $html, 'The page still renders while the invalidation is suspended.' );
+		$this->assertStringNotContainsString( 'LINK-SUSPENDED-7731', $html, 'The link is refused while the cache cannot be made fresh.' );
+	}
+
+	/**
+	 * A navigation block with one link to a post, by ID, as core stores it.
+	 *
+	 * @param int    $post  The linked post's ID.
+	 * @param string $label The link's label.
+	 */
+	private function post_link_block( int $post, string $label ): string {
+		return '<!-- wp:navigation --><!-- wp:navigation-link {"label":"' . $label . '","id":' . $post . ',"kind":"post-type","type":"page","url":"https://example.org/p"} /--><!-- /wp:navigation -->';
+	}
 }
