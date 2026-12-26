@@ -908,10 +908,10 @@ final class UploadMediaTest extends PostWriteTestCase {
 	/**
 	 * An image that needs more memory than the site allows is refused before the log row is reserved: the row is blocked, not
 	 * error, so it does not count toward the day's 100. The test environment sets WP_MAX_MEMORY_LIMIT to -1, so core's limit is
-	 * unlimited unless a filter raises it above the PHP limit. The filter sets 280 MB, above the 256 MB PHP limit. A 4000 by
-	 * 4000 image needs about 122 MB of pixels, plus the 64 MB overhead and the memory in use, which the 80 MB ballast makes at
-	 * least 80 MB more: about 266 MB or more, which is more than 280 MB once the process's own memory is counted, so it is
-	 * refused. The ballast is sized from the memory in use and is released straight after the call.
+	 * unlimited unless a filter raises it above the PHP limit. The filter sets 280 MB, above the 256 MB PHP limit. The ballast
+	 * brings the memory in use to about 110 MB, adding at most 80 MB, so the process holds about 110 MB before the image is read.
+	 * A 4000 by 4000 image needs about 122 MB of pixels plus 64 MB of overhead on top of that: about 296 MB, which is more than
+	 * 280 MB, so it is refused. The ballast is sized from the memory in use and is released straight after the call.
 	 */
 	public function test_a_memory_refusal_is_blocked_and_does_not_use_up_the_daily_cap(): void {
 		$agent = $this->act_as_agent( array( 'steadhand_media' => true ) );

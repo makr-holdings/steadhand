@@ -2015,4 +2015,44 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 		$this->assertSame( 'healthy-later-slug', $later['slug'], 'A healthy update later in the request is not refused or reported with the earlier fault.' );
 		$this->assertSame( 'healthy-later-slug', $this->state_of( $post )['slug'] );
 	}
+
+	/**
+	 * A checked fault whose post row cannot be read after the save names no slug. The message says the post could not be read and points to
+	 * steadhand/get-post, and does not report an empty slug as the one the post has. The control: a readable post names its stored slug.
+	 */
+	public function test_a_checked_fault_whose_post_row_cannot_be_read_names_no_slug(): void {
+		$method = new \ReflectionMethod( \Steadhand\Pipeline\PostWriter::class, 'slug_fault_error' );
+
+		$missing = $method->invoke(
+			null,
+			99999999,
+			array(
+				'kind' => 'checked',
+				'set'  => 'abc',
+			)
+		);
+		$this->assertInstanceOf( \WP_Error::class, $missing );
+		$text = $missing->get_error_message();
+
+		$this->assertStringContainsString( 'steadhand/get-post', $text, 'The message points to the post check.' );
+		$this->assertStringContainsString( 'could not read the post with ID 99999999', $text, 'The message says the post could not be read.' );
+		$this->assertStringNotContainsString( 'the slug ""', $text, 'An empty slug is not reported as the slug the post has.' );
+		$this->assertStringNotContainsString( 'so something changed the slug', $text, 'It does not say the slug changed.' );
+
+		$post = $this->admin_post(
+			array(
+				'post_name' => 'stored-slug-s3',
+			)
+		);
+
+		$readable = $method->invoke(
+			null,
+			$post,
+			array(
+				'kind' => 'checked',
+				'set'  => 'abc',
+			)
+		)->get_error_message();
+		$this->assertStringContainsString( 'stored-slug-s3', $readable, 'Control: a readable post names the slug it has.' );
+	}
 }

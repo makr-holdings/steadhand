@@ -271,8 +271,19 @@ final class SetPostTerms extends Ability {
 			return PostFields::invalid( __( 'terms must not repeat a term ID.', 'steadhand' ) );
 		}
 
-		// Every term must have a stored row in the taxonomy: one checked read for all of them. A cached object of a deleted term is refused,
-		// and a failed read is refused too.
+		foreach ( $terms as $term_id ) {
+			// The term must be the one asked for: the same ID and the same taxonomy. A cached object for another term is refused.
+			$term = get_term( (int) $term_id, $taxonomy );
+			if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy || (int) $term->term_id !== (int) $term_id ) {
+				return PostFields::invalid(
+					/* translators: %s: taxonomy name, e.g. category. */
+					sprintf( __( 'At least one term ID is not a term of the taxonomy %s. Use steadhand/list-terms to find the IDs.', 'steadhand' ), $taxonomy )
+				);
+			}
+		}
+
+		// Every term must also have a stored row in the taxonomy: one checked read for all of them. A cached object of a deleted term is
+		// refused, and a failed read is refused too. Both checks must pass.
 		$ids = array_map( 'intval', $terms );
 		if ( array() !== $ids ) {
 			$stored = TermReader::stored_term_ids( $ids, $taxonomy );

@@ -116,4 +116,76 @@ final class MenuOrphanReadBatchTest extends MenuWriteTestCase {
 		$this->assertTrue( $row['orphaned'], 'An unreadable link is refused as an orphan.' );
 		$this->assertSame( -1, $row['parent'], 'An unreadable parent link is not top level.' );
 	}
+
+	/**
+	 * The orphan mark is matched by its exact key. A row whose key is an upper-case variant of it is matched by the collation of the SQL, but
+	 * it is not the mark: the item is not an orphan. The control, with the exact key, is an orphan.
+	 */
+	public function test_a_row_whose_key_is_an_upper_case_variant_of_the_orphan_mark_is_not_the_mark(): void {
+		global $wpdb;
+
+		$menu    = $this->classic_menu( 'Orphan key case ' . wp_generate_password( 6, false ) );
+		$exact   = $this->custom_item( $menu, 'Exact', 'https://example.com/exact' );
+		$variant = $this->custom_item( $menu, 'Variant', 'https://example.com/variant' );
+		$this->orphan_in_table_only( $exact );
+		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A row with an upper-case key, on purpose.
+			$wpdb->postmeta,
+			array(
+				'post_id'    => $variant,
+				'meta_key'   => strtoupper( MenuRules::ORPHANED_META ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- The variant key under test.
+				'meta_value' => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- A fixed value.
+			)
+		);
+
+		$rows = MenuRules::items_fresh( $this->menu_term( $menu ) );
+
+		$this->assertTrue( $this->orphan_row( $rows, $exact )['orphaned'], 'Control: the exact key is the mark.' );
+		$this->assertFalse( $this->orphan_row( $rows, $variant )['orphaned'], 'An upper-case variant of the key is not the mark.' );
+	}
+
+	/**
+	 * Writes a parent row straight into the table, as a second row for the item.
+	 *
+	 * @param int $item      The item.
+	 * @param int $parent_id The parent ID the row stores.
+	 */
+	private function insert_parent_row( int $item, int $parent_id ): void {
+		global $wpdb;
+
+		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- A parent row written behind the cache, on purpose.
+			$wpdb->postmeta,
+			array(
+				'post_id'    => $item,
+				'meta_key'   => MenuRules::PARENT_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- A fixed core key.
+				'meta_value' => (string) $parent_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The stored value under test.
+			)
+		);
+	}
+
+	/**
+	 * With two parent rows for one item, the first by meta ID is the parent, as get_post_meta() gives it.
+	 */
+	public function test_with_two_parent_rows_the_first_by_meta_id_is_the_parent(): void {
+		global $wpdb;
+
+		$menu   = $this->classic_menu( 'Orphan parent rows ' . wp_generate_password( 6, false ) );
+		$first  = $this->custom_item( $menu, 'First parent', 'https://example.com/first' );
+		$second = $this->custom_item( $menu, 'Second parent', 'https://example.com/second' );
+		$child  = $this->custom_item( $menu, 'Child', 'https://example.com/child' );
+
+		$wpdb->delete( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: the item's parent rows are replaced.
+			$wpdb->postmeta,
+			array(
+				'post_id'  => $child,
+				'meta_key' => MenuRules::PARENT_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- A fixed core key.
+			)
+		);
+		$this->insert_parent_row( $child, $first );
+		$this->insert_parent_row( $child, $second );
+		wp_cache_delete( $child, 'post_meta' );
+
+		$row = $this->orphan_row( MenuRules::items_fresh( $this->menu_term( $menu ) ), $child );
+
+		$this->assertSame( $first, $row['parent'], 'The first parent row by meta ID is the parent.' );
+	}
 }

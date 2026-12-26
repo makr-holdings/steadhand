@@ -542,6 +542,36 @@ final class GetRenderedNavigationStoredRowTest extends ReadToolTestCase {
 	}
 
 	/**
+	 * While core's cache invalidation is suspended, a fresh read of a post is refused, so a navigation link to a published post is refused
+	 * too: the check cannot make the cached post fresh. The control, with the suspension off, shows the link. The setting is restored.
+	 */
+	public function test_a_post_link_is_refused_while_cache_invalidation_is_suspended(): void {
+		$this->require_navigation_block();
+		$this->act_as_agent();
+		$target = $this->admin_post(
+			array(
+				'post_status'  => 'publish',
+				'post_content' => 'TARGET-SUSPENDED-BODY-7731',
+			)
+		);
+
+		$page = $this->page( $this->post_link_block( $target, 'LINK-SUSPENDED-7731' ) . "\n\n" . $this->control_paragraph( 'CONTROL-LINK-SUSPENDED' ) );
+
+		$control = $this->html_of( $page );
+		$this->assertStringContainsString( 'LINK-SUSPENDED-7731', $control, 'Control: a published post is linked.' );
+
+		wp_suspend_cache_invalidation( true );
+		try {
+			$html = $this->html_of( $page );
+		} finally {
+			wp_suspend_cache_invalidation( false );
+		}
+
+		$this->assertStringContainsString( 'CONTROL-LINK-SUSPENDED', $html, 'The page still renders while the invalidation is suspended.' );
+		$this->assertStringNotContainsString( 'LINK-SUSPENDED-7731', $html, 'The link is refused while the cache cannot be made fresh.' );
+	}
+
+	/**
 	 * A navigation block with one link to a post, by ID, as core stores it.
 	 *
 	 * @param int    $post  The linked post's ID.

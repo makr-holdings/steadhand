@@ -2751,6 +2751,13 @@ final class PostWriter {
 				$status,
 				$slug
 			);
+		} elseif ( 'checked' === $kind && null === $post ) {
+			// The row could not be read after the save, so no slug is named: an empty one would read as a slug that is really empty.
+			$message = sprintf(
+				/* translators: %d: the post's ID. */
+				__( 'Steadhand could not read the post with ID %d after the save, so it cannot tell which slug the post has now. Check the post with steadhand/get-post before you continue.', 'steadhand' ),
+				$post_id
+			);
 		} elseif ( 'checked' === $kind && $slug !== $fault['set'] ) {
 			// The guard set a slug it had checked, and something after that set another one. The message names the stored slug, and does
 			// not say it was checked before the save.

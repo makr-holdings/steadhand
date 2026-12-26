@@ -725,6 +725,7 @@ final class AgentsScreen {
 			'password_failed'                => array( 'error', __( 'The password could not be saved. Nothing was left behind.', 'steadhand' ) ),
 			'revoke_failed'                  => array( 'error', __( 'The password could not be revoked. It may still work. Try again, or remove it on the user\'s profile.', 'steadhand' ) ),
 			'connections_unreadable'         => array( 'error', __( 'The agent\'s connections could not be read from the database, so Steadhand cannot tell what it holds. Nothing was changed. Try again.', 'steadhand' ) ),
+			'connections_damaged'            => array( 'error', __( 'The agent\'s stored connections are damaged, so Steadhand cannot use them. Nothing was changed. Disable agent removes them.', 'steadhand' ) ),
 			'capabilities_failed'            => array( 'error', __( 'The capabilities could not be confirmed. Check them on the Users screen before the agent is used.', 'steadhand' ) ),
 			'role_missing'                   => array( 'error', __( 'The Steadhand agent role is missing. Deactivate and reactivate Steadhand to restore it.', 'steadhand' ) ),
 			'multisite'                      => array( 'warning', __( 'Agent management is not available on multisite networks.', 'steadhand' ) ),
@@ -996,9 +997,11 @@ final class AgentsScreen {
 			printf(
 				'<p class="description">%s</p>',
 				esc_html(
-					0 === $connections
-						? __( 'Lets the agent connect again. It has no connection now, so add one above before it can connect.', 'steadhand' )
-						: __( 'Lets the agent connect again. Its existing connections work again.', 'steadhand' )
+					match ( true ) {
+						null === $connections => __( 'Lets the agent connect again. Its connections could not be counted, so they are not shown here.', 'steadhand' ),
+						0 === $connections    => __( 'Lets the agent connect again. It has no connection now, so add one above before it can connect.', 'steadhand' ),
+						default               => __( 'Lets the agent connect again. Its existing connections work again.', 'steadhand' ),
+					}
 				)
 			);
 			echo '</form>';
@@ -1077,13 +1080,21 @@ final class AgentsScreen {
 	 * @return void
 	 */
 	private function connections_section( \WP_User $agent, bool $can_edit, bool $available ): void {
+		// A password saved without a UUID gets one from core's reader, as core's own screens do, so each row can be revoked by its UUID.
+		if ( $can_edit ) {
+			$this->handler->repair_uuid_less_passwords( $agent->ID );
+		}
+
 		$passwords = $this->handler->stored_passwords( $agent->ID );
 
 		echo '<h3>' . esc_html__( 'Connections', 'steadhand' ) . '</h3>';
 		printf( '<p>%s</p>', esc_html__( 'Each connection is an Application Password that one app uses to sign in as this agent.', 'steadhand' ) );
 
 		// A failed read is not "no connections": the table is not shown, and the notice says the connections could not be read.
-		if ( null === $passwords ) {
+		if ( null === $passwords && $this->handler->stored_connections_damaged( $agent->ID ) ) {
+			// A damaged row is not a read that failed: the stored connections are there, but Steadhand cannot use them, so they are not shown.
+			$this->notice( 'error', __( 'The stored connections are damaged, so they are not shown. Steadhand cannot use them. Disable agent removes them.', 'steadhand' ) );
+		} elseif ( null === $passwords ) {
 			$this->notice( 'error', __( 'The connections could not be read from the database, so they are not shown. This does not mean the agent has none. Try again. Disable agent removes the connections it can read.', 'steadhand' ) );
 		} elseif ( $can_edit && ! Capabilities::user_has( $agent, Capabilities::CONNECT ) && array() !== $passwords ) {
 			// A disabled agent that still holds passwords: they no longer reach Steadhand, but nothing revoked them, so the warning says what to do.

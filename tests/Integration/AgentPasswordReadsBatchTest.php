@@ -228,6 +228,8 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked the checked read.' );
 		$this->assertStringContainsString( 'could not be read', $detail, 'The detail view says the connections could not be read.' );
 		$this->assertStringNotContainsString( 'This agent has no connections', $detail, 'A failed read is not shown as no connections.' );
+		$this->assertStringNotContainsString( 'No connections', $detail, 'The status text of the detail view is not "No connections" on a failed read.' );
+		$this->assertStringNotContainsString( 'No connections', $list, 'The status text of the list is not "No connections" on a failed read.' );
 		$this->assertStringNotContainsString( 'Password 1', $detail, 'Nothing is listed from a failed read.' );
 		$this->assertStringContainsString( 'Could not be read', $list, 'The list shows the count as unreadable.' );
 	}
@@ -292,5 +294,235 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 
 		$this->assertTrue( $this->password_row_exists( $person ), 'A person\'s row is never deleted.' );
 		$this->assertSame( array( 5 ), $this->stored_value( $person ), 'A person\'s row is left as it was.' );
+	}
+
+	// Item 3: an item saved without a UUID is a password. Core gives it one when it reads the list, so it is listed, counted and revoked.
+
+	/**
+	 * An agent with one healthy Application Password, and one more password saved without a UUID beside it.
+	 *
+	 * @return int The user ID.
+	 */
+	private function agent_with_a_uuid_less_password(): int {
+		$agent = $this->agent( 1 );
+		$list  = $this->stored_value( $agent );
+
+		$list[] = array(
+			'name'      => 'No UUID',
+			'password'  => 'hash-not-printed',
+			'created'   => time(),
+			'last_used' => null,
+			'last_ip'   => null,
+		);
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, $list );
+		$this->assertCount( 2, $list, 'The fixture: two passwords, one of them without a UUID.' );
+
+		return $agent;
+	}
+
+	/**
+	 * The screen lists both passwords, the count is two, and add and enable work as on main. The UUID-less password is not a damaged row.
+	 */
+	public function test_a_password_saved_without_a_uuid_is_listed_counted_and_added_to_and_enabled(): void {
+		$this->as_admin();
+		$agent = $this->agent_with_a_uuid_less_password();
+
+		$this->assertFalse( $this->handler->stored_connections_damaged( $agent ), 'A UUID-less item is not a damaged row.' );
+		$this->assertCount( 2, (array) $this->handler->stored_passwords( $agent ), 'The stored read counts both passwords.' );
+
+		$detail = $this->render( $agent );
+		$this->assertStringContainsString( 'Password 1', $detail, 'The screen lists the healthy password.' );
+		$this->assertStringContainsString( 'No UUID', $detail, 'The screen lists the password without a UUID.' );
+		$this->assertStringNotContainsString( 'damaged', $detail, 'The row is not shown as damaged.' );
+
+		$added = $this->handler->add_password( $this->nonce( AgentsHandler::ACTION_ADD_PASSWORD, $agent ), $agent, 'Third' );
+		$this->assertSame( 'password_added', $added['code'], 'A password can be added beside it.' );
+
+		get_userdata( $agent )->add_cap( Capabilities::CONNECT, false );
+		$enabled = $this->handler->enable( $this->nonce( AgentsHandler::ACTION_ENABLE, $agent ), $agent );
+		$this->assertSame( 'agent_enabled_with_connections', $enabled['code'], 'Enable counts the connections, so the agent is enabled with its connections.' );
+	}
+
+	/**
+	 * Revoke-all on an agent with a UUID-less password goes through core's delete: the delete hook fires once for each password, the UUID-less
+	 * one included, and the row is empty afterwards.
+	 */
+	public function test_revoke_all_on_a_uuid_less_password_fires_the_delete_hooks(): void {
+		$this->as_admin();
+		$agent = $this->agent_with_a_uuid_less_password();
+
+		$fired = 0;
+		$hook  = static function () use ( &$fired ): void {
+			++$fired;
+		};
+		add_action( 'wp_delete_application_password', $hook, 1 );
+		try {
+			$result = $this->handler->revoke_all( $this->nonce( AgentsHandler::ACTION_REVOKE_ALL, $agent ), $agent );
+		} finally {
+			remove_action( 'wp_delete_application_password', $hook, 1 );
+		}
+
+		$this->assertSame( 'passwords_revoked', $result['code'], 'Revoke-all reports the passwords revoked.' );
+		$this->assertSame( 2, $fired, 'The delete hook fires for each password, the one without a UUID included.' );
+		$this->assertSame( 0, $this->stored_count( $agent ), 'No password is left.' );
+	}
+
+	/**
+	 * A list whose only item is saved without a UUID is not deleted directly: it is an array, so core's delete revokes it, and the delete hook
+	 * fires. The row is then empty.
+	 */
+	public function test_a_list_with_only_a_uuid_less_array_is_revoked_through_core_not_deleted_directly(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta(
+			$agent,
+			\WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS,
+			array(
+				array(
+					'name'     => 'Only',
+					'password' => 'hash-not-printed',
+					'created'  => time(),
+				),
+			)
+		);
+
+		$fired = 0;
+		$hook  = static function () use ( &$fired ): void {
+			++$fired;
+		};
+		add_action( 'wp_delete_application_password', $hook, 1 );
+		try {
+			$this->assertFalse( $this->handler->stored_connections_damaged( $agent ), 'The control: the list is not damaged.' );
+			$result = $this->handler->revoke_all( $this->nonce( AgentsHandler::ACTION_REVOKE_ALL, $agent ), $agent );
+		} finally {
+			remove_action( 'wp_delete_application_password', $hook, 1 );
+		}
+
+		$this->assertSame( 'passwords_revoked', $result['code'], 'The password is revoked.' );
+		$this->assertSame( 1, $fired, 'Core\'s delete ran, so its hook fired: the row was not deleted directly.' );
+		$this->assertSame( 0, $this->stored_count( $agent ), 'The password is gone.' );
+	}
+
+	/**
+	 * A list with a non-array item is deleted directly: the damaged row is removed, and no delete hook fires for it.
+	 */
+	public function test_a_list_with_a_non_array_item_is_deleted_directly_when_revoked(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( 'not-an-array' ) );
+
+		$this->assertTrue( $this->handler->stored_connections_damaged( $agent ), 'The control: the list is damaged.' );
+		$this->handler->revoke_all( $this->nonce( AgentsHandler::ACTION_REVOKE_ALL, $agent ), $agent );
+
+		$this->assertFalse( $this->password_row_exists( $agent ), 'The damaged row is deleted.' );
+	}
+
+	// Item 4: the messages for a damaged row, and for an unknown count.
+
+	/**
+	 * A damaged row is not a failed read: add says so with its own code, the screen says the connections are damaged and that Disable removes
+	 * them, and the add is not refused with the read message.
+	 */
+	public function test_a_damaged_row_has_its_own_message_and_is_not_called_a_failed_read(): void {
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( 5 ) );
+
+		$result = $this->handler->add_password( $this->nonce( AgentsHandler::ACTION_ADD_PASSWORD, $agent ), $agent, 'Second' );
+		$detail = $this->render( $agent );
+
+		$this->assertSame( 'connections_damaged', $result['code'], 'A damaged row is refused with its own code.' );
+		$this->assertNull( $result['secret'], 'No secret is shown.' );
+		$this->assertStringContainsString( 'damaged', $detail, 'The screen says the connections are damaged.' );
+		$this->assertStringContainsString( 'Disable agent removes them', $detail, 'The screen says Disable removes them.' );
+		$this->assertStringNotContainsString( 'could not be read from the database', $detail, 'The read message is not shown for a damaged row.' );
+	}
+
+	/**
+	 * A disabled agent whose count cannot be read: the Enable help says the count is unknown, and does not say its connections work again.
+	 */
+	public function test_enable_help_on_an_unknown_count_does_not_say_the_connections_work_again(): void {
+		$this->as_admin();
+		$agent = $this->agent( 1 );
+		get_userdata( $agent )->add_cap( Capabilities::CONNECT, false );
+
+		$reads = 0;
+		$this->blank_shape( self::PASSWORD_READ, '', '', null, $reads );
+		$detail = $this->render( $agent );
+		$this->clear_faults();
+
+		$this->assertGreaterThan( 0, $reads, 'The fault must have blanked the checked read.' );
+		$this->assertStringContainsString( 'could not be counted', $detail, 'The help says the count is unknown.' );
+		$this->assertStringNotContainsString( 'Its existing connections work again', $detail, 'The help does not promise the connections.' );
+		$this->assertStringContainsString( 'Disable agent', $detail, 'Disable is still offered for an unknown count.' );
+	}
+
+	// Item 5: the password read on the second half of add, and the stored identity of a damaged row.
+
+	/**
+	 * Only the second (post-create) read of the stored passwords fails. The add is refused, no secret is shown, and the new password is
+	 * revoked: the agent has the one it had.
+	 */
+	public function test_add_password_whose_second_read_fails_revokes_the_new_password_and_shows_no_secret(): void {
+		$this->as_admin();
+		$agent = $this->agent( 1 );
+
+		$reads = 0;
+		$this->add_fault_hook(
+			static function ( $query ) use ( &$reads ) {
+				if ( ! str_contains( (string) $query, self::PASSWORD_READ ) ) {
+					return $query;
+				}
+
+				++$reads;
+
+				return 2 === $reads ? '' : $query;
+			}
+		);
+
+		$result = $this->handler->add_password( $this->nonce( AgentsHandler::ACTION_ADD_PASSWORD, $agent ), $agent, 'Second' );
+		$this->clear_faults();
+
+		$this->assertGreaterThanOrEqual( 2, $reads, 'The fault must have blanked the second read.' );
+		$this->assertSame( 'connections_unreadable', $result['code'], 'A failed second read refuses the add.' );
+		$this->assertNull( $result['secret'], 'No secret is shown.' );
+		$this->assertSame( 1, $this->stored_count( $agent ), 'The new password was revoked: the agent has the one it had.' );
+	}
+
+	/**
+	 * The malformed row's delete uses the fresh stored identity. The cache says the user is an agent, but the stored role is now the
+	 * administrator: the row is not deleted.
+	 */
+	public function test_a_malformed_row_is_not_deleted_when_the_stored_role_is_no_longer_the_agent_role(): void {
+		global $wpdb;
+
+		$this->as_admin();
+		$agent = $this->agent( 0 );
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( 5 ) );
+		$this->assertInstanceOf( \WP_User::class, get_userdata( $agent ), 'The cache holds the agent.' );
+		$this->assertTrue( in_array( Roles::ROLE, (array) get_userdata( $agent )->roles, true ), 'The cache says agent.' );
+
+		// The stored role changes behind the cache, which is left stale on purpose.
+		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The stale-cache fault: the role is changed in the table only.
+			$wpdb->usermeta,
+			array(
+				'meta_value' => serialize( array( 'administrator' => true ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize,WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- The fixture writes the stored value as core does.
+			),
+			array(
+				'user_id'  => $agent,
+				'meta_key' => $wpdb->prefix . 'capabilities', // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnsupportedPlaceholder,WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- A table prefix, not input.
+			)
+		);
+		$this->assertTrue( in_array( Roles::ROLE, (array) get_userdata( $agent )->roles, true ), 'The fault: the cache still says agent.' );
+
+		$method = new \ReflectionMethod( AgentsHandler::class, 'revoke_every_password' );
+		try {
+			$method->invoke( $this->handler, $agent );
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- The outcome is what is checked below, not the throw.
+			// Core's read throws on the item that is not an array; the row must be left as it is.
+		}
+
+		$this->assertTrue( $this->password_row_exists( $agent ), 'The row is not deleted: the stored role is not the agent role.' );
+		$this->assertSame( array( 5 ), $this->stored_value( $agent ), 'The row is left as it was.' );
 	}
 }

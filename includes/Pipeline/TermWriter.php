@@ -62,8 +62,20 @@ final class TermWriter {
 			return new \WP_Error( 'steadhand_invalid_input', __( 'This taxonomy is not one Steadhand allows for this post.', 'steadhand' ), array( 'status' => 400 ) );
 		}
 
-		// Every term is confirmed against its stored rows, in one checked read. A cached object of a deleted term is not a term, and a failed
-		// read is not a term either: the call is refused before anything is written.
+		foreach ( $term_ids as $term_id ) {
+			// A term is taken only when it is the term asked for: the same ID and the same taxonomy. A cached object for another term is refused.
+			$term = get_term( $term_id, $taxonomy );
+			if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy || (int) $term->term_id !== $term_id ) {
+				return new \WP_Error(
+					'steadhand_invalid_input',
+					__( 'At least one term ID is not a term of this taxonomy. Use steadhand/list-terms to find the IDs.', 'steadhand' ),
+					array( 'status' => 400 )
+				);
+			}
+		}
+
+		// Every term is also confirmed against its stored rows, in one checked read. A cached object of a deleted term is not a term, and a
+		// failed read is not a term either: the call is refused before anything is written. Both checks must pass.
 		$stored = TermReader::stored_term_ids( $term_ids, $taxonomy );
 		if ( null === $stored ) {
 			return TermReader::read_failed();

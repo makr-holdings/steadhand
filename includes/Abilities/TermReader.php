@@ -201,7 +201,7 @@ final class TermReader {
 		$placeholders = implode( ',', array_fill( 0, count( $term_ids ), '%d' ) );
 		$rows         = CheckedRead::rows(
 			$wpdb->prepare(
-				"SELECT /* steadhand:term_rows */ tt.term_id FROM {$wpdb->term_taxonomy} AS tt INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s AND tt.term_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the taxonomy and the IDs go through prepare().
+				"SELECT /* steadhand:term_rows */ tt.term_id, tt.taxonomy FROM {$wpdb->term_taxonomy} AS tt INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s AND tt.term_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; the taxonomy and the IDs go through prepare().
 				array_merge( array( $taxonomy ), $term_ids )
 			)
 		);
@@ -209,8 +209,14 @@ final class TermReader {
 			return null;
 		}
 
+		// The SQL compares the taxonomy case-insensitively under the database collation, so a row of 'Topic' matches 'topic'. The
+		// taxonomy is therefore compared again here, exactly, as MenuRules::stored_links() does for its keys.
 		$found = array();
 		foreach ( $rows as $row ) {
+			if ( ( $row['taxonomy'] ?? null ) !== $taxonomy ) {
+				continue;
+			}
+
 			$found[] = (int) ( $row['term_id'] ?? 0 );
 		}
 
