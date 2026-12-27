@@ -3260,7 +3260,8 @@ final class PostWriter {
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and only %s and %d placeholders in the groups; every value goes through prepare().
 		$sql = "SELECT /* steadhand:held_slug */ ID FROM {$wpdb->posts} WHERE ID != %d AND ( " . implode( ' OR ', $groups ) . ' ) LIMIT 1';
 
-		$rows = self::checked_rows( $wpdb->prepare( $sql, ...$args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and placeholders only; every value goes through prepare().
+		// A failed read is null, which slug_taken() returns as null: never "no post takes the slug".
+		$rows = CheckedRead::rows( $wpdb->prepare( $sql, ...$args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and placeholders only; every value goes through prepare().
 
 		// get_var() returns the first value of $wpdb->last_result when a later statement is blanked, because query() then runs
 		// nothing and does not clear it. Core's suffix loop in wp_unique_post_slug() would then see a taken slug on every pass and
@@ -3303,34 +3304,6 @@ final class PostWriter {
 		}
 
 		return (string) $post->post_name;
-	}
-
-	/**
-	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
-	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
-	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
-	 * cannot be re-opened. On those paths get_results() returns the rows of an earlier query, or an empty list, and would read as "no
-	 * post takes the slug". So a read is clean only when query() did not return false, last_error is empty, and last_result is an array.
-	 *
-	 * The same contract as TrashRules::checked_rows(), kept private here.
-	 *
-	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
-	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
-	 */
-	private static function checked_rows( mixed $prepared ): ?array {
-		global $wpdb;
-
-		if ( ! is_string( $prepared ) || '' === $prepared ) {
-			return null;
-		}
-
-		$wpdb->last_error = '';
-		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
-		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
-			return null;
-		}
-
-		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**

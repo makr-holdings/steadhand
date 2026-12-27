@@ -91,7 +91,8 @@ final class TermReader {
 			$taxonomy
 		);
 
-		$rows = self::checked_rows( $prepared );
+		// A failed read is null and is refused as read_failed(), never taken for a count of 0.
+		$rows = CheckedRead::rows( $prepared );
 		$wpdb->flush();
 
 		if ( null === $rows || 1 !== count( $rows ) || ! array_key_exists( 'total', $rows[0] ) || ! is_string( $rows[0]['total'] ) || 1 !== preg_match( '/^[0-9]+\z/', $rows[0]['total'] ) ) {
@@ -138,7 +139,8 @@ final class TermReader {
 			self::MAX_TERMS_PER_TAXONOMY + 1
 		);
 
-		$rows = self::checked_rows( $prepared );
+		// A failed read is null and is refused as read_failed(), never taken for an empty list.
+		$rows = CheckedRead::rows( $prepared );
 		$wpdb->flush();
 
 		if ( null === $rows || count( $rows ) > self::MAX_TERMS_PER_TAXONOMY ) {
@@ -233,32 +235,6 @@ final class TermReader {
 	 */
 	public static function read_failed(): \WP_Error {
 		return new \WP_Error( 'steadhand_error', __( 'The ability failed to complete. Try again, or check the site error log.', 'steadhand' ), array( 'status' => 500 ) );
-	}
-
-	/**
-	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
-	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
-	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
-	 * cannot be re-opened. On those paths get_results() returns the rows of an earlier query, or an empty list, and would read as "no
-	 * terms". So a read is clean only when query() did not return false, last_error is empty, and last_result is an array.
-	 *
-	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
-	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
-	 */
-	private static function checked_rows( mixed $prepared ): ?array {
-		global $wpdb;
-
-		if ( ! is_string( $prepared ) || '' === $prepared ) {
-			return null;
-		}
-
-		$wpdb->last_error = '';
-		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
-		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
-			return null;
-		}
-
-		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**

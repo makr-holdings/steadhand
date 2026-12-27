@@ -12,6 +12,7 @@ namespace Steadhand\Guardrails\Rules;
 use Steadhand\Guardrails\Context;
 use Steadhand\Guardrails\Result;
 use Steadhand\Guardrails\Rule;
+use Steadhand\Log\CheckedRead;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -170,7 +171,8 @@ final class EditLock implements Rule {
 			$post_id
 		);
 
-		$rows = self::checked_rows( $prepared );
+		// A failed read is null, never "no lock".
+		$rows = CheckedRead::rows( $prepared );
 		$wpdb->flush();
 
 		if ( null === $rows ) {
@@ -190,32 +192,6 @@ final class EditLock implements Rule {
 		}
 
 		return $rows;
-	}
-
-	/**
-	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
-	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
-	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
-	 * cannot be re-opened. On those paths get_results() returns the rows of an earlier query, or an empty list, and would read as "no
-	 * lock". So a read is clean only when query() did not return false, last_error is empty, and last_result is an array.
-	 *
-	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
-	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
-	 */
-	private static function checked_rows( mixed $prepared ): ?array {
-		global $wpdb;
-
-		if ( ! is_string( $prepared ) || '' === $prepared ) {
-			return null;
-		}
-
-		$wpdb->last_error = '';
-		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
-		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
-			return null;
-		}
-
-		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**
