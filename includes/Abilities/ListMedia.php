@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\PostTypes;
 
 defined( 'ABSPATH' ) || exit;
@@ -268,13 +269,31 @@ final class ListMedia extends Ability {
 
 		$found = $this->run_query( $args );
 
-		$items = array();
+		// One statement reads the stored rows of the listed attachments and of their parents, so the media rule and the
+		// capability mapping take each parent from the batch (MediaReader::parent_permits()). SPEC §14.1.
+		$ids = array();
 		foreach ( $found['posts'] as $row ) {
-			$post = $row instanceof \WP_Post ? MediaReader::readable_attachment( (int) $row->ID ) : null;
-			if ( null !== $post ) {
-				$items[] = MediaReader::item( $post );
+			if ( $row instanceof \WP_Post ) {
+				$ids[] = (int) $row->ID;
+				$ids[] = (int) $row->post_parent;
 			}
 		}
+
+		$items = FreshPost::with_rows(
+			$ids,
+			false,
+			static function () use ( $found ): array {
+				$items = array();
+				foreach ( $found['posts'] as $row ) {
+					$post = $row instanceof \WP_Post ? MediaReader::readable_attachment( (int) $row->ID ) : null;
+					if ( null !== $post ) {
+						$items[] = MediaReader::item( $post );
+					}
+				}
+
+				return $items;
+			}
+		);
 
 		return array(
 			'items'       => $items,
