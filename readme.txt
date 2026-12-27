@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.8
+Stable tag: 0.5.9
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,7 +129,12 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 == Changelog ==
 
-= Unreleased =
+= 0.5.9 =
+* Added: a database read that did not run cleanly writes one line to the PHP error log, naming the reason and the calling class and method, and nothing else. The steadhand_log_failed_reads filter switches it off.
+* Changed: list-posts, list-media and the change-log screen confirm a page's posts against their stored rows in one database statement, not one per row.
+* Changed: create-post, update-post and edit-blocks warn when another plugin raised a save from a draft-like status to a live status that the call did not ask for.
+* Changed: get-rendered makes a dynamic gallery's post fresh before it checks it, and omits the gallery when that cannot be done.
+* Security: repairing an Application Password saved without a UUID, and adding or revoking one, no longer writes back a password that was already removed.
 * Security: a save that WordPress made at a draft-like status (pending, draft or auto-draft) and that another plugin raises to a live status (publish, future or private) is now checked against the other posts of its type, as a save at that status would be. Before, WordPress made no uniqueness check for it and Steadhand did not check it either, so the post could be stored live with a slug another live post of the type already had. The stored slug is the one WordPress gives a published post, and a check that cannot be verified takes the fallback a live save takes (the slug kept, or the post held to draft, as a steadhand_update_partial result). A plugin that raises the status at PHP_INT_MAX after Steadhand's guard is not seen (SPEC, known limit (h)).
 * Security: a live save's slug is also checked during the write, against every answer WordPress gives for the save, each one attributed to that save: Steadhand records the answers and changes nothing on a site without the call pattern in known limit (g) of the SPEC, and a nested save of another post, or of the same post, keeps its own answers. A callback that removes the slug filters before the write refuses the save; one that removes them during the write makes the save partial. When that answer cannot be verified, the save keeps the slug it checked before the write, or the post's stored slug, or holds the post as a draft, and returns steadhand_update_partial with a message that says which. A create that falls back names the new post's ID in its message, and its change-log row names the same post. A trash rollback whose write fails returns steadhand_update_failed when the post comes back as it was, and steadhand_update_partial, naming the stored status and slug, when it comes back changed. A restore that keeps a real name deletes the stale desired slug. Known limits are in the slug rule in docs/SPEC.md.
 * Security: a save that stores a slug on a live status (publish, future or private) is checked against the other posts before it is written. That covers update-post with a slug, a draft or pending post taken to a live status, restore-post to a live status, and create-post with a live status. WordPress makes a live slug unique with its own read, and a failed read counts as "the slug is free", so a published post could take a slug another published post uses, with no warning. Now Steadhand checks WordPress's own answer with its own read and refuses the save with steadhand_refused_slug_unchecked (409, nothing changed, try again) when it cannot. A healthy save is stored as before, with WordPress's suffix, and a title-only edit of a live post is not checked.
@@ -263,6 +268,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.9 =
+Security release. Steadhand now checks what it reads from the database and the object cache before it decides: a failed or mismatched read refuses the call instead of allowing it. Slug, trash, menu, media, undo and agent checks are stricter. Update now.
 
 = 0.5.8 =
 Security release. Redaction now masks secrets in var_dump output in the change log and in the error log lines the diagnostics tool returns. Fixes to update-menu. Update now.
