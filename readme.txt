@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.9
+Stable tag: 0.5.10
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -128,6 +128,11 @@ No, not in this version. Steadhand supports single sites only: on a multisite ne
 No. Steadhand never calls an AI provider and stores no AI keys. Content leaves the site only when an agent reads it through its MCP client, and what the client does with it depends on that client.
 
 == Changelog ==
+
+= 0.5.10 =
+* Security: get-rendered confirms each image of a dynamic gallery against its whole stored row, caption included, and omits a gallery with an image that cannot be confirmed. Before, an image or caption was printed from the object cache. On WordPress 6.9, which has no dynamic gallery, a gallery marked as dynamic is omitted.
+* Security: inside a Steadhand call, a database read that a filter blanks no longer returns the rows of an earlier statement. Before, that could make WordPress's slug loop run without end, or store a trash marker as a post's slug. Known limits are in CHANGELOG.md.
+* Security: the post meta and comment capabilities are refused for an agent inside a Steadhand call when the post or comment they name cannot be read.
 
 = 0.5.9 =
 * Added: a database read that did not run cleanly writes one line to the PHP error log, naming the reason and the calling class and method, and nothing else. The steadhand_log_failed_reads filter switches it off.
@@ -269,6 +274,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.10 =
+Security release. get-rendered confirms a dynamic gallery's images against their stored rows, and a database read that a filter blanks no longer returns an earlier statement's rows inside a Steadhand call. Update now.
 
 = 0.5.9 =
 Security release. Steadhand now checks what it reads from the database and the object cache before it decides, and no longer takes a failed read as "nothing there": in most cases it refuses the call. Slug, trash, menu, media, undo and agent checks are stricter. Update now.
