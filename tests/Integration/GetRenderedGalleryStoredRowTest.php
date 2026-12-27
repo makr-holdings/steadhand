@@ -132,11 +132,17 @@ final class GetRenderedGalleryStoredRowTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * Statement count for one render with one dynamic gallery: the statements the gallery check runs. Before the refresh was added to the
-	 * check it ran one (the confirmed read of the post's row); the refresh clears the post's cache entry, so the post is read from the table
-	 * once more, which makes two.
+	 * Statement count for the gallery check of one dynamic gallery of one image, with the cache as the render leaves it. Six statements
+	 * run while dynamic_gallery_refused() is on the stack:
+	 * - two for the gallery's post: its object read from the table, once the refresh has cleared the cache entry, and its light
+	 *   confirmation (post_check);
+	 * - one for core's list of the image IDs (a WP_Query on the post's attachments);
+	 * - two for the image's forget-and-prime (FreshPost::forget() and _prime_post_caches()): one read of the image's posts row and
+	 *   one read of its post meta, so core's per-image reads come from the cache;
+	 * - one for the batch read of the stored rows of the image and the gallery's post.
+	 * Before this check confirmed the whole row, the image had one read after its refresh and no meta read; the count rose by one.
 	 */
-	public function test_the_gallery_check_runs_two_statements_for_one_gallery(): void {
+	public function test_the_gallery_check_runs_six_statements_for_a_gallery_of_one_image(): void {
 		$this->require_dynamic_gallery();
 		$this->act_as_agent();
 		$page = $this->admin_post( array( 'post_content' => self::GALLERY ) );
@@ -144,6 +150,31 @@ final class GetRenderedGalleryStoredRowTest extends MediaToolTestCase {
 
 		$inside = $this->statements_in_the_gallery_check( fn() => $this->html_of( $page ) );
 
-		$this->assertSame( 2, $inside, 'The gallery check runs the refresh read and the confirmed row read for one gallery.' );
+		$this->assertSame( 6, $inside, 'The gallery check runs two statements for the post, one for the list of images, two to prime the image, and one batch read of the rows.' );
+	}
+
+	/**
+	 * The gallery check forgets the images without firing clean_post_cache() for them: the only post cleaned is the gallery's own, by the
+	 * refresh that dynamic_gallery_refused() makes before the check. Two images are listed, so a per-image clean would show.
+	 */
+	public function test_the_gallery_check_fires_clean_post_cache_only_for_the_gallery_post(): void {
+		$this->require_dynamic_gallery();
+		$this->act_as_agent();
+		$page = $this->admin_post( array( 'post_content' => self::GALLERY ) );
+		$this->image( $page );
+		$this->image( $page );
+
+		$cleaned  = array();
+		$listener = static function ( $post_id ) use ( &$cleaned ): void {
+			$cleaned[] = (int) $post_id;
+		};
+		add_action( 'clean_post_cache', $listener );
+		try {
+			$this->html_of( $page );
+		} finally {
+			remove_action( 'clean_post_cache', $listener );
+		}
+
+		$this->assertSame( array( $page ), array_values( array_unique( $cleaned ) ), 'Only the gallery\'s own post is cleaned.' );
 	}
 }

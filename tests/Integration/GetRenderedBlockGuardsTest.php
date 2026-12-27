@@ -3892,7 +3892,9 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * Control for the test above: a dynamic gallery with core/attached-media on the rendered post reaches its callback once.
+	 * Control for the test above: a dynamic gallery with core/attached-media on the rendered post reaches its callback once. Where this
+	 * WordPress version has no block_core_gallery_resolve_dynamic_source() (WordPress 6.9 has none), Steadhand cannot work out which images
+	 * core would print, so the gallery is refused on purpose: the callback is not reached and its marker is not printed.
 	 */
 	public function test_a_dynamic_gallery_with_the_attached_media_source_on_the_rendered_post_reaches_its_callback(): void {
 		$this->require_block( 'core/gallery' );
@@ -3914,8 +3916,14 @@ final class GetRenderedBlockGuardsTest extends MediaToolTestCase {
 			$type->render_callback = $saved;
 		}
 
-		$this->assertSame( 1, $calls, 'A core/attached-media gallery on the rendered post must reach its callback once.' );
-		$this->assertStringContainsString( 'GALLERY-CALLBACK-MARKER-7731', $html );
+		if ( function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			$this->assertSame( 1, $calls, 'A core/attached-media gallery on the rendered post must reach its callback once.' );
+			$this->assertStringContainsString( 'GALLERY-CALLBACK-MARKER-7731', $html );
+			return;
+		}
+
+		$this->assertSame( 0, $calls, 'Without block_core_gallery_resolve_dynamic_source() the gallery is refused, so it must not reach its callback.' );
+		$this->assertStringNotContainsString( 'GALLERY-CALLBACK-MARKER-7731', $html, 'The refused gallery prints no marker.' );
 	}
 
 	/**

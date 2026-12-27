@@ -64,6 +64,9 @@ final class PostReadWrongRowTest extends MediaToolTestCase {
 	 * for $x, so the rows of that previous query are $y's, and the blanked read returns the first of them. Setting the row inside the
 	 * filter keeps it the last query before the blanked read, even when a pipeline call runs other queries first.
 	 *
+	 * Inside a Steadhand call the pipeline's query guard clears those leftover rows (Pipeline::with_query_guard()), so there the blanked
+	 * read returns no post. Outside a call it returns $y's row, as assert_get_post_returns_row_of() shows.
+	 *
 	 * @param int $x The post whose read is blanked.
 	 * @param int $y The post whose row the blanked read returns.
 	 */
