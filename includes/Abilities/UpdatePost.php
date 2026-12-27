@@ -572,6 +572,19 @@ final class UpdatePost extends Ability {
 			}
 		}
 
+		// A save another plugin raised to a live status during the write. Edit-blocks reaches this through its inner update, so it is
+		// reported there too. Nothing is read for it: the status before the write and the status after are both rows already read.
+		if ( $changed && $before instanceof \WP_Post ) {
+			$warning = PostFields::raised_status_warning(
+				(string) $before->post_status,
+				(string) $post->post_status,
+				isset( $input['status'] ) ? (string) $input['status'] : null
+			);
+			if ( null !== $warning ) {
+				$warnings[] = $warning;
+			}
+		}
+
 		if ( isset( $input['slug'] ) ) {
 			$warning = PostFields::slug_warning( (string) $post->post_name, (string) $input['slug'] );
 			if ( null !== $warning ) {

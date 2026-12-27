@@ -80,6 +80,7 @@ final class Roles {
 				// Application passwords go only when the agent role is the user's sole role. A user who also
 				// holds another role (say, an administrator) is a person, and keeps their own passwords.
 				if ( array( self::ROLE ) === array_values( (array) $user->roles ) ) {
+					self::forget_cached_passwords( $user_id );
 					\WP_Application_Passwords::delete_all_application_passwords( $user_id );
 				}
 				$user->remove_role( self::ROLE );
@@ -158,12 +159,25 @@ final class Roles {
 	private static function revoke_stored_passwords( int $user_id ): void {
 		global $wpdb;
 
+		self::forget_cached_passwords( $user_id );
 		\WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
 		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:uninstall_passwords */ meta_id FROM $wpdb->usermeta WHERE user_id = %d AND meta_key = %s", $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is prepared here; the table is core's.
 		if ( null === $rows || array() !== $rows ) {
 			delete_user_meta( $user_id, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS );
 		}
+	}
+
+	/**
+	 * Drops the cached copy of a user's meta before core deletes the Application Passwords through it. Core's delete reads the list from the
+	 * cache and writes the rest back, so a stale entry that still holds a removed password would be written back. wp_cache_delete() is not
+	 * held back by wp_suspend_cache_invalidation().
+	 *
+	 * @param int $user_id The user ID.
+	 * @return void
+	 */
+	private static function forget_cached_passwords( int $user_id ): void {
+		wp_cache_delete( $user_id, 'user_meta' );
 	}
 
 	/**

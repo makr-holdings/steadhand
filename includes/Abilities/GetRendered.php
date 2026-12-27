@@ -1015,6 +1015,8 @@ final class GetRendered extends Ability {
 	 * - the post ID core would read is not an integer or a string of digits, is below 1, or is a post the agent may not
 	 *   read (PostReader::readable_post()). The ID is worked out as core does: the postId context, or get_the_ID(). A value
 	 *   that is not numeric makes core drop its post_parent filter and list up to 100 images from the whole site, so it is refused.
+	 *   The post is made fresh first (FreshPost::refresh(), as navigation_post_is_unreadable() does), and a post that cannot be made
+	 *   fresh, because the cache invalidation is suspended, refuses the gallery.
 	 *   The source is compared strictly: core's own switch compares loosely, and a source of true would match it.
 	 *
 	 * @param \WP_Block $block Block being rendered.
@@ -1035,8 +1037,17 @@ final class GetRendered extends Ability {
 		}
 
 		$post_id = (int) $post_id;
+		if ( $post_id < 1 ) {
+			return true;
+		}
 
-		return $post_id < 1 || null === PostReader::readable_post( $post_id );
+		// The same order as navigation_post_is_unreadable(): the post is made fresh, then read. A post that cannot be made fresh (invalidation
+		// suspended) refuses the gallery.
+		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+			return true;
+		}
+
+		return null === PostReader::readable_post( $post_id );
 	}
 
 	/**
