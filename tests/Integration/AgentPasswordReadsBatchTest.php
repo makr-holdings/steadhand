@@ -855,13 +855,13 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Batch 5, item 1: the object cache holds the user's list with a password that the table no longer has, and the stored row holds only a
-	 * UUID-less item. The repair must not write the removed password back: after it, the row holds only the stored item, with a UUID.
+	 * An agent whose stored row holds one UUID-less password, while the object cache still holds a second password, already removed
+	 * from the table. Returns the agent and the cache's copy of the removed item is left in place.
+	 *
+	 * @return int The user ID.
 	 */
-	public function test_the_repair_does_not_write_back_a_password_removed_behind_a_stale_cache(): void {
-		global $wpdb;
-
-		$agent     = $this->agent( 1 );
+	private function agent_with_a_uuid_less_password_and_a_removed_one_behind_the_cache(): int {
+		$agent     = $this->agent( 0 );
 		$uuid_less = array(
 			'name'      => 'No UUID',
 			'password'  => 'hash-not-printed',
@@ -881,16 +881,48 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 		$this->assertCount( 2, (array) get_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, true ), 'The fixture: the cache holds both passwords.' );
 
 		// The table is changed directly, so the object cache still holds the removed password.
+		$this->write_stored_row( $agent, array( $uuid_less ) );
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: the stored item has no UUID.' );
+
+		return $agent;
+	}
+
+	/**
+	 * Writes the stored Application Passwords row directly, so the object cache is left as it was.
+	 *
+	 * @param int   $agent The user ID.
+	 * @param array $items The list to store.
+	 */
+	private function write_stored_row( int $agent, array $items ): void {
+		global $wpdb;
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: the stored row changes behind the cache.
 		$wpdb->update(
 			$wpdb->usermeta,
-			array( 'meta_value' => maybe_serialize( array( $uuid_less ) ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Test fixture.
+			array( 'meta_value' => maybe_serialize( $items ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Test fixture.
 			array(
 				'user_id'  => $agent,
 				'meta_key' => \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Test fixture.
 			)
 		);
-		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: the stored item has no UUID.' );
+	}
+
+	/**
+	 * The names of the passwords in the stored row, read from the database.
+	 *
+	 * @param int $agent The user ID.
+	 * @return string[]
+	 */
+	private function stored_names( int $agent ): array {
+		return array_values( array_map( static fn( $item ): string => (string) ( $item['name'] ?? '' ), (array) $this->stored_value( $agent ) ) );
+	}
+
+	/**
+	 * Batch 5, item 1: the object cache holds the user's list with a password that the table no longer has, and the stored row holds only a
+	 * UUID-less item. The repair must not write the removed password back: after it, the row holds only the stored item, with a UUID.
+	 */
+	public function test_the_repair_does_not_write_back_a_password_removed_behind_a_stale_cache(): void {
+		$agent = $this->agent_with_a_uuid_less_password_and_a_removed_one_behind_the_cache();
 
 		$this->handler->repair_uuid_less_passwords( $agent );
 
@@ -901,12 +933,11 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 	}
 
 	/**
-	 * Batch 5, item 1: while the cache invalidation is suspended the user's cache entry cannot be deleted, so core's reader is not called
-	 * and the UUID-less item is not given a UUID.
+	 * Batch 5, item 1: while the cache invalidation is suspended the stale entry is still dropped, so the repair reads the stored row and
+	 * writes only the stored item, with a UUID. The removed password is not written back.
 	 */
-	public function test_the_repair_writes_nothing_while_the_cache_invalidation_is_suspended(): void {
-		$agent = $this->agent_with_a_uuid_less_password();
-		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: the item has no UUID.' );
+	public function test_the_repair_drops_a_stale_entry_and_writes_only_the_stored_item_while_the_cache_invalidation_is_suspended(): void {
+		$agent = $this->agent_with_a_uuid_less_password_and_a_removed_one_behind_the_cache();
 
 		wp_suspend_cache_invalidation( true );
 		try {
@@ -915,7 +946,46 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 			wp_suspend_cache_invalidation( false );
 		}
 
-		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'Nothing is written while the invalidation is suspended.' );
-		$this->assertCount( 2, (array) $this->stored_value( $agent ), 'Both passwords are still stored.' );
+		$this->assertSame( array( 'No UUID' ), $this->stored_names( $agent ), 'Only the stored item is written; the removed password is not.' );
+		$this->assertMatchesRegularExpression( AgentsHandler::UUID_PATTERN, (string) $this->uuid_of_the_uuid_less_item( $agent ), 'The stored item now has a UUID.' );
+	}
+
+	/**
+	 * Batch 5, item 2: the stored row holds Keep and Target, while the object cache also holds Removed. Revoking Target must leave Keep only.
+	 */
+	public function test_revoking_a_password_does_not_write_back_one_removed_behind_a_stale_cache(): void {
+		$agent = $this->agent( 0 );
+		$uuids = array();
+		foreach ( array( 'Keep', 'Target', 'Removed' ) as $name ) {
+			list( , $item ) = \WP_Application_Passwords::create_new_application_password( $agent, array( 'name' => $name ) );
+			$uuids[ $name ] = $item['uuid'];
+		}
+		$this->write_stored_row( $agent, array_values( array_filter( (array) get_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, true ), static fn( $item ): bool => 'Removed' !== $item['name'] ) ) );
+		$this->assertSame( array( 'Keep', 'Target' ), $this->stored_names( $agent ), 'The fixture: the table lacks Removed, the cache holds it.' );
+
+		$this->as_admin();
+		$result = $this->handler->revoke( $this->nonce( AgentsHandler::ACTION_REVOKE, $agent ), $agent, $uuids['Target'] );
+
+		$this->assertSame( 'password_revoked', $result['code'], 'The revoke succeeds.' );
+		$this->assertSame( array( 'Keep' ), $this->stored_names( $agent ), 'Only Keep is stored: neither Target nor Removed is written back.' );
+	}
+
+	/**
+	 * Batch 5, item 2: the stored row holds Keep and Target, while the object cache also holds Removed. Adding a password must leave
+	 * Keep, Target and the new one, and not Removed.
+	 */
+	public function test_adding_a_password_does_not_write_back_one_removed_behind_a_stale_cache(): void {
+		$agent = $this->agent( 0 );
+		foreach ( array( 'Keep', 'Target', 'Removed' ) as $name ) {
+			\WP_Application_Passwords::create_new_application_password( $agent, array( 'name' => $name ) );
+		}
+		$this->write_stored_row( $agent, array_values( array_filter( (array) get_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, true ), static fn( $item ): bool => 'Removed' !== $item['name'] ) ) );
+		$this->assertSame( array( 'Keep', 'Target' ), $this->stored_names( $agent ), 'The fixture: the table lacks Removed, the cache holds it.' );
+
+		$this->as_admin();
+		$result = $this->handler->add_password( $this->nonce( AgentsHandler::ACTION_ADD_PASSWORD, $agent ), $agent, 'New' );
+
+		$this->assertSame( 'password_added', $result['code'], 'The add succeeds.' );
+		$this->assertSame( array( 'Keep', 'Target', 'New' ), $this->stored_names( $agent ), 'The stored row is Keep, Target and New; Removed is not written back.' );
 	}
 }

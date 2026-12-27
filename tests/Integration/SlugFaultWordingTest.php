@@ -18,8 +18,9 @@ namespace Steadhand\Tests\Integration;
 use Steadhand\Pipeline\PostWriter;
 
 /**
- * The wording of the slug fault message (PostWriter::slug_fault_error()), for each fault kind. A message names a slug only when the
- * stored slug is known and not empty. A kept slug is described as the one the post already had only when the stored slug is that slug.
+ * The wording of the slug fault message (PostWriter::slug_fault_error()), for each fault kind. A message never quotes an empty slug, and
+ * names no slug when the row cannot be read. A kept slug is described as the one the post already had only when the stored slug is that
+ * slug; a stored slug that differs, or an empty one, is said to have changed after the save.
  * Each case calls the writer's own message builder, with a real row where the row matters.
  */
 final class SlugFaultWordingTest extends PostWriteTestCase {
@@ -62,7 +63,7 @@ final class SlugFaultWordingTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * A kept slug that the stored row no longer has is not described as the one the post already had: the stored slug is named neutrally.
+	 * A kept slug that the stored row no longer has keeps its own wording, and the stored slug is named as the one the post has now.
 	 */
 	public function test_a_kept_slug_that_differs_from_the_stored_slug_names_the_stored_slug_neutrally(): void {
 		$post    = $this->admin_post(
@@ -79,13 +80,13 @@ final class SlugFaultWordingTest extends PostWriteTestCase {
 			)
 		);
 
-		$this->assertStringContainsString( 'The post\'s slug is now "now-this".', $message );
-		$this->assertStringNotContainsString( 'already had', $message );
-		$this->assertStringNotContainsString( '"keep-me"', $message );
+		$this->assertStringContainsString( 'kept the slug "keep-me" the post already had', $message );
+		$this->assertStringContainsString( 'The post now has the slug "now-this", so something changed the slug after Steadhand kept it.', $message );
+		$this->assertStringNotContainsString( '""', $message );
 	}
 
 	/**
-	 * A kept slug whose stored row has an empty slug names no slug, and says the post has none.
+	 * A kept slug whose stored row has an empty slug keeps its own wording, and says the post now has no slug.
 	 */
 	public function test_a_kept_slug_with_an_empty_stored_slug_names_no_slug(): void {
 		$post = $this->admin_post(
@@ -104,9 +105,56 @@ final class SlugFaultWordingTest extends PostWriteTestCase {
 			)
 		);
 
-		$this->assertStringContainsString( 'The post has no slug now.', $message );
+		$this->assertStringContainsString( 'kept the slug "keep-me" the post already had', $message );
+		$this->assertStringContainsString( 'The post now has no slug, so something changed the slug after Steadhand kept it.', $message );
 		$this->assertStringNotContainsString( '""', $message );
-		$this->assertStringNotContainsString( 'already had', $message );
+	}
+
+	/**
+	 * A kept fault that holds no slug names none in quotes: the message says the post kept its existing slug.
+	 */
+	public function test_a_kept_fault_with_no_kept_slug_names_no_slug(): void {
+		$post    = $this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'stored-now',
+			)
+		);
+		$message = $this->message_for(
+			$post,
+			array(
+				'kind' => 'kept',
+				'set'  => '',
+			)
+		);
+
+		$this->assertStringContainsString( 'so it kept the post\'s existing slug.', $message );
+		$this->assertStringNotContainsString( '""', $message );
+		$this->assertStringNotContainsString( '"stored-now"', $message );
+	}
+
+	/**
+	 * The unreachable case of a checked fault with no set slug and an empty stored slug prints no empty quoted slug.
+	 */
+	public function test_a_checked_fault_with_no_slug_on_either_side_names_no_empty_slug(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'something',
+			)
+		);
+		$this->set_stored_slug( $post, '' );
+
+		$message = $this->message_for(
+			$post,
+			array(
+				'kind' => 'checked',
+				'set'  => '',
+			)
+		);
+
+		$this->assertStringContainsString( 'The post now has no slug.', $message );
+		$this->assertStringNotContainsString( '""', $message );
 	}
 
 	/**

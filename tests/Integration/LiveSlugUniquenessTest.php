@@ -2026,6 +2026,44 @@ final class LiveSlugUniquenessTest extends TrashTestCase {
 	}
 
 	/**
+	 * A kept fault: every read of the checked slug is blanked during the write, so the guard cannot verify that slug and keeps the live post's
+	 * own slug. The message quotes the kept slug and says the post already had it; that is the post's slug now.
+	 */
+	public function test_a_kept_fallback_says_the_slug_the_post_already_had(): void {
+		$this->live( 'dupe-target' );
+		$mine = $this->live( 'my-own-slug' );
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$faults = 0;
+		$this->blank_when(
+			static function ( string $query ) use ( $mine ): bool {
+				return str_contains( $query, 'dupe-target' ) && self::on_stack( 'wp_insert_post' );
+			},
+			$faults
+		);
+		try {
+			$result = $this->tool_result(
+				self::UPDATE_TOOL,
+				array(
+					'id'   => $mine,
+					'slug' => 'dupe-target',
+				)
+			);
+		} finally {
+			$this->stop_blanking();
+		}
+
+		$this->assertGreaterThan( 0, $faults, 'The reads of the checked slug were blanked during the write.' );
+		$this->assertSame( 'my-own-slug', $this->state_of( $mine )['slug'], 'The guard keeps the post\'s own slug.' );
+		$this->assertSame( self::PARTIAL, $this->refusal_code( $result ) );
+		$this->assertStringContainsString( 'kept the slug "my-own-slug" the post already had', $this->refusal_text( $result ), 'The kept slug is quoted and named as the one the post already had.' );
+	}
+
+	/**
 	 * A restore whose slug fault is reported as partial leaves no fault behind: a healthy update of the same post later in the same request
 	 * reports ok, with the slug it asked for.
 	 */

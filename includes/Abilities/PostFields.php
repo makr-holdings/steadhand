@@ -244,8 +244,9 @@ final class PostFields {
 	 * The warning for a save that another plugin raised to a live status while it was being saved, or null when it was not. The save began
 	 * at a draft-like status ($before), WordPress stored a live one ($stored), and the call did not ask for a live status ($requested: the
 	 * status it sent, or the one it asked for when it created the post, or null when it sent none). The save is not a live save of the
-	 * call's own, so the status it has now is named, and the wording holds for future and private as well as publish. Reads nothing: the
-	 * three statuses are the ones the write path already has.
+	 * call's own, so the status it has now is named. Any live status gets the warning, including one a plugin registers. The sentence says
+	 * the post may be seen on this site only for publish, future and private, and for a registered status whose object is public or
+	 * private; any other status gets a sentence that asks the agent to check what the status means. Reads nothing but the status object.
 	 *
 	 * @param string      $before    The status the post had before the save, or the status a create asked for.
 	 * @param string      $stored    The status the post has after the save.
@@ -261,11 +262,36 @@ final class PostFields {
 			return null;
 		}
 
+		if ( self::status_may_be_seen( $stored ) ) {
+			return sprintf(
+				/* translators: %s: the status the post has now, e.g. publish. */
+				__( 'Another plugin on this site changed the status during the save: the post is now %s, which is not a draft and may be seen on this site.', 'steadhand' ),
+				$stored
+			);
+		}
+
 		return sprintf(
-			/* translators: %s: the status the post has now, e.g. publish. */
-			__( 'Another plugin on this site changed the status during the save: the post is now %s, which is not a draft and may be seen on this site.', 'steadhand' ),
+			/* translators: %s: the status the post has now, a live status a plugin registered, e.g. steadhand_unlisted. */
+			__( 'Another plugin on this site changed the status during the save: the post is now %s, not the draft status this call saved it with. Check what that status means on this site.', 'steadhand' ),
 			$stored
 		);
+	}
+
+	/**
+	 * Whether a live status can be seen on the site: publish, future and private, and a status a plugin registered whose object is public
+	 * or private. Any other registered status is not said to be seen, because the object does not say so. Reads the status object only.
+	 *
+	 * @param string $status The status.
+	 * @return bool
+	 */
+	private static function status_may_be_seen( string $status ): bool {
+		if ( in_array( $status, array( 'publish', 'future', 'private' ), true ) ) {
+			return true;
+		}
+
+		$object = get_post_status_object( $status );
+
+		return null !== $object && ( ! empty( $object->public ) || ! empty( $object->private ) );
 	}
 
 	/**

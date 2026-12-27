@@ -28,6 +28,7 @@ final class RaisedStatusWarningTest extends TrashTestCase {
 	private const EDIT_TOOL   = 'steadhand-edit-blocks';
 	private const CREATE_TOOL = 'steadhand-create-post';
 	private const MARKER      = 'Another plugin on this site changed the status during the save';
+	private const HIDDEN      = 'steadhand_unlisted';
 
 	/**
 	 * Content with two paragraphs, for the edit-blocks calls.
@@ -82,6 +83,13 @@ final class RaisedStatusWarningTest extends TrashTestCase {
 	 */
 	private function raised_warnings( array $warnings ): array {
 		return array_values( array_filter( $warnings, static fn( string $warning ): bool => str_contains( $warning, self::MARKER ) ) );
+	}
+
+	protected function tearDown(): void {
+		// WordPress has no unregister_post_status(); the registry is a global array, so the status the test registers is removed here.
+		unset( $GLOBALS['wp_post_statuses'][ self::HIDDEN ] ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Core has no unregister function for statuses.
+
+		parent::tearDown();
 	}
 
 	/**
@@ -235,8 +243,8 @@ final class RaisedStatusWarningTest extends TrashTestCase {
 	}
 
 	/**
-	 * A call that asks for publish itself, and gets it: no warning, although the save was raised from the status it asked for. The
-	 * status it asked for is live, so the call did not ask for a draft.
+	 * A call that asks for publish itself, and gets it: no warning. The save already holds publish when it reaches the filter, so no plugin
+	 * raises it here, and the call asked for a live status, so it did not ask for a draft.
 	 */
 	public function test_an_update_that_asks_for_publish_gives_no_such_warning(): void {
 		$draft = $this->draft();
@@ -273,6 +281,41 @@ final class RaisedStatusWarningTest extends TrashTestCase {
 
 		$this->assertSame( 'publish', $out['status'] );
 		$this->assertSame( array(), $this->raised_warnings( $out['warnings'] ) );
+	}
+
+	/**
+	 * A raise to a live status a plugin registers as not public and not private: the warning still names the status, and says the status
+	 * may not be seen on the site, rather than that the post may be seen.
+	 */
+	public function test_a_raise_to_a_registered_status_that_is_not_public_says_to_check_what_it_means(): void {
+		register_post_status(
+			self::HIDDEN,
+			array(
+				'public'  => false,
+				'private' => false,
+			)
+		);
+
+		$draft = $this->draft();
+		$this->agent();
+		$this->raise( 'draft', self::HIDDEN );
+
+		$out = $this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $draft,
+				'title' => 'Raised hidden',
+			)
+		);
+
+		$this->assertSame( self::HIDDEN, $out['status'], 'The post is stored at the raised status.' );
+		$found = $this->raised_warnings( $out['warnings'] );
+		$this->assertCount( 1, $found, 'One warning says another plugin changed the status.' );
+		$this->assertSame(
+			'Another plugin on this site changed the status during the save: the post is now ' . self::HIDDEN . ', not the draft status this call saved it with. Check what that status means on this site.',
+			$found[0]
+		);
+		$this->assertStringNotContainsString( 'may be seen', $found[0] );
 	}
 
 	/**

@@ -98,7 +98,8 @@ final class PostWriter {
 	/**
 	 * The slug faults the guard recorded during a write, keyed by slug_fault_key(), until the writer takes them. Each holds the kind:
 	 * 'checked' (the slug verified before the write was set), 'kept' (the post's stored slug was kept) or 'draft' (the post was held to
-	 * draft), and for 'checked' the slug the guard set, which the message compares with the stored slug.
+	 * draft). For 'checked' and 'kept', set is the slug the guard set or kept, which the message compares with the stored slug; for 'draft'
+	 * it is empty.
 	 *
 	 * @var array<string, array{kind: string, set: string}>
 	 */
@@ -2828,7 +2829,7 @@ final class PostWriter {
 	 *
 	 * @param int         $target_id The post's ID, or 0 for an insert.
 	 * @param string|null $token     The save's token, for an insert.
-	 * @return array{kind: string, set: string}|null The kind ('checked', 'kept' or 'draft') and, for 'checked', the slug the guard set; or null.
+	 * @return array{kind: string, set: string}|null The kind ('checked', 'kept' or 'draft') and, for 'checked' and 'kept', the slug the guard set or kept; or null.
 	 */
 	private static function take_slug_fault( int $target_id, ?string $token ): ?array {
 		$key   = self::slug_fault_key( $target_id, $token );
@@ -2854,8 +2855,8 @@ final class PostWriter {
 		$status = null === $post ? 'missing' : (string) $post->post_status;
 		$slug   = null === $post ? '' : (string) $post->post_name;
 
-		// Each message names a slug only when the slug is known and not empty. An unknown row, or an empty stored slug, gets a sentence
-		// without a quoted slug, so the message never reads as a slug that is really empty.
+		// A message never quotes an empty slug, and names no slug when the row cannot be read. A stored slug that is empty gets a sentence
+		// without a quoted slug.
 		if ( null === $post ) {
 			// The row could not be read after the save, so no slug is named.
 			$message = sprintf(
@@ -2895,26 +2896,13 @@ final class PostWriter {
 				$fault['set'],
 				$slug
 			);
-		} elseif ( 'kept' === $kind && ( '' === $slug || $slug !== $fault['set'] ) ) {
-			// The kept slug is described as the post's slug now, not as the one it already had, when the stored slug differs from it.
-			$message = '' === $slug
-				? sprintf(
-					/* translators: %d: the post's ID. */
-					__( 'Steadhand could not check the slug WordPress gave the post with ID %d, so it kept the post\'s existing slug. The post has no slug now. Check the post before you continue.', 'steadhand' ),
-					$post_id
-				)
-				: sprintf(
-					/* translators: 1: the post's ID. 2: the slug the post has now. */
-					__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the post\'s existing slug. The post\'s slug is now "%2$s". Check the post before you continue.', 'steadhand' ),
-					$post_id,
-					$slug
-				);
 		} elseif ( 'kept' === $kind ) {
+			$message = self::kept_slug_message( $post_id, $slug, (string) $fault['set'] );
+		} elseif ( '' === $slug ) {
 			$message = sprintf(
-				/* translators: 1: the post's ID. 2: the slug the post keeps. */
-				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the slug "%2$s" the post already had. Check the post before you continue.', 'steadhand' ),
-				$post_id,
-				$slug
+				/* translators: %d: the post's ID. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %d, so it stored the slug it had checked before the save. The post now has no slug. Check the post before you continue.', 'steadhand' ),
+				$post_id
 			);
 		} else {
 			$message = sprintf(
@@ -2940,6 +2928,51 @@ final class PostWriter {
 				'status' => 500,
 				'post'   => $post_id,
 			)
+		);
+	}
+
+	/**
+	 * The message for a kept slug fault. The kept slug is the fault's set; the slug is the post's stored slug now. The message quotes the
+	 * kept slug only when it is not empty, and says the post has no slug, or another one, as a change made after the save.
+	 *
+	 * @param int    $post_id The post's ID.
+	 * @param string $slug    The post's stored slug now, or '' when it has none.
+	 * @param string $kept    The slug the guard kept, or '' when the fault does not hold one.
+	 * @return string
+	 */
+	private static function kept_slug_message( int $post_id, string $slug, string $kept ): string {
+		if ( '' === $kept ) {
+			return sprintf(
+				/* translators: %d: the post's ID. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %d, so it kept the post\'s existing slug. Check the post before you continue.', 'steadhand' ),
+				$post_id
+			);
+		}
+
+		if ( '' === $slug ) {
+			return sprintf(
+				/* translators: 1: the post's ID. 2: the slug the post kept. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the slug "%2$s" the post already had. The post now has no slug, so something changed the slug after Steadhand kept it. Check the post before you continue.', 'steadhand' ),
+				$post_id,
+				$kept
+			);
+		}
+
+		if ( $slug !== $kept ) {
+			return sprintf(
+				/* translators: 1: the post's ID. 2: the slug the post kept. 3: the slug the post has now. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the slug "%2$s" the post already had. The post now has the slug "%3$s", so something changed the slug after Steadhand kept it. Check the post before you continue.', 'steadhand' ),
+				$post_id,
+				$kept,
+				$slug
+			);
+		}
+
+		return sprintf(
+			/* translators: 1: the post's ID. 2: the slug the post keeps. */
+			__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the slug "%2$s" the post already had. Check the post before you continue.', 'steadhand' ),
+			$post_id,
+			$slug
 		);
 	}
 

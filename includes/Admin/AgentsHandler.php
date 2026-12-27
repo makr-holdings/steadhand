@@ -14,7 +14,6 @@ use Steadhand\Agents;
 use Steadhand\Capabilities;
 use Steadhand\IpAllowlist;
 use Steadhand\Log\CheckedRead;
-use Steadhand\Pipeline\FreshPost;
 use Steadhand\Roles;
 
 defined( 'ABSPATH' ) || exit;
@@ -349,6 +348,7 @@ final class AgentsHandler {
 			return $this->refuse( $user_id, 'create_failed', $username );
 		}
 
+		$this->forget_cached_passwords( $user_id );
 		$created = \WP_Application_Passwords::create_new_application_password( $user_id, array( 'name' => $label ) );
 		if ( is_wp_error( $created ) ) {
 			return $this->refuse( $user_id, 'password_failed', $username );
@@ -469,6 +469,7 @@ final class AgentsHandler {
 		add_action( 'wp_create_application_password', $capture, PHP_INT_MIN, 2 );
 
 		try {
+			$this->forget_cached_passwords( $user_id );
 			$created = \WP_Application_Passwords::create_new_application_password( $user_id, array( 'name' => $label ) );
 		} catch ( \Throwable ) {
 			return '' === $saved_uuid
@@ -1343,9 +1344,9 @@ final class AgentsHandler {
 	 * so a repaired row is written by core, as it is for core's own screens.
 	 *
 	 * Core's reader gets the user's meta through the object cache, and writes back the whole list it read. So the user's meta cache entry is
-	 * deleted first, and the reader then reads the stored row: a stale entry that still holds a password already removed would otherwise be
-	 * written back. While the cache invalidation is suspended (FreshPost::suspended()) the entry cannot be deleted, so core's reader is not
-	 * called at all, and the row is left as it is.
+	 * dropped first (forget_cached_passwords()), and the reader then reads the stored row: a stale entry that still holds a password already
+	 * removed would otherwise be written back. wp_cache_delete() is not held back by wp_suspend_cache_invalidation(), so this runs even while
+	 * the invalidation is suspended.
 	 *
 	 * @param int $user_id The user ID.
 	 */
@@ -1357,11 +1358,7 @@ final class AgentsHandler {
 
 		foreach ( $passwords as $password ) {
 			if ( ! is_string( $password['uuid'] ?? null ) ) {
-				if ( FreshPost::suspended() ) {
-					return;
-				}
-
-				wp_cache_delete( $user_id, 'user_meta' );
+				$this->forget_cached_passwords( $user_id );
 				\WP_Application_Passwords::get_user_application_passwords( $user_id );
 
 				return;
@@ -1532,6 +1529,7 @@ final class AgentsHandler {
 			}
 		}
 
+		$this->forget_cached_passwords( $user_id );
 		$deleted = \WP_Application_Passwords::delete_all_application_passwords( $user_id );
 
 		// Core's delete works through a list of passwords. A stored value that is not a list is not revoked by it, so the row is deleted
@@ -1576,7 +1574,20 @@ final class AgentsHandler {
 	 * @return bool True when core reports the password deleted.
 	 */
 	private function revoke_one( int $user_id, string $uuid ): bool {
+		$this->forget_cached_passwords( $user_id );
+
 		return self::quietly( static fn(): bool => true === \WP_Application_Passwords::delete_application_password( $user_id, $uuid ) );
+	}
+
+	/**
+	 * Drops the cached copy of a user's meta before a core Application Passwords call that reads the list through the cache and writes the
+	 * whole list back (create, delete, delete all, update, and the UUID repair's read). A stale cache entry that still holds a password
+	 * already removed would otherwise be written back to the row. wp_cache_delete() is not held back by wp_suspend_cache_invalidation().
+	 *
+	 * @param int $user_id The user ID.
+	 */
+	private function forget_cached_passwords( int $user_id ): void {
+		wp_cache_delete( $user_id, 'user_meta' );
 	}
 
 	/**
