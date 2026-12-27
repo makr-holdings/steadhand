@@ -131,7 +131,7 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 
 = 0.5.10 =
 * Security: get-rendered confirms each image of a dynamic gallery against its whole stored row, caption included, and omits a gallery with an image that cannot be confirmed. Before, an image or caption was printed from the object cache. On WordPress 6.9, which has no dynamic gallery, a gallery marked as dynamic is omitted.
-* Security: inside a Steadhand call, a database read that a filter blanks no longer returns the rows of an earlier statement. Before, that could make WordPress's slug loop run without end, or store a trash marker as a post's slug.
+* Security: inside a Steadhand call, a database read that a filter blanks no longer returns the rows of an earlier statement. Before, that could make WordPress's slug loop run without end, or store a trash marker as a post's slug. Known limits are in CHANGELOG.md.
 * Security: the post meta and comment capabilities are refused for an agent inside a Steadhand call when the post or comment they name cannot be read.
 
 = 0.5.9 =
