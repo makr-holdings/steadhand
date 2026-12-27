@@ -165,6 +165,25 @@ add_filter(
 
 This filter is public API. The [stability policy](#stability-policy) above applies. Any new parameter will go at the end.
 
+### `steadhand_log_failed_reads`
+
+Turns off the line that a failed checked read writes to the PHP error log. It is applied in `Steadhand\Log\CheckedRead` on a failure path only: a clean read never calls it.
+
+- **Since:** Unreleased.
+- **Type:** filter.
+- **Parameter:** `$log` (`bool`). The default is `true`.
+- **Return:** `bool`. Only exactly `false` turns the line off. Any other value, such as `0`, `null` or `'no'`, leaves it on.
+- **If a callback throws:** the value counts as `true`, so the line is written, and the read still returns `null`. An exception stops the callbacks on this filter that come after the one that threw.
+- **What it does not do:** it does not change the read. The read returns `null` whatever this filter returns, and the line never holds SQL, the database's error text, data or the table prefix. The line's text and the limit of one line per reason and caller per request are fixed.
+
+The line, for example, is `Steadhand: a database read did not complete (not run) in Steadhand\Log\Foo::bar. The call was refused.` This example switches it off:
+
+```php
+add_filter( 'steadhand_log_failed_reads', '__return_false' );
+```
+
+This filter is public API. The [stability policy](#stability-policy) above applies. Any new parameter will go at the end.
+
 ### `steadhand_log_retention_days`
 
 Sets how many days change-log entries are kept. It is applied in `Steadhand\Log\DbLogger` when pruning runs.

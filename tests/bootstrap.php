@@ -37,6 +37,18 @@ require $steadhand_tests_dir . '/includes/bootstrap.php';
 \Steadhand\Roles::install();
 \Steadhand\Log\Schema::install();
 
+// A failed read writes one line to the PHP error log (CheckedRead). The fault tests make many failed reads, and in the CLI that line would
+// go to stderr and break PHPUnit's output. So the line is off here, unless a test turns it on with $GLOBALS['steadhand_test_log_failed_reads'],
+// as CheckedReadLogLineTest does. The filter's own default (true) is unchanged for production.
+$GLOBALS['steadhand_test_log_failed_reads'] = false;
+add_filter(
+	'steadhand_log_failed_reads',
+	static function ( $enabled ) {
+		return empty( $GLOBALS['steadhand_test_log_failed_reads'] ) ? false : $enabled;
+	},
+	1
+);
+
 // The WordPress test installer recreates the core tables on every run, but not Steadhand's own tables. A test that runs
 // real DDL commits the rows it wrote before that DDL, and an interrupted run can leave committed rows as well. Those rows
 // would reach this run and break its row counts, so both tables are emptied here, once per run. This runs outside any
