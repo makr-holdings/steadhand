@@ -175,8 +175,9 @@ Turns off the line that a failed checked read writes to the PHP error log. It is
 - **Return:** `bool`. Only exactly `false` turns the line off. Any other value, such as `0`, `null` or `'no'`, leaves it on.
 - **If a callback throws:** the value counts as `true`, so the line is written, and the read still returns `null`. An exception stops the callbacks on this filter that come after the one that threw.
 - **What it does not do:** it does not change the read. The read returns `null` whatever this filter returns, and the line never holds SQL, the database's error text, data or the table prefix. The line's text and the limit of one line per reason and caller per request are fixed.
+- **Callbacks should not read the database.** The callback runs in the middle of a failed read, while wpdb's errors are suppressed. A failed read made inside the callback returns `null`, is not logged, and does not call this filter again.
 
-The line, for example, is `Steadhand: a database read did not complete (not run) in Steadhand\Log\Foo::bar. The call was refused.` This example switches it off:
+The line, for example, is `Steadhand: a database read did not complete (not run) in Steadhand\Log\Foo::bar. The result was not used.` A closure is named `Steadhand\Log\Foo::{closure}`. This example switches it off:
 
 ```php
 add_filter( 'steadhand_log_failed_reads', '__return_false' );

@@ -13,6 +13,7 @@ namespace Steadhand\Tests\Integration;
 use ReflectionClass;
 use ReflectionProperty;
 use Steadhand\Log\CheckedRead;
+use Steadhand\Log\DbLogger;
 
 /**
  * The error log is pointed at a file for each test, so the lines written can be read back. The fault tests elsewhere have the line
@@ -34,6 +35,12 @@ final class CheckedReadLogLineTest extends TestCase {
 	 */
 	private const CALLER_ONE = 'Steadhand\Tests\Integration\CheckedReadLogLineTest::caller_one';
 	private const CALLER_TWO = 'Steadhand\Tests\Integration\CheckedReadLogLineTest::caller_two';
+
+	/**
+	 * The caller of a read made in a closure inside a test method, and of one made in a closure of DbLogger::page_of(), as the line names them.
+	 */
+	private const CLOSURE_IN_TEST = 'Steadhand\Tests\Integration\CheckedReadLogLineTest::{closure}';
+	private const CLOSURE_IN_LOG  = 'Steadhand\Log\DbLogger::{closure}';
 
 	/**
 	 * Log file that receives the error log for this test.
@@ -93,10 +100,21 @@ final class CheckedReadLogLineTest extends TestCase {
 	 * A clean read writes no line, and returns the rows it always returned.
 	 */
 	public function test_a_clean_read_writes_no_line(): void {
+		$filter_calls = 0;
+		$this->add_hook(
+			'steadhand_log_failed_reads',
+			static function ( $enabled ) use ( &$filter_calls ) {
+				++$filter_calls;
+				return $enabled;
+			},
+			20
+		);
+
 		$rows = CheckedRead::rows( 'SELECT 1 AS n' );
 
 		$this->assertSame( array( array( 'n' => '1' ) ), $rows );
 		$this->assertSame( array(), $this->log_lines() );
+		$this->assertSame( 0, $filter_calls, 'The filter is not called on a clean read.' );
 	}
 
 	/**
@@ -245,6 +263,63 @@ final class CheckedReadLogLineTest extends TestCase {
 	}
 
 	/**
+	 * A failed read made in a closure inside a test method names the closure as {closure} after the class, and never its own name.
+	 */
+	public function test_a_closure_caller_is_named_with_the_closure_marker(): void {
+		$read = function () {
+			return CheckedRead::rows( null );
+		};
+
+		$this->assertNull( $read() );
+
+		$this->assertSame( array( $this->expected( self::NO_STMT, self::CLOSURE_IN_TEST ) ), $this->log_lines() );
+	}
+
+	/**
+	 * Through production code: DbLogger::page_of() makes its count read inside a closure passed to quietly(). With that statement blanked,
+	 * the read fails, the log reports the change log as unavailable, and the line names DbLogger's closure.
+	 */
+	public function test_a_closure_read_in_the_change_log_names_dblogger_with_the_closure_marker(): void {
+		$this->blank_statements_with( 'steadhand:log_page_count' );
+
+		$result = ( new DbLogger() )->query( 1, array(), 1, 10 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'steadhand_log_unavailable', $result->get_error_code() );
+		$this->assertSame( array( $this->expected( self::NOT_RUN, self::CLOSURE_IN_LOG ) ), $this->log_lines() );
+	}
+
+	/**
+	 * A failed read made from the failed-read filter is not logged, and the filter is called exactly once for the outer failure. The
+	 * nested reads return null, with the same reason and caller as the outer one and with a different reason, and only the outer line is written.
+	 */
+	public function test_a_failed_read_made_inside_the_filter_is_not_logged_and_the_filter_runs_once(): void {
+		$this->blank_statements_with( 'STMTMARK_nested_4b7d' );
+
+		$calls  = 0;
+		$nested = array();
+		$this->add_hook(
+			'steadhand_log_failed_reads',
+			function ( $enabled ) use ( &$calls, &$nested ) {
+				++$calls;
+				if ( 1 === $calls ) {
+					$nested[] = $this->caller_one( null );
+					$nested[] = CheckedRead::rows( 'SELECT 1 /* STMTMARK_nested_4b7d */' );
+				}
+
+				return $enabled;
+			},
+			20
+		);
+
+		$this->assertNull( $this->caller_one( null ) );
+
+		$this->assertSame( 1, $calls, 'The filter runs once for the outer failure.' );
+		$this->assertSame( array( null, null ), $nested );
+		$this->assertSame( array( $this->expected( self::NO_STMT, self::CALLER_ONE ) ), $this->log_lines() );
+	}
+
+	/**
 	 * A read made from one method of this class.
 	 *
 	 * @param mixed $statement The statement.
@@ -271,7 +346,7 @@ final class CheckedReadLogLineTest extends TestCase {
 	 * @param string $caller The caller as the line names it.
 	 */
 	private function expected( string $reason, string $caller ): string {
-		return sprintf( 'Steadhand: a database read did not complete (%s) in %s. The call was refused.', $reason, $caller );
+		return sprintf( 'Steadhand: a database read did not complete (%s) in %s. The result was not used.', $reason, $caller );
 	}
 
 	/**

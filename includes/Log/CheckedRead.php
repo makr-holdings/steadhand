@@ -17,8 +17,8 @@ defined( 'ABSPATH' ) || exit;
  * rules, menus, the slug and the edit lock, among others), so a failed read is never taken for an empty or an unrelated result.
  *
  * The statement runs with wpdb's errors suppressed, so the database's own error text is never printed. A failed read gets one line in
- * the PHP error log, and the caller gets null and refuses. The line holds only fixed text, a reason category and the caller's class and
- * method. It never holds the statement, the database's error text, any data or the table prefix. See log_failure() and the filter
+ * the PHP error log, and the caller gets null. The line holds only fixed text, a reason category and the caller's class and method (a
+ * closure is named by the fixed text {closure}, never by its own name). It never holds the statement, the database's error text, any data or the table prefix. See log_failure() and the filter
  * steadhand_log_failed_reads.
  *
  * The check is needed because $wpdb->query() returns false on paths that set no error: a query filter that blanks the
@@ -32,20 +32,26 @@ defined( 'ABSPATH' ) || exit;
 final class CheckedRead {
 
 	/**
-	 * The line written for a failed read. Fixed text, one reason from REASONS, and the caller. Written in English on purpose: it is a log
-	 * line for the site's administrator, not interface text.
+	 * The line written for a failed read. Fixed text, one reason category, and the caller. Written in English on purpose: it is a log
+	 * line for the site's administrator, not interface text. The result is not used: some callers carry on, fall back or retry, so the
+	 * line does not say that the call was refused.
 	 */
-	private const LINE = 'Steadhand: a database read did not complete (%1$s) in %2$s. The call was refused.';
+	private const LINE = 'Steadhand: a database read did not complete (%1$s) in %2$s. The result was not used.';
+
+	/**
+	 * The fixed method name written for a closure. A closure's own name is never written.
+	 */
+	private const CLOSURE = '{closure}';
 
 	/**
 	 * A class name with its namespace, as debug_backtrace() gives it. Anything else (an anonymous class, whose name holds a file path) fails it.
 	 */
-	private const CALLER_CLASS = '~^[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$~';
+	private const CALLER_CLASS = '~^[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*\z~';
 
 	/**
-	 * A method name as debug_backtrace() gives it, or the name of a closure.
+	 * A method or plain function name as debug_backtrace() gives it. A closure's name does not match this; see caller_name().
 	 */
-	private const CALLER_FUNCTION = '~^(?:[A-Za-z_][A-Za-z0-9_]*|\{closure\})$~';
+	private const CALLER_FUNCTION = '~^[A-Za-z_][A-Za-z0-9_]*\z~';
 
 	/**
 	 * Failure keys already written in this request, as "reason\0caller". Keeps one failing table from flooding the log.
@@ -53,6 +59,13 @@ final class CheckedRead {
 	 * @var array<string, true>
 	 */
 	private static array $logged_failures = array();
+
+	/**
+	 * Whether log_failure() is running. A failed read made while it runs (from the filter, for example) returns null at once and is not logged.
+	 *
+	 * @var bool
+	 */
+	private static bool $logging = false;
 
 	/**
 	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly.
@@ -114,13 +127,21 @@ final class CheckedRead {
 	 * Writes the failed-read line for a reason, once per distinct reason and caller in this request, when the filter allows it.
 	 *
 	 * It runs only on a failure path. The caller is the first frame outside this class. Its class and method are written only when both
-	 * are plain code identifiers (a class with a namespace, a method or {closure}); an anonymous class, a plain function or anything else
-	 * is written as "unknown caller". Nothing here can throw into the read: a problem with the logging is ignored, and the read still
-	 * returns null.
+	 * are plain code identifiers (a class with a namespace, and a method or a closure, which is written as {closure}); an anonymous class, a plain function or anything else
+	 * is written as "unknown caller". A closure is written as {closure} in place of its name, since PHP names closures in a form that
+	 * changes between versions; the class that the closure belongs to is still required.
+	 *
+	 * A failed read made while this runs (from the filter, for example) returns null at once: it is not logged and the filter is not
+	 * called again. A Throwable raised while logging is caught here, so the read still returns null.
 	 *
 	 * @param string $reason One reason category.
 	 */
 	private static function log_failure( string $reason ): void {
+		if ( self::$logging ) {
+			return;
+		}
+
+		self::$logging = true;
 		try {
 			// Three frames: this method, rows() (or the caller of it), and the caller of rows().
 			$frames = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 3 ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Runs only on the failure path, to name the caller; the arguments are not kept.
@@ -138,11 +159,15 @@ final class CheckedRead {
 		} catch ( \Throwable ) {
 			// A logging problem never changes what the read returns, so nothing is done here.
 			return;
+		} finally {
+			self::$logging = false;
 		}
 	}
 
 	/**
-	 * Names the caller from the frames of log_failure(): the first frame whose class is not this one.
+	 * Names the caller from the frames of log_failure(): the first frame whose class is not this one. A frame whose function name
+	 * contains "{closure" (PHP's name for a closure, in either of its forms) is written with the fixed method {closure}; its own name
+	 * is never used.
 	 *
 	 * @param array<int, array<string, mixed>> $frames The frames from debug_backtrace().
 	 * @return string "Class::method", or "unknown caller".
@@ -159,7 +184,15 @@ final class CheckedRead {
 				return 'unknown caller';
 			}
 
-			if ( 1 !== preg_match( self::CALLER_CLASS, $class ) || 1 !== preg_match( self::CALLER_FUNCTION, $function ) ) {
+			if ( 1 !== preg_match( self::CALLER_CLASS, $class ) ) {
+				return 'unknown caller';
+			}
+
+			if ( str_contains( $function, '{closure' ) ) {
+				return $class . '::' . self::CLOSURE;
+			}
+
+			if ( 1 !== preg_match( self::CALLER_FUNCTION, $function ) ) {
 				return 'unknown caller';
 			}
 
