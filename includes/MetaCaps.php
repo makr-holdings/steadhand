@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand;
 
 use Steadhand\Abilities\MediaReader;
+use Steadhand\Log\CheckedRead;
 use Steadhand\Pipeline\MenuRules;
 use Steadhand\Pipeline\Pipeline;
 use Steadhand\Pipeline\TrashRules;
@@ -195,7 +196,7 @@ final class MetaCaps {
 		global $wpdb;
 
 		// A changeset's listed posts must be read from the table, uncached, at each check.
-		$rows = self::checked_rows(
+		$rows = CheckedRead::rows(
 			$wpdb->prepare(
 				"SELECT ID, post_content FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN (%s, %s) ORDER BY post_modified_gmt DESC, ID DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name; every value goes through prepare().
 				'customize_changeset',
@@ -238,7 +239,7 @@ final class MetaCaps {
 	}
 
 	/**
-	 * Which of the given posts carry the Customizer marker, read in one query through checked_rows(), so a read that does not run
+	 * Which of the given posts carry the Customizer marker, read in one query through CheckedRead::rows(), so a read that does not run
 	 * cleanly (a failed query, or one that query() returns false for with no error set) gives null. A caller then treats every
 	 * given post as a stub.
 	 *
@@ -250,8 +251,9 @@ final class MetaCaps {
 
 		$placeholders = implode( ',', array_fill( 0, count( $post_ids ), '%d' ) );
 
-		// The marker is read from the table, uncached, for the posts a check is about. Its first column is the post ID.
-		$rows = self::checked_rows(
+		// The marker is read from the table, uncached, for the posts a check is about. Its first column is the post ID. A failed read is
+		// null, never "no marker", so every given post is then a stub.
+		$rows = CheckedRead::rows(
 			$wpdb->prepare(
 				"SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id IN ($placeholders)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per ID.
 				...array_merge( array( self::CUSTOMIZER_MARKER ), $post_ids )
@@ -263,33 +265,6 @@ final class MetaCaps {
 		}
 
 		return array_map( static fn( array $row ): int => (int) reset( $row ), $rows );
-	}
-
-	/**
-	 * Runs a prepared read and returns its rows as associative arrays, or null when the read did not run cleanly. The statement is run
-	 * with query() and the rows are read from last_result only after that succeeds. The check is needed because query() returns false
-	 * on paths that set no error: a query filter that blanks the statement, a connection that is not ready, and a lost connection that
-	 * cannot be re-opened. On those paths get_results() and get_col() return the rows of an earlier query, or an empty list, and would
-	 * read as "nothing listed" or "no marker". So a read is clean only when query() did not return false, last_error is empty, and
-	 * last_result is an array.
-	 *
-	 * @param mixed $prepared The statement from $wpdb->prepare(); null or '' is a failed read.
-	 * @return array<int, array<string, mixed>>|null The rows, or null when the read did not run cleanly.
-	 */
-	private static function checked_rows( mixed $prepared ): ?array {
-		global $wpdb;
-
-		if ( ! is_string( $prepared ) || '' === $prepared ) {
-			return null;
-		}
-
-		$wpdb->last_error = '';
-		$ran              = $wpdb->query( $prepared ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The caller prepared the statement; query() is called here so that its return value and last_error can be checked before the rows are read.
-		if ( false === $ran || '' !== (string) $wpdb->last_error || ! is_array( $wpdb->last_result ) ) {
-			return null;
-		}
-
-		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**
