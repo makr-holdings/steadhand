@@ -132,11 +132,11 @@ final class GetRenderedGalleryStoredRowTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * Statement count for one render with one dynamic gallery: the statements the gallery check runs. Before the refresh was added to the
-	 * check it ran one (the confirmed read of the post's row); the refresh clears the post's cache entry, so the post is read from the table
-	 * once more, which makes two.
+	 * Statement count for one render with one dynamic gallery of one image: the statements the gallery check runs. Two are for the gallery's
+	 * post (the refresh clears its cache entry, so it is read from the table, and its row is confirmed). Three are for the image: the
+	 * list of image IDs core would print, the image read from the table after its refresh, and the one batch read of the stored rows.
 	 */
-	public function test_the_gallery_check_runs_two_statements_for_one_gallery(): void {
+	public function test_the_gallery_check_runs_five_statements_for_a_gallery_of_one_image(): void {
 		$this->require_dynamic_gallery();
 		$this->act_as_agent();
 		$page = $this->admin_post( array( 'post_content' => self::GALLERY ) );
@@ -144,6 +144,6 @@ final class GetRenderedGalleryStoredRowTest extends MediaToolTestCase {
 
 		$inside = $this->statements_in_the_gallery_check( fn() => $this->html_of( $page ) );
 
-		$this->assertSame( 2, $inside, 'The gallery check runs the refresh read and the confirmed row read for one gallery.' );
+		$this->assertSame( 5, $inside, 'The gallery check runs two statements for the post and three for its one image.' );
 	}
 }

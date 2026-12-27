@@ -251,8 +251,8 @@ final class GetRendered extends Ability {
 	 * during the render, which is not in the list taken here.
 	 *
 	 * The wrapper also refuses a core/gallery with a non-empty dynamicContent that dynamic_gallery_refused() rejects. The
-	 * check runs before the original callback, so core's attachment query for an unreadable post, or for a source Steadhand
-	 * has no rule for, never runs.
+	 * check runs before the original callback, so core's attachment query for an unreadable post, for a source Steadhand
+	 * has no rule for, or for a gallery with an attachment that cannot be confirmed, never runs.
 	 *
 	 * The wrapper also limits loops. A block named in LOOP_BLOCKS renders as '' while another loop block of the same
 	 * render is running. $loop_depth counts the loop blocks that are running, and it is a local of render(), so it is 0 at
@@ -394,7 +394,8 @@ final class GetRendered extends Ability {
 	 *   archives, navigation and comments pagination) while a loop block runs, and a dynamic core/gallery (refused_in_loop()),
 	 *   so they do not run their own queries once per outer post. A core/gallery
 	 *   with a non-empty dynamicContent is also refused, anywhere in the render, when dynamic_gallery_refused() rejects it
-	 *   (a source other than core/attached-media, or a postId the agent may not read). Siblings
+	 *   (a source other than core/attached-media, a postId the agent may not read, or an attached image that cannot be
+	 *   confirmed against its stored row). Siblings
 	 *   are not limited, and a loop or listed block from another plugin, or a block type registered during the render, is
 	 *   not covered (see wrap_render_callbacks()). wrap_render_callbacks() also sets skip_inner_blocks to true on the four
 	 *   LOOP_BLOCKS types while the render runs, so WP_Block::render() does not render a loop's inner blocks before the
@@ -1018,6 +1019,9 @@ final class GetRendered extends Ability {
 	 *   The post is made fresh first (FreshPost::refresh(), as navigation_post_is_unreadable() does), and a post that cannot be made
 	 *   fresh, because the cache invalidation is suspended, refuses the gallery.
 	 *   The source is compared strictly: core's own switch compares loosely, and a source of true would match it.
+	 * - an attachment core would list cannot be confirmed: each ID core resolves is made fresh and must pass
+	 *   MediaReader::readable_attachment(), so an image or caption read from a stale or foreign cache entry is never printed
+	 *   (gallery_images_confirmed()).
 	 *
 	 * @param \WP_Block $block Block being rendered.
 	 */
@@ -1047,7 +1051,60 @@ final class GetRendered extends Ability {
 			return true;
 		}
 
-		return null === PostReader::readable_post( $post_id );
+		if ( null === PostReader::readable_post( $post_id ) ) {
+			return true;
+		}
+
+		return ! self::gallery_images_confirmed( $source, $block, $post_id );
+	}
+
+	/**
+	 * Whether every attachment core would list for a dynamic gallery is confirmed against its stored row. Core prints each image with
+	 * wp_get_attachment_image() and its caption from get_post(), and those reads come from the object cache. So the IDs core lists are
+	 * worked out first, by calling its own block_core_gallery_resolve_dynamic_source(), and then made fresh (FreshPost::refresh()), and
+	 * each must pass MediaReader::readable_attachment(). The confirmations share one batch read of the rows (FreshPost::with_rows()),
+	 * which respects that method's cap. The rendered post's own row joins that batch, since core lists the images of that post, so
+	 * each image's parent (MediaReader::parent_permits()) is confirmed from the batch too.
+	 *
+	 * An empty list is confirmed: there is nothing to print. The check is false when core has no such function or it does not return an
+	 * array, or when the attachments cannot be made fresh (the cache invalidation is suspended).
+	 *
+	 * @param array     $source  The gallery's dynamicContent attribute (already checked to be the core/attached-media source).
+	 * @param \WP_Block $block  The gallery block being rendered.
+	 * @param int       $post_id The post the gallery's images are listed from (the ID dynamic_gallery_refused() read).
+	 */
+	private static function gallery_images_confirmed( array $source, \WP_Block $block, int $post_id ): bool {
+		if ( ! function_exists( 'block_core_gallery_resolve_dynamic_source' ) ) {
+			return false;
+		}
+
+		$ids = block_core_gallery_resolve_dynamic_source( $source, $block );
+		if ( ! is_array( $ids ) ) {
+			return false;
+		}
+
+		$ids = array_values( array_map( 'intval', $ids ) );
+		if ( array() === $ids ) {
+			return true;
+		}
+
+		if ( ! FreshPost::refresh( $ids ) ) {
+			return false;
+		}
+
+		return (bool) FreshPost::with_rows(
+			array_merge( $ids, array( $post_id ) ),
+			false,
+			static function () use ( $ids ): bool {
+				foreach ( $ids as $id ) {
+					if ( null === MediaReader::readable_attachment( $id ) ) {
+						return false;
+					}
+				}
+
+				return true;
+			}
+		);
 	}
 
 	/**

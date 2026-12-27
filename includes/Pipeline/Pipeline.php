@@ -111,6 +111,20 @@ final class Pipeline {
 	private static array $log_ids = array();
 
 	/**
+	 * The query filter with_query_guard() adds. One closure, so the same object is added and removed.
+	 *
+	 * @var \Closure|null
+	 */
+	private static ?\Closure $query_guard = null;
+
+	/**
+	 * How many with_query_guard() calls are running now. The filter is added when this count leaves 0, and removed when it returns to 0.
+	 *
+	 * @var int
+	 */
+	private static int $guards = 0;
+
+	/**
 	 * Whether a Steadhand call is authorizing or executing an ability right now: in run(), check() or run_admin().
 	 *
 	 * The metacap mapping (MetaCaps) applies only while this is true (SPEC §14.1, D6). It is true only between
@@ -289,6 +303,60 @@ final class Pipeline {
 	}
 
 	/**
+	 * Runs $work with the query guard on (with_query_guard()). The guard is a query filter at PHP_INT_MAX that returns the statement it is
+	 * given, and clears the leftover rows of a statement a filter blanked. wpdb::query() returns false for an empty statement before it
+	 * flushes, so the rows of the previous statement would stay in $wpdb->last_result, and get_var() would return the first value of those
+	 * rows. Core's wp_unique_post_slug() loops on that value, so a blanked uniqueness read could make a save never end.
+	 *
+	 * The filter is added by the outermost call and removed when that call returns, also when $work throws; nested calls share it. It
+	 * flushes only when the statement is not a non-empty string.
+	 *
+	 * Known limit: a query callback added at PHP_INT_MAX after this one runs after it, so a statement that callback blanks is not cleared.
+	 *
+	 * @internal Steadhand's own use (run(), check() and run_admin()). Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
+	 * @param callable $work The work to run.
+	 * @return mixed What $work returns.
+	 */
+	public static function with_query_guard( callable $work ): mixed {
+		if ( 0 === self::$guards ) {
+			self::$query_guard ??= static function ( mixed $query ): mixed {
+				if ( ! is_string( $query ) || '' === $query ) {
+					global $wpdb;
+
+					if ( $wpdb instanceof \wpdb ) {
+						$wpdb->flush();
+					}
+				}
+
+				return $query;
+			};
+			add_filter( 'query', self::$query_guard, PHP_INT_MAX, 1 );
+		}
+
+		++self::$guards;
+		try {
+			return $work();
+		} finally {
+			--self::$guards;
+			if ( 0 === self::$guards ) {
+				remove_filter( 'query', self::$query_guard, PHP_INT_MAX );
+			}
+		}
+	}
+
+	/**
+	 * Whether the query guard of with_query_guard() is registered right now.
+	 *
+	 * @internal Steadhand's own tests. Not an extension point; it may change without notice.
+	 *
+	 * @return bool
+	 */
+	public static function query_guard_registered(): bool {
+		return null !== self::$query_guard && false !== has_filter( 'query', self::$query_guard );
+	}
+
+	/**
 	 * The guardrail engine that every write runs through.
 	 *
 	 * @var Engine
@@ -449,6 +517,17 @@ final class Pipeline {
 	 *                        when the check threw or returned something other than true.
 	 */
 	public function check( Ability $ability, array $input ): bool|\WP_Error {
+		return self::with_query_guard( fn(): bool|\WP_Error => $this->check_guarded( $ability, $input ) );
+	}
+
+	/**
+	 * The body of check(), which runs inside with_query_guard().
+	 *
+	 * @param Ability              $ability Ability being called.
+	 * @param array<string, mixed> $input   Validated input.
+	 * @return bool|\WP_Error
+	 */
+	private function check_guarded( Ability $ability, array $input ): bool|\WP_Error {
 		// An administrator's action is never an agent's call. It goes through run_admin(), so this path refuses it.
 		if ( $ability instanceof AdminAction ) {
 			$this->write_entry( $ability, Entry::RESULT_BLOCKED, $this->check_failed()->get_error_message() );
@@ -502,6 +581,17 @@ final class Pipeline {
 	 * @return mixed The ability's output, or a WP_Error describing why the call was refused or failed.
 	 */
 	public function run( Ability $ability, mixed $input ): mixed {
+		return self::with_query_guard( fn(): mixed => $this->run_guarded( $ability, $input ) );
+	}
+
+	/**
+	 * The body of run(), which runs inside with_query_guard().
+	 *
+	 * @param Ability $ability Ability being called.
+	 * @param mixed   $input   Raw input from the caller.
+	 * @return mixed
+	 */
+	private function run_guarded( Ability $ability, mixed $input ): mixed {
 		// An administrator's action is never an agent's call. It goes through run_admin(), so this path refuses it, logged as blocked.
 		if ( $ability instanceof AdminAction ) {
 			return $this->finish( $ability, Entry::RESULT_BLOCKED, $this->check_failed() );
@@ -595,6 +685,18 @@ final class Pipeline {
 	 * @throws \LogicException When the ability does not implement AdminAction.
 	 */
 	public function run_admin( Ability $ability, array $input ): mixed {
+		return self::with_query_guard( fn(): mixed => $this->run_admin_guarded( $ability, $input ) );
+	}
+
+	/**
+	 * The body of run_admin(), which runs inside with_query_guard().
+	 *
+	 * @param Ability              $ability AdminAction ability being called.
+	 * @param array<string, mixed> $input   Input from the caller.
+	 * @return mixed
+	 * @throws \LogicException When the ability does not implement AdminAction.
+	 */
+	private function run_admin_guarded( Ability $ability, array $input ): mixed {
 		if ( ! $ability instanceof AdminAction ) {
 			throw new \LogicException( 'run_admin() takes only an AdminAction ability.' );
 		}

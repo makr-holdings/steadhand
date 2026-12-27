@@ -532,7 +532,7 @@ final class MetaCaps {
 	 * Core answers these from edit_post, which the classic menu grant maps to steadhand_menus and steadhand_publish, so without this
 	 * refusal every menu item would take its meta in an update-menu call. Any other post, any key, any non-agent and any answer outside
 	 * a call keep core's answer. An earlier do_not_allow never reaches this method (map() returns it first). A read that returns a post with another ID is
-	 * refused, because that row cannot be checked.
+	 * refused, because that row cannot be checked, and so is a post ID whose post cannot be read at all.
 	 *
 	 * @param array $caps    Core's answer.
 	 * @param int   $user_id The user the check is about.
@@ -558,6 +558,12 @@ final class MetaCaps {
 		}
 
 		if ( $post instanceof \WP_Post && 'nav_menu_item' === $post->post_type ) {
+			return array( 'do_not_allow' );
+		}
+
+		// A post ID whose post cannot be read is refused: it cannot be told from a menu item. Core refuses a post it cannot read too, so
+		// this changes an answer only when core's read worked and this one did not.
+		if ( $post_id > 0 && ! $post instanceof \WP_Post ) {
 			return array( 'do_not_allow' );
 		}
 
