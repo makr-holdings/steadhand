@@ -309,7 +309,7 @@ final class Pipeline {
 	 * rows. Core's wp_unique_post_slug() loops on that value, so a blanked uniqueness read could make a save never end.
 	 *
 	 * The filter is added by the outermost call and removed when that call returns, also when $work throws; nested calls share it. It
-	 * flushes only when the statement is not a non-empty string.
+	 * flushes only for an empty statement, as core tests it (a statement that is falsy, such as '0', returns before core's flush too).
 	 *
 	 * Known limit: a query callback added at PHP_INT_MAX after this one runs after it, so a statement that callback blanks is not cleared.
 	 *
@@ -321,7 +321,7 @@ final class Pipeline {
 	public static function with_query_guard( callable $work ): mixed {
 		if ( 0 === self::$guards ) {
 			self::$query_guard ??= static function ( mixed $query ): mixed {
-				if ( ! is_string( $query ) || '' === $query ) {
+				if ( ! $query ) {
 					global $wpdb;
 
 					if ( $wpdb instanceof \wpdb ) {

@@ -576,6 +576,9 @@ final class MetaCaps {
 	 * maps, so without this refusal the grant would reach the comments of every menu item. A comment on any other post, any other user and
 	 * any answer outside a call keep core's answer. An earlier do_not_allow never reaches this method (map() returns it first).
 	 *
+	 * Also refused: a comment ID above 0 whose comment cannot be read, and a comment whose comment_post_ID is above 0 when that post cannot
+	 * be read. Each of these cannot be told from a menu item's comment, so it is refused as do_not_allow, as map_menu_item_meta() does.
+	 *
 	 * @param array $caps    Core's answer.
 	 * @param int   $user_id The user the check is about.
 	 * @param array $args    Extra arguments; the first is the comment ID.
@@ -599,8 +602,10 @@ final class MetaCaps {
 			return array( 'do_not_allow' );
 		}
 
+		// A comment ID whose comment cannot be read is refused: it cannot be told from the comment of a menu item. Core refuses a comment
+		// it cannot read too, so this changes an answer only when core's read worked and this one did not.
 		if ( ! $comment instanceof \WP_Comment ) {
-			return $caps;
+			return $comment_id > 0 ? array( 'do_not_allow' ) : $caps;
 		}
 
 		$post_id = (int) $comment->comment_post_ID;
@@ -612,6 +617,11 @@ final class MetaCaps {
 		}
 
 		if ( $post instanceof \WP_Post && 'nav_menu_item' === $post->post_type ) {
+			return array( 'do_not_allow' );
+		}
+
+		// A comment whose post cannot be read is refused when its post ID is set: that post cannot be told from a menu item either.
+		if ( $post_id > 0 && ! $post instanceof \WP_Post ) {
 			return array( 'do_not_allow' );
 		}
 

@@ -21,7 +21,8 @@ defined( 'ABSPATH' ) || exit;
  *
  * The read checks compare the cached object with the stored row (checked_post()). When they match, the cached object is used.
  * When the row is read cleanly and they differ, the post is built from the stored row, and the cache is not changed. A row that
- * cannot be read refuses the post. Nothing here cleans the cache on a read.
+ * cannot be read refuses the post. Nothing here fires clean_post_cache() on a read. The one read-path change to the cache is forget(),
+ * which drops the object and meta entries of the posts a gallery check lists, with no action fired.
  */
 final class FreshPost {
 
@@ -117,19 +118,12 @@ final class FreshPost {
 	 * @return bool False when the posts cannot be made fresh, because the cache is suspended. Nothing is decided on them then.
 	 */
 	public static function refresh( array $post_ids ): bool {
-		$ids = array_unique( array_filter( array_map( 'intval', $post_ids ), static fn( int $id ): bool => $id > 0 ) );
+		$ids = self::ids_of( $post_ids );
 		if ( array() === $ids ) {
 			return true;
 		}
 
-		// A refresh means "read it again": a row a batch read for one of these posts is no longer used for them, in the running
-		// batch or in any enclosing one (with_rows() keeps those in $outer).
-		foreach ( $ids as $id ) {
-			unset( self::$memo[ $id ] );
-			foreach ( array_keys( self::$outer ) as $level ) {
-				unset( self::$outer[ $level ][ $id ] );
-			}
-		}
+		self::forget_rows( $ids );
 
 		if ( self::suspended() ) {
 			return false;
@@ -142,6 +136,68 @@ final class FreshPost {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Drops the cached objects and meta of each of the given posts, without core's clean_post_cache(), so that the next read of each goes
+	 * to the database. A read-only call that must confirm a list of posts uses this (a gallery's images), where refresh() would fire
+	 * clean_post_cache() for every one and change the posts' last-changed value. Each ID's object and meta entries are deleted, and
+	 * nothing else is done: no action fires and no last-changed value changes. An ID's post is then read again, so an object that
+	 * another post left under that ID is not used.
+	 *
+	 * The same ID filtering and batch-memo clearing as refresh() apply, and so does the refusal: when the cache invalidation is
+	 * suspended the posts are not forgotten, and the result is false. A call with no post IDs needs nothing and is true.
+	 *
+	 * @internal Steadhand's own read checks. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
+	 * @param int[] $post_ids Post IDs. Values that are not positive are ignored.
+	 * @return bool False when the cache invalidation is suspended, so nothing is forgotten. Nothing is decided on the posts then.
+	 */
+	public static function forget( array $post_ids ): bool {
+		$ids = self::ids_of( $post_ids );
+		if ( array() === $ids ) {
+			return true;
+		}
+
+		self::forget_rows( $ids );
+
+		if ( self::suspended() ) {
+			return false;
+		}
+
+		foreach ( $ids as $id ) {
+			wp_cache_delete( $id, 'posts' );
+			wp_cache_delete( $id, 'post_meta' );
+		}
+
+		return true;
+	}
+
+	/**
+	 * The distinct positive post IDs of a list, in the order given.
+	 *
+	 * @param array<mixed> $post_ids Post IDs.
+	 * @return int[]
+	 */
+	private static function ids_of( array $post_ids ): array {
+		$ids = array_unique( array_filter( array_map( 'intval', $post_ids ), static fn( int $id ): bool => $id > 0 ) );
+
+		return array_values( $ids );
+	}
+
+	/**
+	 * Clears the batch rows of the given IDs, in the running batch and in every enclosing one (with_rows() keeps those in $outer), so
+	 * that a row a batch read for one of these posts is no longer used for them. Called before anything is forgotten or cleaned.
+	 *
+	 * @param int[] $ids Distinct positive post IDs.
+	 */
+	private static function forget_rows( array $ids ): void {
+		foreach ( $ids as $id ) {
+			unset( self::$memo[ $id ] );
+			foreach ( array_keys( self::$outer ) as $level ) {
+				unset( self::$outer[ $level ][ $id ] );
+			}
+		}
 	}
 
 	/**

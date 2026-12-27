@@ -158,6 +158,68 @@ final class GetRenderedGalleryImagesStoredRowTest extends MediaToolTestCase {
 	}
 
 	/**
+	 * Renders a gallery whose object cache entry is refilled during the check, after the images were forgotten and primed. The refill
+	 * happens when the batch read of the stored rows runs, so the object is not the one the refresh read. The refilled copy holds
+	 * the caption (and, with $modified, another modified date) that the stored row does not have.
+	 *
+	 * @param bool $modified Whether the refilled copy's modified date differs from the row as well.
+	 */
+	private function render_with_refill_after_the_refresh( bool $modified ): string {
+		$page  = $this->gallery_page( 'CONTROL-REFILLED' );
+		$image = $this->image( $page, array( 'post_excerpt' => 'REAL-STORED-CAPTION' ) );
+		$this->html_of( $page );
+
+		$copy               = clone get_post( $image );
+		$copy->post_excerpt = self::MARKER;
+		if ( $modified ) {
+			$copy->post_modified_gmt = '2001-01-01 00:00:00';
+		}
+
+		$refilled = false;
+		$this->add_fault_hook(
+			function ( $query ) use ( $image, $copy, &$refilled ) {
+				if ( ! $refilled && str_contains( (string) $query, 'steadhand:post_rows' ) ) {
+					$refilled = true;
+					$this->poison( $image, 'posts', $copy );
+				}
+
+				return $query;
+			}
+		);
+
+		$html = $this->html_of( $page );
+		$this->assertTrue( $refilled, 'The refill must happen during the confirmation of the attachments.' );
+
+		return $html;
+	}
+
+	/**
+	 * A caption that the object cache gets back after the refresh is not printed, because the confirmation compares the whole stored row.
+	 */
+	public function test_a_caption_refilled_after_the_refresh_is_not_printed(): void {
+		$this->require_dynamic_gallery();
+		$this->act_as_agent();
+
+		$html = $this->render_with_refill_after_the_refresh( false );
+
+		$this->assertStringContainsString( 'CONTROL-REFILLED', $html, 'The page still renders.' );
+		$this->assertStringNotContainsString( self::MARKER, $html, 'A caption refilled after the refresh is not printed.' );
+	}
+
+	/**
+	 * The same refill, with a modified date that differs from the row as well, is not printed either.
+	 */
+	public function test_a_refill_that_also_changes_the_modified_date_is_not_printed(): void {
+		$this->require_dynamic_gallery();
+		$this->act_as_agent();
+
+		$html = $this->render_with_refill_after_the_refresh( true );
+
+		$this->assertStringContainsString( 'CONTROL-REFILLED', $html, 'The page still renders.' );
+		$this->assertStringNotContainsString( self::MARKER, $html, 'A refilled object with a different modified date is not printed.' );
+	}
+
+	/**
 	 * A gallery is omitted when one of the attachments it lists cannot be confirmed against its stored row. The batch read of the rows
 	 * is blanked, and the row read of one attachment is blanked too, so that attachment cannot be confirmed; the other image is fine.
 	 */

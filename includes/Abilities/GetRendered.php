@@ -1019,9 +1019,9 @@ final class GetRendered extends Ability {
 	 *   The post is made fresh first (FreshPost::refresh(), as navigation_post_is_unreadable() does), and a post that cannot be made
 	 *   fresh, because the cache invalidation is suspended, refuses the gallery.
 	 *   The source is compared strictly: core's own switch compares loosely, and a source of true would match it.
-	 * - an attachment core would list cannot be confirmed: each ID core resolves is made fresh and must pass
-	 *   MediaReader::readable_attachment(), so an image or caption read from a stale or foreign cache entry is never printed
-	 *   (gallery_images_confirmed()).
+	 * - an attachment core would list cannot be confirmed: each ID core resolves is forgotten and primed from the database, and must
+	 *   match its whole stored row and pass MediaReader::readable_attachment(), so an image or caption read from a stale or foreign
+	 *   cache entry is never printed (gallery_images_confirmed()).
 	 *
 	 * @param \WP_Block $block Block being rendered.
 	 */
@@ -1061,13 +1061,18 @@ final class GetRendered extends Ability {
 	/**
 	 * Whether every attachment core would list for a dynamic gallery is confirmed against its stored row. Core prints each image with
 	 * wp_get_attachment_image() and its caption from get_post(), and those reads come from the object cache. So the IDs core lists are
-	 * worked out first, by calling its own block_core_gallery_resolve_dynamic_source(), and then made fresh (FreshPost::refresh()), and
-	 * each must pass MediaReader::readable_attachment(). The confirmations share one batch read of the rows (FreshPost::with_rows()),
+	 * worked out first, by calling its own block_core_gallery_resolve_dynamic_source(). Then the images are forgotten (FreshPost::forget(),
+	 * which fires no action and changes no last-changed value, so a read tool does no more than it must) and primed from the database in
+	 * one read (_prime_post_caches()), so that the object core prints is a fresh row. Each image must then pass both checks: its whole
+	 * stored row is the cached object (FreshPost::confirmed_post() with every column, so a caption counts), and it is an attachment the
+	 * agent may read (MediaReader::readable_attachment()). The confirmations share one batch read of the rows (FreshPost::with_rows()),
 	 * which respects that method's cap. The rendered post's own row joins that batch, since core lists the images of that post, so
 	 * each image's parent (MediaReader::parent_permits()) is confirmed from the batch too.
 	 *
+	 * The gallery's own post is not forgotten here: dynamic_gallery_refused() makes it fresh with FreshPost::refresh() first.
+	 *
 	 * An empty list is confirmed: there is nothing to print. The check is false when core has no such function or it does not return an
-	 * array, or when the attachments cannot be made fresh (the cache invalidation is suspended).
+	 * array, or when the attachments cannot be forgotten (the cache invalidation is suspended).
 	 *
 	 * @param array     $source  The gallery's dynamicContent attribute (already checked to be the core/attached-media source).
 	 * @param \WP_Block $block  The gallery block being rendered.
@@ -1088,16 +1093,19 @@ final class GetRendered extends Ability {
 			return true;
 		}
 
-		if ( ! FreshPost::refresh( $ids ) ) {
+		if ( ! FreshPost::forget( $ids ) ) {
 			return false;
 		}
 
+		// Core reads each image from the cache when it prints it, so the forgotten images are read once from the database here.
+		_prime_post_caches( $ids, false, true );
+
 		return (bool) FreshPost::with_rows(
 			array_merge( $ids, array( $post_id ) ),
-			false,
+			true,
 			static function () use ( $ids ): bool {
 				foreach ( $ids as $id ) {
-					if ( null === MediaReader::readable_attachment( $id ) ) {
+					if ( null === FreshPost::confirmed_post( $id, true ) || null === MediaReader::readable_attachment( $id ) ) {
 						return false;
 					}
 				}

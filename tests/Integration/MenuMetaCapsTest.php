@@ -12,6 +12,7 @@ namespace Steadhand\Tests\Integration;
 
 use Closure;
 use Steadhand\Capabilities;
+use Steadhand\MetaCaps;
 use Steadhand\Pipeline\Pipeline;
 
 /**
@@ -19,6 +20,8 @@ use Steadhand\Pipeline\Pipeline;
  * question asked outside any call is asked with current_user_can() directly.
  */
 final class MenuMetaCapsTest extends MenuToolTestCase {
+
+	use ReadFaults;
 
 	private const UPDATE = 'steadhand/update-menu';
 
@@ -33,6 +36,8 @@ final class MenuMetaCapsTest extends MenuToolTestCase {
 	 * Removes the filters this file adds.
 	 */
 	protected function tearDown(): void {
+		$this->clear_faults();
+
 		foreach ( $this->filters as $filter ) {
 			remove_filter( $filter[0], $filter[1], $filter[2] );
 		}
@@ -659,5 +664,101 @@ final class MenuMetaCapsTest extends MenuToolTestCase {
 			map_meta_cap( 'edit_comment', $admin, $comment ),
 			'edit_comment for a non-agent must be core\'s derivation from edit_post.'
 		);
+	}
+
+	/**
+	 * The comment capabilities of a comment of a menu item, asked inside steadhand/update-menu, while one of the reads that
+	 * MetaCaps::map_menu_comment() makes is blanked. Core's own reads are not blanked, so core would allow the grant; only the read
+	 * Steadhand makes is. The caches of the comment and of its post are cleared just before Steadhand's mapping (priority 9, ahead of
+	 * its priority 10), so that mapping reads the database, and the blanked statement is one it runs.
+	 *
+	 * @param int    $comment  Comment ID.
+	 * @param int    $post     The comment's post ID.
+	 * @param string $fragment Text of the statement to blank.
+	 * @return array<string, bool>
+	 */
+	private function answers_with_a_blanked_menu_comment_read( int $comment, int $post, string $fragment ): array {
+		$clear = static function ( mixed $caps ) use ( $comment, $post ): mixed {
+			wp_cache_delete( $comment, 'comment' );
+			wp_cache_delete( $post, 'posts' );
+
+			return $caps;
+		};
+		$this->map_filter( $clear, 9 );
+
+		$count = 0;
+		$this->blank_shape( $fragment, MetaCaps::class, 'map_menu_comment', null, $count );
+
+		$answers = $this->inside(
+			self::UPDATE,
+			static fn(): array => array(
+				'edit_comment'        => current_user_can( 'edit_comment', $comment ),
+				'edit_comment_meta'   => current_user_can( 'edit_comment_meta', $comment, 'steadhand_note' ),
+				'add_comment_meta'    => current_user_can( 'add_comment_meta', $comment, 'steadhand_note' ),
+				'delete_comment_meta' => current_user_can( 'delete_comment_meta', $comment, 'steadhand_note' ),
+			)
+		);
+
+		$this->assertGreaterThan( 0, $count, 'The fault must reach the read that map_menu_comment() makes.' );
+
+		return $answers;
+	}
+
+	/**
+	 * A comment of a menu item, for an agent that holds the update-menu grant, whose read in map_menu_comment() is blanked. Core
+	 * allows the grant on its own reads; the comment cannot be read by Steadhand, so the comment capabilities are refused.
+	 */
+	public function test_comment_capabilities_are_refused_when_the_comment_read_is_blanked_inside_update_menu(): void {
+		global $wpdb;
+
+		$fixture = $this->fixture();
+		$comment = (int) self::factory()->comment->create(
+			array(
+				'comment_post_ID'  => $fixture['live'],
+				'comment_approved' => '1',
+			)
+		);
+		$post    = $fixture['live'];
+		$this->act_as_agent(
+			array(
+				Capabilities::MENUS   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$answers = $this->answers_with_a_blanked_menu_comment_read( $comment, $post, "FROM $wpdb->comments WHERE comment_ID = $comment LIMIT" );
+
+		foreach ( $answers as $capability => $answer ) {
+			$this->assertFalse( $answer, "$capability on a comment that cannot be read must be refused inside update-menu." );
+		}
+	}
+
+	/**
+	 * A comment of a menu item, for the same agent, whose post read in map_menu_comment() is blanked. The comment reads cleanly; the post
+	 * cannot be read, so the comment is refused.
+	 */
+	public function test_comment_capabilities_are_refused_when_the_comments_post_read_is_blanked_inside_update_menu(): void {
+		global $wpdb;
+
+		$fixture = $this->fixture();
+		$comment = (int) self::factory()->comment->create(
+			array(
+				'comment_post_ID'  => $fixture['live'],
+				'comment_approved' => '1',
+			)
+		);
+		$post    = $fixture['live'];
+		$this->act_as_agent(
+			array(
+				Capabilities::MENUS   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$answers = $this->answers_with_a_blanked_menu_comment_read( $comment, $post, "FROM $wpdb->posts WHERE ID = $post LIMIT" );
+
+		foreach ( $answers as $capability => $answer ) {
+			$this->assertFalse( $answer, "$capability on a comment whose post cannot be read must be refused inside update-menu." );
+		}
 	}
 }

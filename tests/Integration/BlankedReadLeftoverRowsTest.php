@@ -61,15 +61,19 @@ final class BlankedReadLeftoverRowsTest extends TrashTestCase {
 	 * the statement before a blanked read leaves in $wpdb->last_result, so the blanked read sees a leftover row that is not empty.
 	 * In an uninstrumented save the statement before the read can leave an empty result, and then there is no leftover to find.
 	 *
-	 * @param int $leftover_id A post whose row the leftover is.
+	 * With $frame, the statements are blanked only while a frame of the function $frame is on the call stack, so the fault reaches
+	 * that one caller (as ReadFaults does). The leftover is planted only then as well.
+	 *
+	 * @param int    $leftover_id A post whose row the leftover is.
+	 * @param string $frame       The function the blanked reads must run inside, or '' for every read.
 	 */
-	private function blank_slug_reads( int $leftover_id ): void {
+	private function blank_slug_reads( int $leftover_id, string $frame = '' ): void {
 		global $wpdb;
 
 		$this->blanked = 0;
-		$this->hook    = function ( $query ) use ( $leftover_id, $wpdb ) {
+		$this->hook    = function ( $query ) use ( $leftover_id, $wpdb, $frame ) {
 			$query = (string) $query;
-			if ( ! str_contains( $query, 'post_name = ' ) ) {
+			if ( ! str_contains( $query, 'post_name = ' ) || ( '' !== $frame && ! self::inside_frame( $frame ) ) ) {
 				return $query;
 			}
 
@@ -88,6 +92,21 @@ final class BlankedReadLeftoverRowsTest extends TrashTestCase {
 	}
 
 	/**
+	 * Whether a frame of the named function is on the call stack.
+	 *
+	 * @param string $name Function name.
+	 */
+	private static function inside_frame( string $name ): bool {
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- A test helper that reads the call stack.
+			if ( ( $frame['function'] ?? '' ) === $name ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * The stored slug of a post, read uncached.
 	 *
 	 * @param int $post_id Post ID.
@@ -102,7 +121,9 @@ final class BlankedReadLeftoverRowsTest extends TrashTestCase {
 
 	/**
 	 * A published post given a slug another post holds, while core's read of that slug is blanked. The call must return, with few
-	 * blanked reads, and the stored slug must not be the taken one.
+	 * blanked reads, and the stored slug must not be the taken one. The refusal comes from the slug verification in PostWriter, which runs
+	 * before any write, not from Pipeline::check(): the verification's own read of the slug is the one blanked, it cannot verify the slug,
+	 * and the save is refused with steadhand_refused_slug_unchecked, so wp_update_post() never runs.
 	 */
 	public function test_a_blanked_slug_read_does_not_make_the_suffix_loop_run_on(): void {
 		$this->admin_post(
@@ -136,7 +157,7 @@ final class BlankedReadLeftoverRowsTest extends TrashTestCase {
 		$this->hook = null;
 
 		$this->assertIsArray( $result, 'The call must return.' );
-		$this->assertLessThan( 20, $this->blanked, 'A save makes about ten blanked reads; a loop that does not end runs into the cap.' );
+		$this->assertLessThan( 20, $this->blanked, 'The blanked reads are the uniqueness reads of the slug verification, which runs before any write (PostWriter::verified_live_slug()). The guard makes each one find nothing, so the count stays low.' );
 		$this->assertSame( 'steadhand_refused_slug_unchecked', $this->refusal_code( $result ), 'The unverified slug is refused, as Steadhand refuses any slug it cannot check.' );
 		$this->assertNotSame( 'dupe-target', $this->stored_slug( $mine ), 'The stored slug must not be a slug another post holds.' );
 	}
@@ -254,16 +275,121 @@ final class BlankedReadLeftoverRowsTest extends TrashTestCase {
 	 * A blanked statement inside a guarded call gives null, not the previous statement's row.
 	 */
 	public function test_a_blanked_statement_inside_a_guarded_call_has_no_leftover_row(): void {
+		$this->assert_blanked_read_has_no_leftover_row( '' );
+	}
+
+	/**
+	 * A post update whose slug read is blanked only inside wp_update_post(), with a leftover row before the blanked read, still returns, and
+	 * stores neither another post's slug nor a trash marker. The slug is free, so the save reaches wp_update_post() and core's own
+	 * uniqueness read is the one blanked; the call's own verification reads are not blanked. The call is run through run(), so the guard
+	 * must be on while wp_update_post() runs (removing the wrapper from run() makes this test hit the cap).
+	 */
+	public function test_a_blanked_slug_read_inside_a_post_update_does_not_make_the_suffix_loop_run_on(): void {
+		$this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'dupe-target',
+			)
+		);
+		$mine = $this->admin_post(
+			array(
+				'post_status' => 'publish',
+				'post_name'   => 'my-own-slug',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$this->blank_slug_reads( $mine, 'wp_update_post' );
+
+		$result = $this->tool_result(
+			self::UPDATE_TOOL,
+			array(
+				'id'   => $mine,
+				'slug' => 'a-free-slug',
+			)
+		);
+
+		$this->hook = null;
+
+		$this->assertIsArray( $result, 'The call must return.' );
+		$this->assertGreaterThan( 0, $this->blanked, 'The fault must reach a read inside wp_update_post().' );
+		$this->assertLessThan( 20, $this->blanked, 'The blanked reads inside wp_update_post() are few once the guard flushes.' );
+		$stored = $this->stored_slug( $mine );
+		$this->assertNotSame( 'dupe-target', $stored, 'The stored slug must not be a slug another post holds.' );
+		$this->assertStringNotContainsString( '__trashed', $stored, 'The stored slug must not be a trash marker.' );
+	}
+
+	/**
+	 * The guard is registered while an ability executes through run(), and removed after the call.
+	 */
+	public function test_the_query_guard_is_registered_while_an_ability_executes_through_run(): void {
+		$this->act_as_agent();
+		$seen   = null;
+		$probe  = new NamedProbe(
+			'steadhand/guard-probe',
+			static function () use ( &$seen ): bool {
+				$seen = Pipeline::query_guard_registered();
+
+				return true;
+			},
+			false
+		);
+		$result = ( new Pipeline( new SpyLogger() ) )->run( $probe, array() );
+
+		$this->assertIsArray( $result, 'The probe call must be allowed to run.' );
+		$this->assertTrue( $seen, 'The guard is on while execute() runs through run().' );
+		$this->assertFalse( Pipeline::query_guard_registered(), 'The guard is removed after run() returns.' );
+	}
+
+	/**
+	 * The guard is registered while an AdminAction executes through run_admin(), and removed after the call.
+	 */
+	public function test_the_query_guard_is_registered_while_an_ability_executes_through_run_admin(): void {
+		wp_set_current_user( $this->admin_id() );
+
+		$seen   = null;
+		$probe  = new GuardProbeAdminAction(
+			static function () use ( &$seen ): bool {
+				$seen = Pipeline::query_guard_registered();
+
+				return true;
+			}
+		);
+		$result = ( new Pipeline( new SpyLogger() ) )->run_admin( $probe, array() );
+
+		$this->assertIsArray( $result, 'The probe call must be allowed to run.' );
+		$this->assertTrue( $seen, 'The guard is on while execute() runs through run_admin().' );
+		$this->assertFalse( Pipeline::query_guard_registered(), 'The guard is removed after run_admin() returns.' );
+	}
+
+	/**
+	 * A blanked statement of '0' inside a guarded call gives null, as an empty statement does. Core tests the statement with !$query, so
+	 * '0' returns before core's flush too.
+	 */
+	public function test_a_blanked_statement_of_zero_inside_a_guarded_call_has_no_leftover_row(): void {
+		$this->assert_blanked_read_has_no_leftover_row( '0' );
+	}
+
+	/**
+	 * A blanked read inside a guarded call returns null when the filter replaces its statement with $replacement, whatever the previous statement left.
+	 *
+	 * @param string $replacement The statement the filter returns instead of the read.
+	 */
+	private function assert_blanked_read_has_no_leftover_row( string $replacement ): void {
 		global $wpdb;
 		$post = $this->admin_post( array( 'post_status' => 'publish' ) );
 		$sql  = $wpdb->prepare( "SELECT ID FROM $wpdb->posts WHERE ID = %d", $post ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
 
 		Pipeline::with_query_guard(
-			function () use ( $post, $wpdb, $sql ): void {
+			function () use ( $post, $wpdb, $sql, $replacement ): void {
 				// Leaves one row in last_result, as the previous statement of a read would.
 				$wpdb->get_results( $sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- A test: the statement was prepared above.
 
-				$blank = static fn(): string => '';
+				$blank = static fn(): string => $replacement;
 				add_filter( 'query', $blank );
 				try {
 					$value = $wpdb->get_var( $sql ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- A test: the statement was prepared above.
