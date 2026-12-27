@@ -169,7 +169,7 @@ This filter is public API. The [stability policy](#stability-policy) above appli
 
 Turns off the line that a failed checked read writes to the PHP error log. It is applied in `Steadhand\Log\CheckedRead` on a failure path only: a clean read never calls it.
 
-- **Since:** Unreleased.
+- **Since:** 0.5.9.
 - **Type:** filter.
 - **Parameter:** `$log` (`bool`). The default is `true`.
 - **Return:** `bool`. Only exactly `false` turns the line off. Any other value, such as `0`, `null` or `'no'`, leaves it on.
