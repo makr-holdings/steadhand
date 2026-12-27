@@ -65,6 +65,27 @@ final class FreshPost {
 	private const CHECK_COLUMNS = array( 'ID', 'post_type', 'post_status', 'post_parent', 'post_author', 'post_modified_gmt', 'post_password' );
 
 	/**
+	 * The most post IDs one with_rows() batch reads. A longer list runs without a batch, and every row is confirmed as before.
+	 */
+	private const BATCH_CAP = 200;
+
+	/**
+	 * The rows of the batch that is running, keyed by post ID, or null outside one. Each entry holds the row the batch read for
+	 * the ID (null when the ID has no row) and whether that row is whole (every core column) or only the light set.
+	 *
+	 * @var array<int, array{whole: bool, row: array<string, mixed>|null}>|null
+	 */
+	private static ?array $memo = null;
+
+	/**
+	 * Whether with_rows() batches. A test turns it off through reflection, to compare a result with and without the batch. It is
+	 * not an extension point.
+	 *
+	 * @var bool
+	 */
+	private static bool $batching = true;
+
+	/**
 	 * Whether core's cache invalidation is suspended, so that clean_post_cache() does nothing.
 	 *
 	 * @return bool
@@ -89,6 +110,11 @@ final class FreshPost {
 		$ids = array_unique( array_filter( array_map( 'intval', $post_ids ), static fn( int $id ): bool => $id > 0 ) );
 		if ( array() === $ids ) {
 			return true;
+		}
+
+		// A refresh means "read it again": a row a batch read for one of these posts is no longer used for them.
+		foreach ( $ids as $id ) {
+			unset( self::$memo[ $id ] );
 		}
 
 		if ( self::suspended() ) {
@@ -126,7 +152,7 @@ final class FreshPost {
 			$prepared = $wpdb->prepare( "SELECT /* steadhand:post_check */ ID, post_type, post_status, post_parent, post_author, post_modified_gmt, post_password FROM $wpdb->posts WHERE ID = %d", $id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
 		}
 
-		$rows = CheckedRead::rows( $prepared );
+		$rows = self::memoised_rows( $id, $whole ) ?? CheckedRead::rows( $prepared );
 		if ( null === $rows || 1 !== count( $rows ) ) {
 			return self::UNREADABLE;
 		}
@@ -161,7 +187,8 @@ final class FreshPost {
 	private static function stored_post( int $post_id ): ?\WP_Post {
 		global $wpdb;
 
-		$rows = CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:post_row */ * FROM $wpdb->posts WHERE ID = %d", $post_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
+		// Only a whole row from a batch can stand for this read; a light row cannot (memoised_rows()).
+		$rows = self::memoised_rows( $post_id, true ) ?? CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:post_row */ * FROM $wpdb->posts WHERE ID = %d", $post_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
 		if ( null === $rows || 1 !== count( $rows ) ) {
 			return null;
 		}
@@ -263,5 +290,126 @@ final class FreshPost {
 		}
 
 		return self::confirmed_post( $post_id, true );
+	}
+
+	/**
+	 * Runs $work with the stored rows of the given posts read in one checked statement. Each confirmation inside $work (outcome(), and
+	 * the parent read of MediaReader::parent_permits()) then takes its row from that batch, not from a statement of its own. The rows
+	 * are read once, when $work starts, so a row is confirmed against the database as it was then, within this request (SPEC §14.1).
+	 * Nothing is kept after $work returns, also when it throws, and a nested call restores the state its caller had.
+	 *
+	 * No batch is read, and $work runs with none, when the list has no positive IDs or more than BATCH_CAP of them, when the batch
+	 * read does not run cleanly (each confirmation then reads its own row, so a failed read is judged row by row, as before), or while
+	 * a write call is innermost. $work must not write: outcome() ignores the batch during a write call, but a write made inside $work
+	 * from a read would leave the other rows stale. Only read callbacks use this.
+	 *
+	 * @param int[]    $post_ids Post IDs. Values that are not positive integers are ignored.
+	 * @param bool     $whole    Whether the batch reads every core column (POST_COLUMNS), or only CHECK_COLUMNS.
+	 * @param callable $work     The work to run.
+	 * @return mixed What $work returns.
+	 */
+	public static function with_rows( array $post_ids, bool $whole, callable $work ): mixed {
+		$previous   = self::$memo;
+		self::$memo = null;
+
+		try {
+			$ids = self::batch_ids( $post_ids );
+			if ( self::$batching && array() !== $ids && ! Pipeline::is_write_call() ) {
+				self::$memo = self::batch_read( $ids, $whole );
+			}
+
+			return $work();
+		} finally {
+			self::$memo = $previous;
+		}
+	}
+
+	/**
+	 * The stored rows of a post as the running batch read them, in the shape of CheckedRead::rows(): array() when the batch found no
+	 * row for the ID, a list of one row when it found one. Null when no batch row can stand for the read: there is no batch, a write
+	 * call is innermost, the ID was not in the batch or its rows were not attributable, or a light row was asked for a whole read. The
+	 * caller then reads the row itself, as it always has.
+	 *
+	 * @param int  $post_id Post ID.
+	 * @param bool $whole   Whether the read needs every core column.
+	 * @return array<int, array<string, mixed>>|null
+	 */
+	public static function memoised_rows( int $post_id, bool $whole ): ?array {
+		if ( null === self::$memo || Pipeline::is_write_call() ) {
+			return null;
+		}
+
+		$entry = self::$memo[ $post_id ] ?? null;
+		if ( null === $entry || ( $whole && ! $entry['whole'] ) ) {
+			return null;
+		}
+
+		return null === $entry['row'] ? array() : array( $entry['row'] );
+	}
+
+	/**
+	 * The distinct positive integer IDs of a batch, in the order given. An empty list when there are more than BATCH_CAP of them, so
+	 * that a long list runs without a batch.
+	 *
+	 * @param array<mixed> $post_ids Post IDs.
+	 * @return int[]
+	 */
+	private static function batch_ids( array $post_ids ): array {
+		$ids = array();
+		foreach ( $post_ids as $id ) {
+			if ( is_int( $id ) && $id > 0 ) {
+				$ids[ $id ] = $id;
+			}
+		}
+
+		return count( $ids ) > self::BATCH_CAP ? array() : array_values( $ids );
+	}
+
+	/**
+	 * Reads the rows of the IDs in one checked statement. Null when the read does not run cleanly, or when a row cannot be matched to
+	 * one of the IDs (then no batch is used). An ID with no row is recorded with a null row. An ID with two rows is left out, so its
+	 * confirmation reads its own rows as before.
+	 *
+	 * @param int[] $ids   Distinct positive post IDs.
+	 * @param bool  $whole Whether to select every core column.
+	 * @return array<int, array{whole: bool, row: array<string, mixed>|null}>|null
+	 */
+	private static function batch_read( array $ids, bool $whole ): ?array {
+		global $wpdb;
+
+		$columns      = $whole ? '*' : implode( ', ', self::CHECK_COLUMNS );
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		$prepared     = $wpdb->prepare( "SELECT /* steadhand:post_rows */ $columns FROM $wpdb->posts WHERE ID IN ($placeholders)", ...$ids ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Core's table name and the column names are constants; one %d placeholder per ID, and every value is bound by prepare().
+
+		$rows = CheckedRead::rows( $prepared );
+		if ( null === $rows ) {
+			return null;
+		}
+
+		$wanted = array_flip( $ids );
+		$by_id  = array();
+		foreach ( $rows as $row ) {
+			$row_id = isset( $row['ID'] ) && is_scalar( $row['ID'] ) ? (string) $row['ID'] : '';
+			if ( ! ctype_digit( $row_id ) || ! isset( $wanted[ (int) $row_id ] ) ) {
+				return null;
+			}
+
+			$by_id[ (int) $row_id ][] = $row;
+		}
+
+		$memo = array();
+		foreach ( $ids as $id ) {
+			$found = $by_id[ $id ] ?? array();
+			if ( count( $found ) > 1 ) {
+				continue;
+			}
+
+			$memo[ $id ] = array(
+				'whole' => $whole,
+				'row'   => $found[0] ?? null,
+			);
+		}
+
+		return $memo;
 	}
 }

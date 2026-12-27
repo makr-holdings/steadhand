@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace Steadhand\Abilities;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\PostTypes;
 
 defined( 'ABSPATH' ) || exit;
@@ -278,13 +279,27 @@ final class ListPosts extends Ability {
 			$total_pages = (int) $count->max_num_pages;
 		}
 
-		$items = array();
+		// The stored rows of the listed posts are read in one statement, and each row is confirmed against its batch row (SPEC §14.1).
+		$ids = array();
 		foreach ( $query->posts as $row ) {
-			$post = $row instanceof \WP_Post ? PostReader::readable_post( $row->ID ) : null;
-			if ( null !== $post ) {
-				$items[] = PostReader::item( $post );
-			}
+			$ids[] = $row instanceof \WP_Post ? (int) $row->ID : 0;
 		}
+
+		$items = FreshPost::with_rows(
+			$ids,
+			false,
+			static function () use ( $query ): array {
+				$items = array();
+				foreach ( $query->posts as $row ) {
+					$post = $row instanceof \WP_Post ? PostReader::readable_post( $row->ID ) : null;
+					if ( null !== $post ) {
+						$items[] = PostReader::item( $post );
+					}
+				}
+
+				return $items;
+			}
+		);
 
 		return array(
 			'items'       => $items,

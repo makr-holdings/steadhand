@@ -110,7 +110,15 @@ final class LogScreen {
 			)
 		);
 
-		$this->table( $filters, $result['items'] );
+		// The stored rows of the posts this page names are read once, whole, which also serves the light check of may_see_object().
+		$items = $result['items'];
+		FreshPost::with_rows(
+			$this->object_ids( $items ),
+			true,
+			function () use ( $filters, $items ): void {
+				$this->table( $filters, $items );
+			}
+		);
 		$this->pagination( $filters, $total );
 	}
 
@@ -765,6 +773,24 @@ final class LogScreen {
 		}
 
 		return mb_substr( $text, 0, self::MESSAGE_CHARS ) . '…';
+	}
+
+	/**
+	 * The distinct IDs of the posts that a page's entries name, for the batch that confirms them. An entry about another object type
+	 * names no post and is left out.
+	 *
+	 * @param array<int, array<string, mixed>> $items One page of entries.
+	 * @return int[]
+	 */
+	private function object_ids( array $items ): array {
+		$ids = array();
+		foreach ( $items as $item ) {
+			if ( 'post' === ( $item['object_type'] ?? '' ) ) {
+				$ids[] = (int) ( $item['object_id'] ?? 0 );
+			}
+		}
+
+		return $ids;
 	}
 
 	/**

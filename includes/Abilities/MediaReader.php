@@ -123,12 +123,16 @@ final class MediaReader {
 
 		global $wpdb;
 
-		$rows = CheckedRead::rows(
-			$wpdb->prepare(
-				"SELECT /* steadhand:media_parent */ ID, post_type, post_status FROM $wpdb->posts WHERE ID = %d",
-				$parent_id
-			)
-		);
+		// A list that confirms its rows in one batch (FreshPost::with_rows()) has the parent's stored row already; then no statement runs.
+		$rows = FreshPost::memoised_rows( $parent_id, false );
+		if ( null === $rows ) {
+			$rows = CheckedRead::rows(
+				$wpdb->prepare(
+					"SELECT /* steadhand:media_parent */ ID, post_type, post_status FROM $wpdb->posts WHERE ID = %d",
+					$parent_id
+				)
+			);
+		}
 		if ( null === $rows ) {
 			return false;
 		}
