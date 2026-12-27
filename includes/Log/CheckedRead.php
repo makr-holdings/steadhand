@@ -12,8 +12,12 @@ namespace Steadhand\Log;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Runs one prepared read and returns its rows only when the read ran cleanly. The change-log, snapshot, agent-identity, grant-guard, IP
- * allowlist, media parent and post confirmation reads (FreshPost::confirmed()) use it, so a failed read is never taken for an empty or an unrelated result.
+ * Runs one prepared read and returns its rows only when the read ran cleanly. Steadhand's checked reads all use it (the change log,
+ * snapshots, agent identity, the grant guard, the IP allowlist, the media parent, the post confirmation in FreshPost, terms, the trash
+ * rules, menus, the slug and the edit lock, among others), so a failed read is never taken for an empty or an unrelated result.
+ *
+ * The statement runs with wpdb's errors suppressed, so a failed read is not printed and writes no line to the PHP error log; the caller
+ * gets null and refuses.
  *
  * The check is needed because $wpdb->query() returns false on paths that set no error: a query filter that blanks the
  * statement, and a connection that is not ready. On those paths the get_* helpers return the rows of an earlier query, or an
