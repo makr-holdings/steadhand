@@ -336,6 +336,12 @@ final class CreatePost extends Ability {
 			$warnings[] = $warning;
 		}
 
+		// A save another plugin raised to a live status during the insert. The status asked for is the one the save began at.
+		$warning = PostFields::raised_status_warning( (string) $fields['post_status'], (string) $post->post_status, (string) $fields['post_status'] );
+		if ( null !== $warning ) {
+			$warnings[] = $warning;
+		}
+
 		if ( isset( $input['slug'] ) ) {
 			$warning = PostFields::slug_warning( (string) $post->post_name, (string) $input['slug'] );
 			if ( null !== $warning ) {

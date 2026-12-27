@@ -241,6 +241,34 @@ final class PostFields {
 	}
 
 	/**
+	 * The warning for a save that another plugin raised to a live status while it was being saved, or null when it was not. The save began
+	 * at a draft-like status ($before), WordPress stored a live one ($stored), and the call did not ask for a live status ($requested: the
+	 * status it sent, or the one it asked for when it created the post, or null when it sent none). The save is not a live save of the
+	 * call's own, so the status it has now is named, and the wording holds for future and private as well as publish. Reads nothing: the
+	 * three statuses are the ones the write path already has.
+	 *
+	 * @param string      $before    The status the post had before the save, or the status a create asked for.
+	 * @param string      $stored    The status the post has after the save.
+	 * @param string|null $requested The status the call sent or asked for, or null when it sent none.
+	 * @return string|null
+	 */
+	public static function raised_status_warning( string $before, string $stored, ?string $requested ): ?string {
+		if ( ! PostWriter::is_draft_like( $before ) || ! PostWriter::is_slug_live( $stored ) ) {
+			return null;
+		}
+
+		if ( null !== $requested && PostWriter::is_slug_live( $requested ) ) {
+			return null;
+		}
+
+		return sprintf(
+			/* translators: %s: the status the post has now, e.g. publish. */
+			__( 'Another plugin on this site changed the status during the save: the post is now %s, which is not a draft and may be seen on this site.', 'steadhand' ),
+			$stored
+		);
+	}
+
+	/**
 	 * A refusal for input that is not allowed.
 	 *
 	 * @param string $message Message for the caller. It says what is allowed.

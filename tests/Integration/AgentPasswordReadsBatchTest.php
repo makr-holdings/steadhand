@@ -853,4 +853,69 @@ final class AgentPasswordReadsBatchTest extends MenuWriteTestCase {
 		$this->assertCount( 1, $stored, 'The healthy password is revoked.' );
 		$this->assertSame( 'No UUID', $stored[0]['name'] ?? null, 'The UUID-less item remains.' );
 	}
+
+	/**
+	 * Batch 5, item 1: the object cache holds the user's list with a password that the table no longer has, and the stored row holds only a
+	 * UUID-less item. The repair must not write the removed password back: after it, the row holds only the stored item, with a UUID.
+	 */
+	public function test_the_repair_does_not_write_back_a_password_removed_behind_a_stale_cache(): void {
+		global $wpdb;
+
+		$agent     = $this->agent( 1 );
+		$uuid_less = array(
+			'name'      => 'No UUID',
+			'password'  => 'hash-not-printed',
+			'created'   => time(),
+			'last_used' => null,
+			'last_ip'   => null,
+		);
+		$removed   = array(
+			'name'      => 'Removed behind the cache',
+			'password'  => 'hash-removed-not-printed',
+			'created'   => time(),
+			'last_used' => null,
+			'last_ip'   => null,
+		);
+
+		update_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array( $uuid_less, $removed ) );
+		$this->assertCount( 2, (array) get_user_meta( $agent, \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, true ), 'The fixture: the cache holds both passwords.' );
+
+		// The table is changed directly, so the object cache still holds the removed password.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: the stored row changes behind the cache.
+		$wpdb->update(
+			$wpdb->usermeta,
+			array( 'meta_value' => maybe_serialize( array( $uuid_less ) ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Test fixture.
+			array(
+				'user_id'  => $agent,
+				'meta_key' => \WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Test fixture.
+			)
+		);
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: the stored item has no UUID.' );
+
+		$this->handler->repair_uuid_less_passwords( $agent );
+
+		$stored = array_values( (array) $this->stored_value( $agent ) );
+		$this->assertCount( 1, $stored, 'The row holds only the stored item, not the password removed behind the cache.' );
+		$this->assertSame( 'No UUID', $stored[0]['name'] ?? null, 'The stored item is the one kept.' );
+		$this->assertMatchesRegularExpression( AgentsHandler::UUID_PATTERN, (string) ( $stored[0]['uuid'] ?? '' ), 'The stored item now has a UUID.' );
+	}
+
+	/**
+	 * Batch 5, item 1: while the cache invalidation is suspended the user's cache entry cannot be deleted, so core's reader is not called
+	 * and the UUID-less item is not given a UUID.
+	 */
+	public function test_the_repair_writes_nothing_while_the_cache_invalidation_is_suspended(): void {
+		$agent = $this->agent_with_a_uuid_less_password();
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'The fixture: the item has no UUID.' );
+
+		wp_suspend_cache_invalidation( true );
+		try {
+			$this->handler->repair_uuid_less_passwords( $agent );
+		} finally {
+			wp_suspend_cache_invalidation( false );
+		}
+
+		$this->assertNull( $this->uuid_of_the_uuid_less_item( $agent ), 'Nothing is written while the invalidation is suspended.' );
+		$this->assertCount( 2, (array) $this->stored_value( $agent ), 'Both passwords are still stored.' );
+	}
 }

@@ -1083,7 +1083,7 @@ final class PostWriter {
 		if ( self::restored_without_slug( $post_id, $desired, $stored ) ) {
 			return new \WP_Error(
 				'steadhand_update_partial',
-				__( 'The page was restored, but it has no slug, so the addresses of any child pages it has have moved. Steadhand could not check the slug the page has to come back with. Set the slug with steadhand-update-post, or ask an administrator to set it.', 'steadhand' ),
+				__( 'The post was restored, but it has no slug, so the addresses of any child posts it has have moved. Steadhand could not check the slug the post has to come back with. Set the slug with steadhand-update-post, or ask an administrator to set it.', 'steadhand' ),
 				array( 'status' => 500 )
 			);
 		}
@@ -1493,6 +1493,26 @@ final class PostWriter {
 			__( 'This site has the trash turned off (EMPTY_TRASH_DAYS), so WordPress would delete the post permanently. Steadhand never deletes permanently. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
+	}
+
+	/**
+	 * Whether a status is draft-like: draft, pending or auto-draft, the statuses WordPress makes no slug uniqueness check for.
+	 *
+	 * @param string $status The status.
+	 * @return bool
+	 */
+	public static function is_draft_like( string $status ): bool {
+		return in_array( $status, self::DRAFT_LIKE, true );
+	}
+
+	/**
+	 * Whether a status is live, in the sense of slug_is_live(): publish, future, private, or a status a plugin registers.
+	 *
+	 * @param string $status The status.
+	 * @return bool
+	 */
+	public static function is_slug_live( string $status ): bool {
+		return self::slug_is_live( $status );
 	}
 
 	/**
@@ -2752,7 +2772,7 @@ final class PostWriter {
 				$kept = self::unchanged_slug( $target_id );
 				if ( '' !== $kept && $kept !== $marker ) {
 					$data['post_name'] = wp_slash( $kept );
-					self::note_slug_fault( $key, 'kept' );
+					self::note_slug_fault( $key, 'kept', $kept );
 
 					return $data;
 				}
@@ -2794,7 +2814,7 @@ final class PostWriter {
 	 *
 	 * @param string $key  The key from slug_fault_key().
 	 * @param string $kind 'checked', 'kept' or 'draft'.
-	 * @param string $set  For 'checked', the slug the guard set. Empty otherwise.
+	 * @param string $set  For 'checked', the slug the guard set; for 'kept', the slug it kept. Empty for 'draft'.
 	 */
 	private static function note_slug_fault( string $key, string $kind, string $set = '' ): void {
 		self::$slug_faults[ $key ] = array(
@@ -2834,7 +2854,23 @@ final class PostWriter {
 		$status = null === $post ? 'missing' : (string) $post->post_status;
 		$slug   = null === $post ? '' : (string) $post->post_name;
 
-		if ( 'draft' === $kind ) {
+		// Each message names a slug only when the slug is known and not empty. An unknown row, or an empty stored slug, gets a sentence
+		// without a quoted slug, so the message never reads as a slug that is really empty.
+		if ( null === $post ) {
+			// The row could not be read after the save, so no slug is named.
+			$message = sprintf(
+				/* translators: %d: the post's ID. */
+				__( 'Steadhand could not read the post with ID %d after the save, so it cannot tell which slug the post has now. Check the post with steadhand/get-post before you continue.', 'steadhand' ),
+				$post_id
+			);
+		} elseif ( 'draft' === $kind && '' === $slug ) {
+			$message = sprintf(
+				/* translators: 1: the post's ID. 2: the status the post has now, e.g. draft. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it saved the post as %2$s, with no slug. Check the post before you continue.', 'steadhand' ),
+				$post_id,
+				$status
+			);
+		} elseif ( 'draft' === $kind ) {
 			$message = sprintf(
 				/* translators: 1: the post's ID. 2: the status the post has now, e.g. draft. 3: the slug the post has now. */
 				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it saved the post as %2$s, with the slug "%3$s". Check the post before you continue.', 'steadhand' ),
@@ -2842,12 +2878,12 @@ final class PostWriter {
 				$status,
 				$slug
 			);
-		} elseif ( 'checked' === $kind && null === $post ) {
-			// The row could not be read after the save, so no slug is named: an empty one would read as a slug that is really empty.
+		} elseif ( 'checked' === $kind && $slug !== $fault['set'] && '' === $slug ) {
 			$message = sprintf(
-				/* translators: %d: the post's ID. */
-				__( 'Steadhand could not read the post with ID %d after the save, so it cannot tell which slug the post has now. Check the post with steadhand/get-post before you continue.', 'steadhand' ),
-				$post_id
+				/* translators: 1: the post's ID. 2: the slug Steadhand set after checking it. */
+				__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, and it had set the slug "%2$s". The post now has no slug, so something changed the slug after Steadhand set it. Check the post before you continue.', 'steadhand' ),
+				$post_id,
+				$fault['set']
 			);
 		} elseif ( 'checked' === $kind && $slug !== $fault['set'] ) {
 			// The guard set a slug it had checked, and something after that set another one. The message names the stored slug, and does
@@ -2859,6 +2895,20 @@ final class PostWriter {
 				$fault['set'],
 				$slug
 			);
+		} elseif ( 'kept' === $kind && ( '' === $slug || $slug !== $fault['set'] ) ) {
+			// The kept slug is described as the post's slug now, not as the one it already had, when the stored slug differs from it.
+			$message = '' === $slug
+				? sprintf(
+					/* translators: %d: the post's ID. */
+					__( 'Steadhand could not check the slug WordPress gave the post with ID %d, so it kept the post\'s existing slug. The post has no slug now. Check the post before you continue.', 'steadhand' ),
+					$post_id
+				)
+				: sprintf(
+					/* translators: 1: the post's ID. 2: the slug the post has now. */
+					__( 'Steadhand could not check the slug WordPress gave the post with ID %1$d, so it kept the post\'s existing slug. The post\'s slug is now "%2$s". Check the post before you continue.', 'steadhand' ),
+					$post_id,
+					$slug
+				);
 		} elseif ( 'kept' === $kind ) {
 			$message = sprintf(
 				/* translators: 1: the post's ID. 2: the slug the post keeps. */

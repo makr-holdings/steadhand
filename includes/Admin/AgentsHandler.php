@@ -14,6 +14,7 @@ use Steadhand\Agents;
 use Steadhand\Capabilities;
 use Steadhand\IpAllowlist;
 use Steadhand\Log\CheckedRead;
+use Steadhand\Pipeline\FreshPost;
 use Steadhand\Roles;
 
 defined( 'ABSPATH' ) || exit;
@@ -1341,6 +1342,11 @@ final class AgentsHandler {
 	 * row. Nothing is called when every item already has one, or when the row is damaged. Core's reader is the only code that repairs a row,
 	 * so a repaired row is written by core, as it is for core's own screens.
 	 *
+	 * Core's reader gets the user's meta through the object cache, and writes back the whole list it read. So the user's meta cache entry is
+	 * deleted first, and the reader then reads the stored row: a stale entry that still holds a password already removed would otherwise be
+	 * written back. While the cache invalidation is suspended (FreshPost::suspended()) the entry cannot be deleted, so core's reader is not
+	 * called at all, and the row is left as it is.
+	 *
 	 * @param int $user_id The user ID.
 	 */
 	public function repair_uuid_less_passwords( int $user_id ): void {
@@ -1351,6 +1357,11 @@ final class AgentsHandler {
 
 		foreach ( $passwords as $password ) {
 			if ( ! is_string( $password['uuid'] ?? null ) ) {
+				if ( FreshPost::suspended() ) {
+					return;
+				}
+
+				wp_cache_delete( $user_id, 'user_meta' );
 				\WP_Application_Passwords::get_user_application_passwords( $user_id );
 
 				return;
