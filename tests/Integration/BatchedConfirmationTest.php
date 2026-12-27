@@ -13,10 +13,12 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\MediaReader;
 use Steadhand\Admin\LogScreen;
 use Steadhand\Log\DbLogger;
 use Steadhand\Log\Entry;
 use Steadhand\Pipeline\FreshPost;
+use Steadhand\Pipeline\Pipeline;
 use Steadhand\Plugin;
 
 /**
@@ -666,5 +668,197 @@ final class BatchedConfirmationTest extends MediaToolTestCase {
 		$this->assertStringContainsString( 'Changed entry 19', $on );
 		$this->assertLessThan( $before, $after, 'The batch must save statements.' );
 		$this->assertLessThanOrEqual( self::CHANGE_LOG_20_BOUND, $after, "change log of 20 entries: $before statements before, $after after." );
+	}
+
+	/**
+	 * The parent-read marker of the media rule's single read of a parent.
+	 */
+	private const MEDIA_PARENT = 'steadhand:media_parent */';
+
+	/**
+	 * A batch that the database returns short (a query filter that adds LIMIT) leaves out the rows it cuts. A parent that the
+	 * batch does not hold is read on its own, so a trashed parent is refused with the batch on, as with it off. The attachment
+	 * under the trashed parent is also refused; the output with the batch on is never more permissive than with it off.
+	 */
+	public function test_a_short_batch_never_permits_a_refused_parent(): void {
+		global $wpdb;
+
+		$trashed       = $this->admin_post( array( 'post_status' => 'trash' ) );
+		$open          = $this->admin_post( array( 'post_status' => 'publish' ) );
+		$under_trashed = $this->plain( 'application/pdf', $trashed );
+		$under_open    = $this->plain( 'application/pdf', $open );
+		$this->act_as_agent();
+
+		// The batch keeps only the two highest IDs of its four, so the trashed parent is not in the batch.
+		$hook = static function ( $query ) {
+			return str_contains( (string) $query, self::BATCH ) ? $query . ' ORDER BY ID DESC LIMIT 2' : $query;
+		};
+		add_filter( 'query', $hook );
+		$this->hooks[] = $hook;
+
+		$probe = fn( int $attachment ): bool => null !== MediaReader::readable_attachment( $attachment );
+		$check = function () use ( $probe, $under_trashed, $under_open ): array {
+			return $this->inside_read_call(
+				static fn() => array(
+					'under_trashed' => $probe( $under_trashed ),
+					'under_open'    => $probe( $under_open ),
+				)
+			);
+		};
+
+		$this->set_batching( false );
+		$off = $check();
+
+		$batch = 0;
+		$this->count_statements( self::BATCH, $batch );
+		$this->set_batching( true );
+		$on = FreshPost::with_rows( array( $under_trashed, $trashed, $under_open, $open ), false, $check );
+
+		$this->assertSame( 1, $batch, 'The short batch is one statement.' );
+		$this->assertFalse( $off['under_trashed'], 'With the batch off, the trashed parent refuses its attachment.' );
+		$this->assertFalse( $on['under_trashed'], 'With the batch on and the parent cut from it, the attachment is still refused.' );
+		$this->assertTrue( $off['under_open'] );
+		$this->assertTrue( $on['under_open'], 'A row the short batch holds is confirmed from it.' );
+	}
+
+	/**
+	 * Calling refresh() inside a nested batch clears the ID in the outer batch too. Back in the outer batch, the parent's state is read again:
+	 * the parent trashed in the inner batch refuses its attachment, and the outer batch's answer before the refresh came from its memo.
+	 */
+	public function test_a_refresh_in_a_nested_batch_clears_the_outer_batch(): void {
+		global $wpdb;
+
+		$parent = $this->admin_post( array( 'post_status' => 'publish' ) );
+		$child  = $this->plain( 'application/pdf', $parent );
+		$this->act_as_agent();
+
+		$media = 0;
+		$this->count_statements( self::MEDIA_PARENT, $media );
+
+		$result = FreshPost::with_rows(
+			array( $parent, $child ),
+			false,
+			function () use ( $parent, $child, $wpdb, &$media ): array {
+				$attachment = get_post( $child );
+				$before     = MediaReader::parent_permits( $attachment );
+				$from_memo  = $media;
+
+				FreshPost::with_rows(
+					array( $child ),
+					false,
+					static function () use ( $parent, $wpdb ): void {
+						$wpdb->update( $wpdb->posts, array( 'post_status' => 'trash' ), array( 'ID' => $parent ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The test changes the stored row behind the batch.
+						clean_post_cache( $parent );
+						FreshPost::refresh( array( $parent ) );
+					}
+				);
+
+				$after = MediaReader::parent_permits( $attachment );
+
+				return array( $before, $from_memo, $after, $media );
+			}
+		);
+
+		$this->assertTrue( $result[0], 'The outer batch holds the published parent.' );
+		$this->assertSame( 0, $result[1], 'The outer batch answers the parent without a statement.' );
+		$this->assertFalse( $result[2], 'After the nested refresh, the parent is read again and it is trashed.' );
+		$this->assertSame( 1, $result[3], 'Exactly one parent read, after the refresh.' );
+	}
+
+	/**
+	 * A batch made outside a write call is not used inside one, even within as_read(): is_write_call() looks only at the innermost
+	 * call, and in_write_call() looks at every call on the stack. The control reads the parent from the batch first, to show that
+	 * the batch is in use before the write.
+	 */
+	public function test_a_batch_is_ignored_inside_as_read_within_a_write_call(): void {
+		global $wpdb;
+
+		$parent = $this->admin_post( array( 'post_status' => 'publish' ) );
+		$child  = $this->plain( 'application/pdf', $parent );
+		$this->act_as_agent();
+
+		$media = 0;
+		$this->count_statements( self::MEDIA_PARENT, $media );
+
+		$result = FreshPost::with_rows(
+			array( $parent ),
+			false,
+			fn() => $this->inside_write_call(
+				function () use ( $parent, $child, $wpdb, &$media ): array {
+					$attachment = get_post( $child );
+					$control    = MediaReader::parent_permits( $attachment );
+					$from_memo  = $media;
+
+					$wpdb->update( $wpdb->posts, array( 'post_status' => 'trash' ), array( 'ID' => $parent ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The test changes the stored row behind the batch.
+					clean_post_cache( $parent );
+
+					return array(
+						'control'   => $control,
+						'from_memo' => $from_memo,
+						'write'     => MediaReader::parent_permits( $attachment ),
+						'as_read'   => Pipeline::as_read( static fn() => MediaReader::parent_permits( $attachment ) ),
+					);
+				}
+			)
+		);
+
+		$this->assertTrue( $result['control'], 'Before the write, the batch answers the published parent.' );
+		$this->assertSame( 0, $result['from_memo'], 'Before the write, the batch answers without a statement.' );
+		$this->assertFalse( $result['write'], 'Inside the write call, the parent is read from the database.' );
+		$this->assertFalse( $result['as_read'], 'Inside as_read() within the write call, the batch is still ignored.' );
+	}
+
+	/**
+	 * The write-side check in memoised_rows(): inside a write call, the row a batch holds is not used, even though the batch is
+	 * installed. The cached post still has the old title, the stored row the new one, so the check must read the stored row.
+	 */
+	public function test_the_write_side_check_reads_the_stored_row_not_the_batch(): void {
+		global $wpdb;
+
+		$id = $this->admin_post( array( 'post_title' => 'Batch title' ) );
+		$this->act_as_agent();
+
+		$title = FreshPost::with_rows(
+			array( $id ),
+			true,
+			fn() => $this->inside_write_call(
+				static function () use ( $id, $wpdb ): ?string {
+					$wpdb->update( $wpdb->posts, array( 'post_title' => 'Stored title' ), array( 'ID' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The test changes the stored row behind the batch.
+
+					$post = FreshPost::checked_post( $id, true );
+
+					return $post instanceof \WP_Post ? $post->post_title : null;
+				}
+			)
+		);
+
+		$this->assertSame( 'Stored title', $title, 'The write-side check must read the stored row, not the batch row.' );
+	}
+
+	/**
+	 * The batch is read from the table $wpdb->posts named when it was read. A batch read from another table is not used.
+	 */
+	public function test_a_batch_read_from_another_table_is_not_used(): void {
+		global $wpdb;
+
+		$id = $this->admin_post();
+
+		FreshPost::with_rows(
+			array( $id ),
+			false,
+			function () use ( $id, $wpdb ): void {
+				$this->assertNotNull( FreshPost::memoised_rows( $id, false ), 'The batch answers for the table it read.' );
+
+				$posts       = $wpdb->posts;
+				$wpdb->posts = $posts . '_other';
+				try {
+					$this->assertNull( FreshPost::memoised_rows( $id, false ), 'A batch read from another table is not used.' );
+				} finally {
+					$wpdb->posts = $posts;
+				}
+
+				$this->assertNotNull( FreshPost::memoised_rows( $id, false ), 'The batch answers again once the table is put back.' );
+			}
+		);
 	}
 }

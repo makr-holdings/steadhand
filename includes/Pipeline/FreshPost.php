@@ -71,11 +71,21 @@ final class FreshPost {
 
 	/**
 	 * The rows of the batch that is running, keyed by post ID, or null outside one. Each entry holds the row the batch read for
-	 * the ID (null when the ID has no row) and whether that row is whole (every core column) or only the light set.
+	 * the ID (null when the ID has no row), whether that row is whole (every core column) or only the light set, and the table
+	 * name the batch read from ($wpdb->posts at batch time).
 	 *
-	 * @var array<int, array{whole: bool, row: array<string, mixed>|null}>|null
+	 * @var array<int, array{whole: bool, row: array<string, mixed>|null, table: string}>|null
 	 */
 	private static ?array $memo = null;
+
+	/**
+	 * The memos of the enclosing with_rows() calls, outermost first, while a nested batch runs. A nested with_rows() pushes the
+	 * memo it found and pops it back in its finally. refresh() clears an ID in every level, so a row that a nested batch
+	 * refreshed is read again when the outer batch reaches it.
+	 *
+	 * @var array<int, array<int, array{whole: bool, row: array<string, mixed>|null, table: string}>|null>
+	 */
+	private static array $outer = array();
 
 	/**
 	 * Whether with_rows() batches. A test turns it off through reflection, to compare a result with and without the batch. It is
@@ -112,9 +122,13 @@ final class FreshPost {
 			return true;
 		}
 
-		// A refresh means "read it again": a row a batch read for one of these posts is no longer used for them.
+		// A refresh means "read it again": a row a batch read for one of these posts is no longer used for them, in the running
+		// batch or in any enclosing one (with_rows() keeps those in $outer).
 		foreach ( $ids as $id ) {
 			unset( self::$memo[ $id ] );
+			foreach ( array_keys( self::$outer ) as $level ) {
+				unset( self::$outer[ $level ][ $id ] );
+			}
 		}
 
 		if ( self::suspended() ) {
@@ -152,6 +166,9 @@ final class FreshPost {
 			$prepared = $wpdb->prepare( "SELECT /* steadhand:post_check */ ID, post_type, post_status, post_parent, post_author, post_modified_gmt, post_password FROM $wpdb->posts WHERE ID = %d", $id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
 		}
 
+		// A batch row that is "no row" (array()) refuses here, as the database's own empty answer does. A query filter can shorten
+		// the batch, so a missing batch row is not proof that the post is gone; refusing is the stricter answer, and the row is not
+		// guessed at. The batch is never taken as "matches" for a row it did not return.
 		$rows = self::memoised_rows( $id, $whole ) ?? CheckedRead::rows( $prepared );
 		if ( null === $rows || 1 !== count( $rows ) ) {
 			return self::UNREADABLE;
@@ -187,7 +204,8 @@ final class FreshPost {
 	private static function stored_post( int $post_id ): ?\WP_Post {
 		global $wpdb;
 
-		// Only a whole row from a batch can stand for this read; a light row cannot (memoised_rows()).
+		// Only a whole row from a batch can stand for this read; a light row cannot (memoised_rows()). A batch "no row" (array())
+		// returns null here, as an empty database answer does: the post is refused, never built from nothing.
 		$rows = self::memoised_rows( $post_id, true ) ?? CheckedRead::rows( $wpdb->prepare( "SELECT /* steadhand:post_row */ * FROM $wpdb->posts WHERE ID = %d", $post_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name.
 		if ( null === $rows || 1 !== count( $rows ) ) {
 			return null;
@@ -300,8 +318,12 @@ final class FreshPost {
 	 *
 	 * No batch is read, and $work runs with none, when the list has no positive IDs or more than BATCH_CAP of them, when the batch
 	 * read does not run cleanly (each confirmation then reads its own row, so a failed read is judged row by row, as before), or while
-	 * a write call is innermost. $work must not write: outcome() ignores the batch during a write call, but a write made inside $work
-	 * from a read would leave the other rows stale. Only read callbacks use this.
+	 * a write call is on the stack (Pipeline::in_write_call()). $work must not write: a write made inside $work from a read would
+	 * leave the other rows stale, and memoised_rows() ignores the batch under any write call anyway. Only read callbacks use this.
+	 *
+	 * A nested call keeps the enclosing batch's memo in $outer, and refresh() clears an ID at every level.
+	 *
+	 * @internal Steadhand's own list reads. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
 	 *
 	 * @param int[]    $post_ids Post IDs. Values that are not positive integers are ignored.
 	 * @param bool     $whole    Whether the batch reads every core column (POST_COLUMNS), or only CHECK_COLUMNS.
@@ -309,38 +331,46 @@ final class FreshPost {
 	 * @return mixed What $work returns.
 	 */
 	public static function with_rows( array $post_ids, bool $whole, callable $work ): mixed {
-		$previous   = self::$memo;
-		self::$memo = null;
+		self::$outer[] = self::$memo;
+		self::$memo    = null;
 
 		try {
 			$ids = self::batch_ids( $post_ids );
-			if ( self::$batching && array() !== $ids && ! Pipeline::is_write_call() ) {
+			if ( self::$batching && array() !== $ids && ! Pipeline::in_write_call() ) {
 				self::$memo = self::batch_read( $ids, $whole );
 			}
 
 			return $work();
 		} finally {
-			self::$memo = $previous;
+			self::$memo = array_pop( self::$outer );
 		}
 	}
 
 	/**
-	 * The stored rows of a post as the running batch read them, in the shape of CheckedRead::rows(): array() when the batch found no
-	 * row for the ID, a list of one row when it found one. Null when no batch row can stand for the read: there is no batch, a write
-	 * call is innermost, the ID was not in the batch or its rows were not attributable, or a light row was asked for a whole read. The
-	 * caller then reads the row itself, as it always has.
+	 * The stored rows of a post as the running batch read them, in the shape of CheckedRead::rows(): array() when the batch recorded
+	 * no row for the ID, a list of one row when it found one. Null when no batch row can stand for the read: there is no batch, a
+	 * write call is on the stack, the batch was read from another table than $wpdb->posts now names, the ID was not in the batch or
+	 * its rows were not attributable, or a light row was asked for a whole read. The caller then reads the row itself, as it always has.
+	 *
+	 * An empty array is a recorded "no row", and every caller must treat it as not known or as refused, never as "the post does not
+	 * exist": parent_permits() reads the parent itself when it gets array() (a query filter can shorten the batch, so a missing row
+	 * here proves nothing), and outcome() and stored_post() refuse on it.
+	 *
+	 * @internal Steadhand's own list reads. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
 	 *
 	 * @param int  $post_id Post ID.
 	 * @param bool $whole   Whether the read needs every core column.
 	 * @return array<int, array<string, mixed>>|null
 	 */
 	public static function memoised_rows( int $post_id, bool $whole ): ?array {
-		if ( null === self::$memo || Pipeline::is_write_call() ) {
+		global $wpdb;
+
+		if ( null === self::$memo || Pipeline::in_write_call() ) {
 			return null;
 		}
 
 		$entry = self::$memo[ $post_id ] ?? null;
-		if ( null === $entry || ( $whole && ! $entry['whole'] ) ) {
+		if ( null === $entry || ( $whole && ! $entry['whole'] ) || $entry['table'] !== $wpdb->posts ) {
 			return null;
 		}
 
@@ -372,7 +402,7 @@ final class FreshPost {
 	 *
 	 * @param int[] $ids   Distinct positive post IDs.
 	 * @param bool  $whole Whether to select every core column.
-	 * @return array<int, array{whole: bool, row: array<string, mixed>|null}>|null
+	 * @return array<int, array{whole: bool, row: array<string, mixed>|null, table: string}>|null
 	 */
 	private static function batch_read( array $ids, bool $whole ): ?array {
 		global $wpdb;
@@ -407,6 +437,7 @@ final class FreshPost {
 			$memo[ $id ] = array(
 				'whole' => $whole,
 				'row'   => $found[0] ?? null,
+				'table' => $wpdb->posts,
 			);
 		}
 

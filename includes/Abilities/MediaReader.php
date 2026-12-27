@@ -107,11 +107,14 @@ final class MediaReader {
 	 * an allowed type, so its attachments are refused, published or private (SPEC §14.1). list-media's SQL
 	 * (ListMedia::parent_rule_clauses()) must match this method, so the total counts the same rows the rows check keeps.
 	 *
-	 * The parent is always read from the database with a checked read, and the stored row decides. A post object in the
-	 * object cache under the parent's ID is not used: it is not confirmed against the row, and it may be a default-valued
-	 * object (WP_Post's defaults are type post and status publish) or another post's. A checked read that fails, or that
-	 * returns another post's row, refuses the attachment, so a read that fails is never taken as "the parent no longer
-	 * exists". Each check makes one read of the parent, so it is one read per check; the rule and the capability mapping are both checks.
+	 * The stored row decides. The parent's row comes from the running list batch (FreshPost::memoised_rows()) when the batch
+	 * holds one, and otherwise from a checked read of the parent. A post object in the object cache under the parent's ID is
+	 * not used: it is not confirmed against the row, and it may be a default-valued object (WP_Post's defaults are type post
+	 * and status publish) or another post's. A checked read that fails, or that returns another post's row, refuses the
+	 * attachment, so a read that fails is never taken as "the parent no longer exists". An empty answer ("no row") is taken
+	 * as "the parent no longer exists" only when it comes from the parent's own single read. A batch "no row" is not proof of
+	 * that (a query filter can shorten the batch), so it always leads to that read. A list has one batch, so a row the batch
+	 * holds costs no statement; the rule and the capability mapping are both checks of the same parent.
 	 *
 	 * @param \WP_Post $attachment Attachment.
 	 */
@@ -123,9 +126,10 @@ final class MediaReader {
 
 		global $wpdb;
 
-		// A list that confirms its rows in one batch (FreshPost::with_rows()) has the parent's stored row already; then no statement runs.
+		// A list that confirms its rows in one batch (FreshPost::with_rows()) has the parent's stored row already; then no statement
+		// runs. A batch "no row" (array()) is not "the parent no longer exists": the parent is read on its own, and that read decides.
 		$rows = FreshPost::memoised_rows( $parent_id, false );
-		if ( null === $rows ) {
+		if ( null === $rows || array() === $rows ) {
 			$rows = CheckedRead::rows(
 				$wpdb->prepare(
 					"SELECT /* steadhand:media_parent */ ID, post_type, post_status FROM $wpdb->posts WHERE ID = %d",

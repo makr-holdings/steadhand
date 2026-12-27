@@ -138,6 +138,22 @@ final class Pipeline {
 	}
 
 	/**
+	 * Whether any Steadhand call on the stack is a write call, however deep it is. is_write_call() looks only at the innermost
+	 * call, so a read call nested in a write call (as_read()) answers false there; this answers true, and it does so while a
+	 * write call is only on the stack, not running at the innermost level.
+	 *
+	 * Unlike is_write_call() it does not stop at shutdown: a write call still on the stack during shutdown still counts, so the
+	 * stricter answer is the one given. Used where a stored batch of rows must be ignored under a write (FreshPost).
+	 *
+	 * @internal Steadhand's own use (FreshPost). Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
+	 * @return bool
+	 */
+	public static function in_write_call(): bool {
+		return in_array( true, self::$calls, true );
+	}
+
+	/**
 	 * The name of the ability whose call is innermost and is authorizing or executing right now, or '' outside a call.
 	 *
 	 * It follows the same rules as is_write_call(): it is '' once shutdown has begun, and it is the innermost call's name, so a
