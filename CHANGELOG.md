@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+## [0.5.10] - 2026-12-27
+
 ### Security
 - Security: a dynamic gallery (`get-rendered` on a `core/gallery` with `dynamicContent`) no longer prints an image or caption from the object cache that its stored row does not match. Each attachment the gallery lists is confirmed against its whole stored row, caption included, and a gallery with one that cannot be confirmed is omitted. On a WordPress version without the dynamic gallery function (WordPress 6.9 has none), such a gallery is omitted.
 - Security: for a statement the guard sees (one run inside a Steadhand call), a database read that a filter blanks no longer returns the rows of an earlier statement. Each Steadhand call clears them, so core's slug loop cannot run without end while a uniqueness read is blanked; a save with a taken slug is refused as unchecked, as before. Known limit: a query callback added at the highest priority after Steadhand's runs after it, so a statement it blanks is not cleared.
