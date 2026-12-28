@@ -328,7 +328,7 @@ final class DraftShownRulesTest extends TrashTestCase {
 		update_option( 'page_for_posts', $page );
 		$this->draft_only();
 
-		$this->assertTrue( TrashRules::is_posts_page( $page ), 'The posts page is named even when it is also the front page.' );
+		$this->assertSame( 'posts', TrashRules::posts_page_state( $page ), 'The posts page is named even when it is also the front page.' );
 		$before = get_post( $page )->post_title;
 		$result = $this->retitle( $page );
 
@@ -348,7 +348,7 @@ final class DraftShownRulesTest extends TrashTestCase {
 		$this->with_failing_query(
 			'steadhand:trash_options',
 			function () use ( $page ): void {
-				$this->assertTrue( TrashRules::is_posts_page( $page ), 'A failed stored read answers true.' );
+				$this->assertSame( 'unreadable', TrashRules::posts_page_state( $page ), 'A failed stored read is reported as unreadable.' );
 				$result = $this->retitle( $page );
 				$this->assertWPError( $result, 'The title change is refused while the stored row cannot be read.' );
 				$this->assertStringContainsString( 'Steadhand cannot check', $result->get_error_message(), 'Unreadable options: the text does not name a posts page it could not confirm.' );
@@ -444,6 +444,63 @@ final class DraftShownRulesTest extends TrashTestCase {
 				),
 			)
 		);
+	}
+
+	/**
+	 * The trash marker of a trashed child is read once per walk, not once per attachment under it: a parent whose trashed draft child holds
+	 * 30 images makes the same number of marker reads for one edit as a parent whose child holds one image.
+	 */
+	public function test_the_trash_marker_is_read_once_per_walk_whatever_the_number_of_images_under_the_trashed_child(): void {
+		update_option( 'wp_attachment_pages_enabled', '1' );
+		$one_image = $this->page( 'draft', 'one-image-parent' );
+		$one_kid   = $this->page( 'draft', 'one-image-kid', $one_image );
+		$this->attachment_of( $one_kid );
+		wp_trash_post( $one_kid );
+
+		$many = $this->page( 'draft', 'many-image-parent' );
+		$kid  = $this->page( 'draft', 'many-image-kid', $many );
+		for ( $i = 0; $i < 30; $i++ ) {
+			$this->attachment_of( $kid );
+		}
+		wp_trash_post( $kid );
+		$this->draft_only();
+
+		$count_marker_reads = function ( int $post_id ): int {
+			$count  = 0;
+			$filter = static function ( $query ) use ( &$count ) {
+				if ( str_contains( (string) $query, '_wp_trash_meta_status' ) ) {
+					++$count;
+				}
+
+				return $query;
+			};
+
+			add_filter( 'query', $filter, 10, 1 );
+			try {
+				$this->assert_allowed(
+					self::EDIT,
+					array(
+						'id'         => $post_id,
+						'operations' => array(
+							array(
+								'op'     => 'append',
+								'markup' => self::NEW_BLOCK,
+							),
+						),
+					)
+				);
+			} finally {
+				remove_filter( 'query', $filter, 10 );
+			}
+
+			return $count;
+		};
+
+		$reads_for_one  = $count_marker_reads( $one_image );
+		$reads_for_many = $count_marker_reads( $many );
+
+		$this->assertGreaterThan( 0, $reads_for_one, 'The marker is read for the trashed child.' );
+		$this->assertSame( $reads_for_one, $reads_for_many, 'Thirty attachments under one trashed child read its marker as often as one does.' );
 	}
 
 	/**
