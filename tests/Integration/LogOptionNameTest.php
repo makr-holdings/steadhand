@@ -185,6 +185,33 @@ final class LogOptionNameTest extends OptionTestCase {
 	}
 
 	/**
+	 * Positive: a refused update-option call with a 1,500-character value and a 1,500-character expected value is stored as a summary
+	 * within the 2 KB cap, and the change log still names the option, in the agent's view and the admin list.
+	 */
+	public function test_a_refused_update_option_with_long_values_still_names_the_option(): void {
+		$this->option_agent();
+
+		$result = $this->execute_ability( self::UPDATE_OPTION, $this->args( 'blogname', str_repeat( 'a', 1500 ), str_repeat( 'b', 1500 ) ) );
+		$this->assertWPError( $result, 'The long value is refused.' );
+
+		$input = $this->newest_input( self::UPDATE_OPTION );
+		$this->assertLessThanOrEqual( 2048, strlen( $input ), 'A refused call stores at most 2 KB of input.' );
+		$this->assertSame( array( 'blogname' ), $this->option_names_in_agent_log(), 'The agent\'s change log names the option.' );
+		$this->assertStringContainsString( 'option #0 (blogname)', $this->render_as( $this->admin_id() ) );
+	}
+
+	/**
+	 * Negative: the same long refusal for an option that is not on the allowlist stores no name, so the log names nothing.
+	 */
+	public function test_a_refused_update_option_with_long_values_names_no_option_that_is_not_allowed(): void {
+		$this->option_agent();
+
+		$this->execute_ability( self::UPDATE_OPTION, $this->args( 'myplugin_tagline', str_repeat( 'a', 1500 ), str_repeat( 'b', 1500 ) ) );
+
+		$this->assertSame( array( '' ), $this->option_names_in_agent_log() );
+	}
+
+	/**
 	 * Positive: an entry of another ability names no option, even when its input has the key, and it still matches the output schema.
 	 */
 	public function test_other_abilities_have_an_empty_object_name(): void {

@@ -384,7 +384,9 @@ final class PostFields {
 		}
 
 		// A draft-like post that a published classic menu item links to is public through the menu's title (MetaCaps::is_menu_linked()).
-		// The menu is public, so saying so reveals nothing that a visitor cannot see. The same code and status as the other refusals.
+		// The refusal says that a published menu may link to the post. It is given only for a post the agent can read, and get-menu
+		// needs only steadhand_read and lists the same items, so the sentence reveals nothing the agent could not already see. The same
+		// code and status as the other refusals.
 		if ( in_array( (string) $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) && MetaCaps::is_menu_linked( (int) $post->ID ) ) {
 			return new \WP_Error(
 				'steadhand_forbidden',

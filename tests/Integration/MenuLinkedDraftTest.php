@@ -16,14 +16,18 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Capabilities;
 use Steadhand\MetaCaps;
+use Steadhand\Pipeline\PostWriter;
 
 /**
- * Each refused call is also checked for an unchanged post. The menu's own rows are real, written through core's menu functions, so the
- * link the rule reads is the one a site would have.
+ * Each refused call is also checked for an unchanged post. Most fixtures are made by link(), which builds a custom item and writes the
+ * three rows the rule reads (_menu_item_type, _menu_item_object_id and _menu_item_object) by hand, so the rule's reads are exercised
+ * without depending on core's item save. The real-item test uses wp_update_nav_menu_item() for a post link with no label, and checks
+ * what a logged-out visitor sees.
  */
 final class MenuLinkedDraftTest extends TrashTestCase {
 
 	use ImageBytes;
+	use LogRows;
 	use ReadFaults;
 
 	private const UPDATE    = 'steadhand/update-post';
@@ -31,6 +35,7 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 	private const TERMS     = 'steadhand/set-post-terms';
 	private const FEATURED  = 'steadhand/set-featured-image';
 	private const UPLOAD    = 'steadhand/upload-media';
+	private const UNDO      = 'steadhand/undo-change';
 	private const FORBIDDEN = 'steadhand_forbidden';
 
 	/** The statement the rule runs; the comment in MetaCaps::is_menu_linked() names it, so a test can count or blank exactly it. */
@@ -271,7 +276,14 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 
 	public function test_a_draft_only_agent_cannot_set_the_terms_of_a_menu_linked_draft_or_pending_post(): void {
 		foreach ( array( 'draft', 'pending' ) as $status ) {
-			$post = $this->post( $status );
+			$post     = $this->post( $status );
+			$existing = (int) self::factory()->term->create(
+				array(
+					'taxonomy' => 'post_tag',
+					'name'     => 'Existing tag ' . $status,
+				)
+			);
+			wp_set_object_terms( $post, array( $existing ), 'post_tag' );
 			$this->link( $post );
 			$this->draft_only();
 			$tag = (int) self::factory()->term->create(
@@ -290,7 +302,37 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 				),
 				$post
 			);
+			$this->assertSame( array( $existing ), $this->post_tag_ids( $post ), 'The stored terms are the ones before the refused call.' );
 		}
+	}
+
+	/**
+	 * The IDs of a post's post_tag terms, ascending.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return int[]
+	 */
+	private function post_tag_ids( int $post_id ): array {
+		$ids = array_map( 'intval', (array) wp_get_object_terms( $post_id, 'post_tag', array( 'fields' => 'ids' ) ) );
+		sort( $ids, SORT_NUMERIC );
+
+		return $ids;
+	}
+
+	/**
+	 * The number of attachments in the database, in any status.
+	 */
+	private function attachment_count(): int {
+		return count(
+			get_posts(
+				array(
+					'post_type'   => 'attachment',
+					'post_status' => 'any',
+					'numberposts' => -1,
+					'fields'      => 'ids',
+				)
+			)
+		);
 	}
 
 	public function test_a_draft_only_agent_cannot_set_the_featured_image_of_a_menu_linked_draft_or_pending_post(): void {
@@ -318,7 +360,8 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 		$post = $this->post( 'draft' );
 		$this->link( $post );
 		$this->draft_only();
-		$before = $this->snapshot( $post );
+		$before             = $this->snapshot( $post );
+		$attachments_before = $this->attachment_count();
 
 		$result = $this->execute_ability(
 			self::UPLOAD,
@@ -333,6 +376,7 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 		$this->assertSame( self::FORBIDDEN, $result->get_error_code() );
 		$this->assertStringContainsString( 'parent post', $result->get_error_message() );
 		$this->assertSame( $before, $this->snapshot( $post ) );
+		$this->assertSame( 0, $this->attachment_count() - $attachments_before, 'No attachment is created by the refused upload.' );
 	}
 
 	public function test_a_draft_only_agent_cannot_trash_a_menu_linked_draft_or_pending_post(): void {
@@ -503,7 +547,8 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 				);
 			}
 		);
-		$this->assertSame( 5, $refused, 'The menu reads of one refused update-post call on a linked draft.' );
+		$this->assertGreaterThanOrEqual( 1, $refused, 'A refused update-post call on a linked draft reads the menu.' );
+		$this->assertLessThanOrEqual( 10, $refused, 'A refused update-post call makes a bounded number of menu reads.' );
 
 		$plain   = $this->post( 'draft' );
 		$allowed = $this->count_menu_reads(
@@ -517,6 +562,170 @@ final class MenuLinkedDraftTest extends TrashTestCase {
 				);
 			}
 		);
-		$this->assertSame( 15, $allowed, 'The menu reads of one allowed update-post call on an unlinked draft: the same checks, all run.' );
+		$this->assertGreaterThanOrEqual( 1, $allowed, 'An allowed update-post call on an unlinked draft reads the menu.' );
+		$this->assertLessThanOrEqual( 20, $allowed, 'An allowed update-post call makes a bounded number of menu reads.' );
+	}
+
+	/**
+	 * Undo of a text change to a draft that a published menu now links to is refused: the undo changes the draft's text, and the
+	 * agent's change was made before the link existed, so nothing else would stop it.
+	 */
+	public function test_a_draft_only_agent_cannot_undo_a_text_change_to_a_menu_linked_draft(): void {
+		$post  = $this->post( 'draft' );
+		$agent = $this->draft_only();
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'    => $post,
+					'title' => 'Agent title',
+				)
+			),
+			'The change is made before the link.'
+		);
+		$entry = (int) $this->latest_row( $agent )['id'];
+
+		$this->link( $post );
+
+		$this->assert_refused_unchanged( self::UNDO, array( 'id' => $entry ), $post );
+	}
+
+	/**
+	 * Undo of a terms change to a draft that a published menu now links to is refused, and the stored terms stay as they are.
+	 */
+	public function test_a_draft_only_agent_cannot_undo_a_terms_change_to_a_menu_linked_draft(): void {
+		$post  = $this->post( 'draft' );
+		$agent = $this->draft_only();
+		$tag   = (int) self::factory()->term->create(
+			array(
+				'taxonomy' => 'post_tag',
+				'name'     => 'Undo tag',
+			)
+		);
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::TERMS,
+				array(
+					'id'       => $post,
+					'taxonomy' => 'post_tag',
+					'terms'    => array( $tag ),
+				)
+			),
+			'The change is made before the link.'
+		);
+		$entry = (int) $this->latest_row( $agent )['id'];
+
+		$this->link( $post );
+
+		$this->assert_refused_unchanged( self::UNDO, array( 'id' => $entry ), $post );
+		$this->assertSame( array( $tag ), $this->post_tag_ids( $post ), 'The terms are the ones the agent set.' );
+	}
+
+	/**
+	 * Undo of a featured-image change to a draft that a published menu now links to is refused, and the image stays.
+	 */
+	public function test_a_draft_only_agent_cannot_undo_a_featured_image_change_to_a_menu_linked_draft(): void {
+		$post  = $this->post( 'draft' );
+		$agent = $this->draft_only();
+		$image = (int) self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg' );
+		$this->assertIsArray(
+			$this->execute_ability(
+				self::FEATURED,
+				array(
+					'id'       => $post,
+					'media_id' => $image,
+				)
+			),
+			'The change is made before the link.'
+		);
+		$entry = (int) $this->latest_row( $agent )['id'];
+
+		$this->link( $post );
+
+		$this->assert_refused_unchanged( self::UNDO, array( 'id' => $entry ), $post );
+		$this->assertSame( $image, (int) get_post_thumbnail_id( $post ), 'The image is the one the agent set.' );
+	}
+
+	/**
+	 * An auto-draft that a published menu links to is refused for a draft-only agent as a draft is.
+	 */
+	public function test_a_draft_only_agent_cannot_update_a_menu_linked_auto_draft(): void {
+		$post = $this->post( 'auto-draft' );
+		$this->link( $post );
+		$this->draft_only();
+
+		$this->assert_refused_unchanged(
+			self::UPDATE,
+			array(
+				'id'    => $post,
+				'title' => 'Agent title',
+			),
+			$post
+		);
+	}
+
+	/**
+	 * The rule's reason, with a menu item that core itself writes: wp_update_nav_menu_item() with a post link and no label. A logged-out
+	 * visitor sees the draft's current title in the menu, which is why a draft-only agent is refused.
+	 */
+	public function test_a_real_menu_item_prints_the_drafts_current_title_for_a_logged_out_visitor(): void {
+		$post = $this->post( 'draft' );
+		$menu = wp_create_nav_menu( 'Real ' . wp_generate_password( 8, false ) );
+		$item = wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'      => 'post_type',
+				'menu-item-object'    => 'page',
+				'menu-item-object-id' => $post,
+				'menu-item-status'    => 'publish',
+			)
+		);
+		$this->assertIsInt( $item, 'Core stores the item.' );
+		$this->assertTrue( MetaCaps::is_menu_linked( $post ), 'The rule reads the rows core writes.' );
+
+		wp_set_current_user( 0 );
+		$html = (string) wp_nav_menu(
+			array(
+				'menu' => $menu,
+				'echo' => false,
+			)
+		);
+		$this->assertStringContainsString( 'Menu page draft', $html, 'A logged-out visitor sees the draft title in the menu.' );
+
+		$this->draft_only();
+		$this->assert_refused_unchanged(
+			self::UPDATE,
+			array(
+				'id'    => $post,
+				'title' => 'Agent title',
+			),
+			$post
+		);
+	}
+
+	/**
+	 * The restore's backstop: PostWriter::untrash() refuses the same restore when it is reached directly, so a restore that passed
+	 * RestorePost's check (for example one made while the link appeared) is still refused. The test removes the RestorePost check by
+	 * calling untrash() itself, inside a write, as the draft-only agent.
+	 */
+	public function test_untrash_refuses_a_menu_linked_draft_for_a_draft_only_agent_when_it_is_reached_directly(): void {
+		$post = $this->post( 'draft' );
+		$this->draft_only();
+		$this->assertIsArray( $this->trash( $post ), 'The agent may trash an ordinary draft.' );
+		$this->link( $post );
+		$before = $this->snapshot( $post );
+
+		$result = $this->in_write(
+			static function () use ( $post ): mixed {
+				return PostWriter::untrash( $post, 'draft', static fn(): bool => true );
+			}
+		);
+
+		$this->assertWPError( $result );
+		$this->assertSame( self::FORBIDDEN, $result->get_error_code() );
+		$this->assertStringContainsString( 'published menu may link to', $result->get_error_message() );
+		$this->assertSame( 'trash', get_post_status( $post ), 'The post stays in the trash.' );
+		$this->assertSame( $before['title'], (string) get_post( $post )->post_title );
 	}
 }

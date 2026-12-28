@@ -129,4 +129,53 @@ final class GetRenderedLoopBudgetTest extends ReadToolTestCase {
 		$this->assertSame( GetRendered::MAX_LOOPS_PER_RENDER, substr_count( $first, self::TITLE ), 'The first render.' );
 		$this->assertSame( GetRendered::MAX_LOOPS_PER_RENDER, substr_count( $second, self::TITLE ), 'The second render starts with a fresh budget.' );
 	}
+	/**
+	 * A page list outside a loop, one instance: the class that marks each rendered page list.
+	 */
+	private const PAGE_LIST_MARK = 'wp-block-page-list';
+
+	/**
+	 * Fifty-one page lists side by side: the first fifty render and the fifty-first renders as nothing. A page list runs a query for
+	 * each instance outside a loop, so the listing budget counts it.
+	 */
+	public function test_fifty_one_listing_blocks_render_the_first_fifty(): void {
+		$html = $this->rendered( str_repeat( "<!-- wp:page-list /-->\n\n", GetRendered::MAX_LISTING_BLOCKS_PER_RENDER + 1 ) );
+
+		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $html, self::PAGE_LIST_MARK ), 'Fifty page lists render; the fifty-first does not.' );
+	}
+
+	/**
+	 * Fifty query totals inside query blocks, each one a listing block: the budget is shared by the listing blocks of one render,
+	 * so with the fifty of page lists in the same content the count is still fifty.
+	 */
+	public function test_the_listing_budget_is_shared_by_the_listing_blocks_of_one_render(): void {
+		$query = '<!-- wp:query {"query":{"perPage":1,"postType":"post","inherit":false}} --><!-- wp:query-total /--><!-- /wp:query -->';
+		$html  = $this->rendered( str_repeat( $query . "\n\n", GetRendered::MAX_LISTING_BLOCKS_PER_RENDER + 1 ) . str_repeat( "<!-- wp:page-list /-->\n\n", 5 ) );
+
+		$this->assertSame( 0, substr_count( $html, self::PAGE_LIST_MARK ), 'The page lists come after the budget is spent, so none renders.' );
+	}
+
+	/**
+	 * An ordinary page with one query loop and its pagination renders in full: the loop, its title and the pagination are within
+	 * both budgets.
+	 */
+	public function test_an_ordinary_query_loop_with_its_pagination_renders_in_full(): void {
+		// A second post makes a second page, so the pagination has numbers to show.
+		$this->admin_post( array( 'post_title' => 'Budget second post' ) );
+		$content = '<!-- wp:query {"query":{"perPage":1,"postType":"post","inherit":false}} --><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --><!-- wp:query-pagination --><!-- wp:query-pagination-numbers /--><!-- /wp:query-pagination --><!-- /wp:query -->';
+		$html    = $this->rendered( $content );
+
+		$this->assertStringContainsString( self::TITLE, $html, 'The loop renders its post.' );
+		$this->assertStringContainsString( 'wp-block-query-pagination', $html, 'The pagination renders.' );
+	}
+
+	/**
+	 * Each render gets a fresh listing budget, so a second render of fifty page lists renders all fifty.
+	 */
+	public function test_two_renders_each_get_a_fresh_listing_budget(): void {
+		$content = str_repeat( "<!-- wp:page-list /-->\n\n", GetRendered::MAX_LISTING_BLOCKS_PER_RENDER + 1 );
+
+		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $this->rendered( $content ), self::PAGE_LIST_MARK ) );
+		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $this->rendered( $content ), self::PAGE_LIST_MARK ) );
+	}
 }

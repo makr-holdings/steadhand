@@ -518,12 +518,6 @@ final class DbLoggerTest extends LogTestCase {
 	}
 
 	/**
-	 * Stores refused calls for one user.
-	 *
-	 * @param int $user_id User ID.
-	 * @param int $times   How many refusals.
-	 */
-	/**
 	 * A refused call's input of 1 KB of JSON is stored in full: the cap for a refusal is 2 KB.
 	 */
 	public function test_a_refused_call_with_one_kilobyte_of_input_is_stored_in_full(): void {
@@ -555,6 +549,28 @@ final class DbLoggerTest extends LogTestCase {
 	}
 
 	/**
+	 * A refused call with many long multibyte keys: the summary's key list is cut until the stored row is within 2 KB, and it stays valid
+	 * JSON. Each key is 40 euro signs, which JSON writes as six-byte escapes, so the uncut summary of 50 keys is far over the cap.
+	 */
+	public function test_a_refused_call_with_many_long_multibyte_keys_is_stored_within_the_cap(): void {
+		$user_id = self::factory()->user->create();
+		$input   = array();
+		for ( $i = 0; $i < 60; $i++ ) {
+			$input[ str_repeat( "\u{20AC}", 40 ) . $i ] = 'x';
+		}
+
+		$this->log( $this->entry( $user_id, Entry::RESULT_BLOCKED, '', $input ) );
+
+		$stored = $this->latest_row( $user_id )['input'];
+		$this->assertLessThanOrEqual( 2048, strlen( $stored ), 'A refused call stores at most 2 KB of input.' );
+		$decoded = json_decode( $stored, true );
+		$this->assertIsArray( $decoded, 'The stored input must be valid JSON.' );
+		$this->assertTrue( $decoded['truncated'] );
+		$this->assertArrayHasKey( 'keys_omitted', $decoded, 'Cut keys are counted.' );
+		$this->assertSame( 50, count( $decoded['keys'] ) + $decoded['keys_omitted'], 'The kept and the omitted keys make the first 50.' );
+	}
+
+	/**
 	 * An ok entry keeps its input in full at 3 KB: the refusal cap applies to refused calls only.
 	 */
 	public function test_an_ok_call_with_three_kilobytes_of_input_is_stored_in_full(): void {
@@ -581,6 +597,12 @@ final class DbLoggerTest extends LogTestCase {
 		$this->assertSame( $last, $this->latest_row( $user_id )['id'], 'No row is written past the limit.' );
 	}
 
+	/**
+	 * Stores refused calls for one user.
+	 *
+	 * @param int $user_id User ID.
+	 * @param int $times   How many refusals.
+	 */
 	private function refuse( int $user_id, int $times ): void {
 		for ( $i = 0; $i < $times; $i++ ) {
 			$this->log( $this->entry( $user_id, Entry::RESULT_BLOCKED ) );
