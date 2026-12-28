@@ -185,6 +185,66 @@ final class LogOptionNameTest extends OptionTestCase {
 	}
 
 	/**
+	 * Positive: a refused update-option call with a 1,500-character value and a 1,500-character expected value is stored as a summary
+	 * within the 2 KB cap, and the change log still names the option, in the agent's view and the admin list.
+	 */
+	public function test_a_refused_update_option_with_long_values_still_names_the_option(): void {
+		$this->option_agent();
+
+		$result = $this->execute_ability( self::UPDATE_OPTION, $this->args( 'blogname', str_repeat( 'a', 1500 ), str_repeat( 'b', 1500 ) ) );
+		$this->assertWPError( $result, 'The long value is refused.' );
+
+		$input = $this->newest_input( self::UPDATE_OPTION );
+		$this->assertLessThanOrEqual( 2048, strlen( $input ), 'A refused call stores at most 2 KB of input.' );
+		$this->assertSame( array( 'blogname' ), $this->option_names_in_agent_log(), 'The agent\'s change log names the option.' );
+		$this->assertStringContainsString( 'option #0 (blogname)', $this->render_as( $this->admin_id() ) );
+	}
+
+	/**
+	 * Positive: a refused update-option call over 16 KB of input (17,000 characters in each of two fields) stores a summary that keeps
+	 * the option name. The value is over the schema's maximum, so the refusal is schema-invalid, its object type is empty, and the log
+	 * names no option for it, as before this change; what is kept is the option in the stored input.
+	 */
+	public function test_a_refused_update_option_over_16_kilobytes_keeps_the_option_in_its_summary(): void {
+		$this->option_agent();
+
+		$this->execute_ability( self::UPDATE_OPTION, $this->args( 'blogname', str_repeat( 'a', 17000 ), str_repeat( 'b', 17000 ) ) );
+
+		$input = $this->newest_input( self::UPDATE_OPTION );
+		$this->assertLessThanOrEqual( 2048, strlen( $input ), 'A refused call stores at most 2 KB of input.' );
+		$this->assertSame( 'blogname', json_decode( $input, true )['option'] ?? null, 'The stored input keeps the option name.' );
+	}
+
+	/**
+	 * Positive: the same for a refused call over the redaction scan limit (300,000 characters, past MAX_RAW_INPUT_BYTES). That input is
+	 * not scanned at all, the stored input stays within 2 KB, and it keeps the option name and the summary's size. As in the test above,
+	 * the refusal is schema-invalid, so the log names no option for it.
+	 */
+	public function test_a_refused_update_option_over_the_scan_limit_keeps_the_option_in_a_summary(): void {
+		$this->option_agent();
+
+		$this->execute_ability( self::UPDATE_OPTION, $this->args( 'blogname', str_repeat( 'a', 300000 ) ) );
+
+		$input   = $this->newest_input( self::UPDATE_OPTION );
+		$decoded = json_decode( $input, true );
+		$this->assertLessThanOrEqual( 2048, strlen( $input ), 'A refused call stores at most 2 KB of input.' );
+		$this->assertIsArray( $decoded, 'The stored input is valid JSON.' );
+		$this->assertTrue( $decoded['truncated'] ?? false, 'An input over the scan limit is stored as its summary.' );
+		$this->assertSame( 'blogname', $decoded['option'] ?? null, 'The stored summary keeps the option name.' );
+	}
+
+	/**
+	 * Negative: the same long refusal for an option that is not on the allowlist stores no name, so the log names nothing.
+	 */
+	public function test_a_refused_update_option_with_long_values_names_no_option_that_is_not_allowed(): void {
+		$this->option_agent();
+
+		$this->execute_ability( self::UPDATE_OPTION, $this->args( 'myplugin_tagline', str_repeat( 'a', 1500 ), str_repeat( 'b', 1500 ) ) );
+
+		$this->assertSame( array( '' ), $this->option_names_in_agent_log() );
+	}
+
+	/**
 	 * Positive: an entry of another ability names no option, even when its input has the key, and it still matches the output schema.
 	 */
 	public function test_other_abilities_have_an_empty_object_name(): void {

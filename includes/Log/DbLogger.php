@@ -25,6 +25,12 @@ final class DbLogger implements Logger {
 	public const MAX_INPUT_BYTES = 16384;
 
 	/**
+	 * The most bytes of stored input for a refused call (a blocked entry). A larger input is stored as its summary, the same form an
+	 * oversized input gets. A refused call changed nothing, and any agent that connects can make one, so it is held to this smaller size.
+	 */
+	private const MAX_BLOCKED_INPUT_BYTES = 2048;
+
+	/**
 	 * Largest input that is scanned for secrets, in bytes of JSON. Larger input is not scanned at all: it is replaced
 	 * by the summary, so the scan never runs over a huge document.
 	 */
@@ -130,8 +136,6 @@ final class DbLogger implements Logger {
 			return false;
 		}
 
-		$input_json = $this->input_json( $entry->input );
-
 		// Only refusals are throttled. An error is written after execute() ran, so it is always stored.
 		if ( Entry::RESULT_BLOCKED === $entry->result ) {
 			$recent = $this->recent_refusals( $entry->user_id );
@@ -157,6 +161,18 @@ final class DbLogger implements Logger {
 					return $this->store( $marker, '{}' );
 				}
 			}
+		}
+
+		// Built after the throttle, so a refusal that is not stored does not pay for redacting its input.
+		$summarised = false;
+		$input_json = $this->input_json( $entry->input, $summarised );
+
+		// A refused call's stored input is capped at MAX_BLOCKED_INPUT_BYTES. A refused input that input_json() summarised (too
+		// large to scan, or too large after redaction) is always rebuilt here, so the option name and the key list are kept within the
+		// cap whatever the input's size. A refused input that is short enough is stored as it is.
+		if ( Entry::RESULT_BLOCKED === $entry->result && ( $summarised || strlen( $input_json ) > self::MAX_BLOCKED_INPUT_BYTES ) ) {
+			$raw        = wp_json_encode( $entry->input );
+			$input_json = $this->blocked_summary( $entry->ability, $entry->input, false === $raw ? 0 : strlen( $raw ) );
 		}
 
 		return $this->store( $entry, $input_json );
@@ -566,12 +582,15 @@ final class DbLogger implements Logger {
 	 * replaced by a summary: whether it was truncated, its original size and its top-level key names, each key redacted.
 	 * The input over MAX_RAW_INPUT_BYTES is not scanned at all.
 	 *
-	 * @param array<string, mixed> $input Input as given.
+	 * @param array<string, mixed> $input      Input as given.
+	 * @param bool                 $summarised Set to true when the result is a summary rather than the redacted input.
 	 * @return string JSON text.
 	 */
-	private function input_json( array $input ): string {
+	private function input_json( array $input, bool &$summarised = false ): string {
 		$raw = wp_json_encode( $input );
 		if ( false === $raw || strlen( $raw ) > self::MAX_RAW_INPUT_BYTES ) {
+			$summarised = true;
+
 			return $this->summary( $input, false === $raw ? 0 : strlen( $raw ) );
 		}
 
@@ -586,6 +605,8 @@ final class DbLogger implements Logger {
 			return $json;
 		}
 
+		$summarised = true;
+
 		return $this->summary( $input, strlen( $raw ) );
 	}
 
@@ -597,20 +618,77 @@ final class DbLogger implements Logger {
 	 * @return string JSON text.
 	 */
 	private function summary( array $input, int $bytes ): string {
+		$summary = wp_json_encode(
+			array(
+				'truncated' => true,
+				'bytes'     => $bytes,
+				'keys'      => $this->summary_keys( $input ),
+			)
+		);
+
+		return false === $summary ? '{"truncated":true,"bytes":0,"keys":[]}' : $summary;
+	}
+
+	/**
+	 * The summary of a refused call's input, held to MAX_BLOCKED_INPUT_BYTES. The key list is cut from the end until the JSON
+	 * fits; a cut adds `keys_omitted` (the number of keys left out). With no keys left the summary still has its size. An
+	 * update-option call whose option the change log names (OptionRules::logged_name(), the same check the log reads with) also keeps
+	 * `option`, so the log still names it; the field counts toward the cap like the keys.
+	 *
+	 * @param string                  $ability Ability name.
+	 * @param array<array-key, mixed> $input   Input as given.
+	 * @param int                     $bytes   Original size in bytes of JSON, or 0 if it cannot be encoded.
+	 * @return string JSON text.
+	 */
+	private function blocked_summary( string $ability, array $input, int $bytes ): string {
+		$keys   = $this->summary_keys( $input );
+		$option = null;
+		// An option name is at most 64 characters (OptionRules::valid_name()), so a longer value is not read at all.
+		if ( 'steadhand/update-option' === $ability && isset( $input['option'] ) && is_string( $input['option'] ) && strlen( $input['option'] ) <= 64 ) {
+			$encoded = wp_json_encode( array( 'option' => $input['option'] ) );
+			$option  = false === $encoded ? '' : OptionRules::logged_name( $ability, 'option', $encoded );
+		}
+
+		$omit = 0;
+		while ( true ) {
+			$data = array(
+				'truncated' => true,
+				'bytes'     => $bytes,
+				'keys'      => $keys,
+			);
+			if ( $omit > 0 ) {
+				$data['keys_omitted'] = $omit;
+			}
+			if ( null !== $option && '' !== $option ) {
+				$data['option'] = $option;
+			}
+
+			$json = wp_json_encode( $data );
+			if ( false === $json ) {
+				return '{"truncated":true,"bytes":0,"keys":[]}';
+			}
+			if ( strlen( $json ) <= self::MAX_BLOCKED_INPUT_BYTES || array() === $keys ) {
+				return $json;
+			}
+
+			array_pop( $keys );
+			++$omit;
+		}
+	}
+
+	/**
+	 * The first MAX_KEYS top-level key names of an input, each redacted and cut to MAX_KEY_BYTES.
+	 *
+	 * @param array<array-key, mixed> $input Input as given.
+	 * @return string[]
+	 */
+	private function summary_keys( array $input ): array {
 		$keys = array();
 		foreach ( array_slice( array_keys( $input ), 0, self::MAX_KEYS ) as $key ) {
 			$keys[] = PostReader::cut_utf8( Redactor::text( (string) $key ), self::MAX_KEY_BYTES );
 		}
 
-		$summary = wp_json_encode(
-			array(
-				'truncated' => true,
-				'bytes'     => $bytes,
-				'keys'      => $keys,
-			)
-		);
-
-		return false === $summary ? '{"truncated":true,"bytes":0,"keys":[]}' : $summary;
+		return $keys;
 	}
 
 	/**

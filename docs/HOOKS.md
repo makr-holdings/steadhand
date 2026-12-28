@@ -285,7 +285,7 @@ Runs after Steadhand has stored a change-log entry. It is applied in `Steadhand\
     - `ability` (`string`): the ability name, for example `steadhand/get-post`.
     - `object_type` (`string`): `post`, `attachment`, or `''` when the call names no object.
     - `object_id` (`int`): the ID the call named, or 0.
-    - `input` (`string`): the stored input as JSON text. It is a string, not an array. It is either the redacted input or a summary (`{"truncated":true,"bytes":N,"keys":[...]}`). Post content is stored as a digest of the submitted text, not as text (SPEC section 7).
+    - `input` (`string`): the stored input as JSON text. It is a string, not an array. It is either the redacted input or a summary (`{"truncated":true,"bytes":N,"keys":[...]}`). A refused call's input over 2 KB is always a summary, so a listener can receive one for a refusal: its `keys` may be cut from the end, with `keys_omitted` giving the number left out of the first 50 keys, and for `update-option` it also has `option`, the option name. The change log names the option where it did before: a refusal that fails the schema has no object type, so its object name stays empty. Post content is stored as a digest of the submitted text, not as text (SPEC section 7).
     - `result` (`string`): `ok`, `blocked`, `fixed` or `error`. `fixed` means a guardrail rewrote the input. No built-in rule does that yet.
     - `message` (`string`): the message for a refused or failed call, or `''`.
     - `guardrail_notes` (`string`): the notes the guardrails recorded for a write, joined by newlines, or `''`.

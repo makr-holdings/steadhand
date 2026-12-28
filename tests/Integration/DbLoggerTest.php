@@ -518,6 +518,86 @@ final class DbLoggerTest extends LogTestCase {
 	}
 
 	/**
+	 * A refused call's input of 1 KB of JSON is stored in full: the cap for a refusal is 2 KB.
+	 */
+	public function test_a_refused_call_with_one_kilobyte_of_input_is_stored_in_full(): void {
+		$user_id = self::factory()->user->create();
+		$body    = str_repeat( 'b', 1000 );
+
+		$this->log( $this->entry( $user_id, Entry::RESULT_BLOCKED, '', array( 'body' => $body ) ) );
+
+		$this->assertSame( array( 'body' => $body ), json_decode( $this->latest_row( $user_id )['input'], true ) );
+	}
+
+	/**
+	 * A refused call's input of 3 KB of JSON is stored as the summary an oversized input gets, not in full.
+	 */
+	public function test_a_refused_call_with_three_kilobytes_of_input_is_stored_as_its_summary(): void {
+		$user_id = self::factory()->user->create();
+		$body    = str_repeat( 'c', 3000 );
+
+		$this->log( $this->entry( $user_id, Entry::RESULT_BLOCKED, '', array( 'body' => $body ) ) );
+
+		$stored  = $this->latest_row( $user_id )['input'];
+		$decoded = json_decode( $stored, true );
+		$this->assertIsArray( $decoded, 'The stored input must be valid JSON.' );
+		$this->assertArrayHasKey( 'truncated', $decoded, 'A refusal over 2 KB must be stored as the summary, not in full.' );
+		$this->assertTrue( $decoded['truncated'] );
+		$this->assertGreaterThan( 2048, $decoded['bytes'] );
+		$this->assertSame( array( 'body' ), $decoded['keys'] );
+		$this->assertStringNotContainsString( str_repeat( 'c', 100 ), $stored, 'The value itself must not be stored.' );
+	}
+
+	/**
+	 * A refused call with many long multibyte keys: the summary's key list is cut until the stored row is within 2 KB, and it stays valid
+	 * JSON. Each key is 40 euro signs, which JSON writes as six-byte escapes, so the uncut summary of 50 keys is far over the cap.
+	 */
+	public function test_a_refused_call_with_many_long_multibyte_keys_is_stored_within_the_cap(): void {
+		$user_id = self::factory()->user->create();
+		$input   = array();
+		for ( $i = 0; $i < 60; $i++ ) {
+			$input[ str_repeat( "\u{20AC}", 40 ) . $i ] = 'x';
+		}
+
+		$this->log( $this->entry( $user_id, Entry::RESULT_BLOCKED, '', $input ) );
+
+		$stored = $this->latest_row( $user_id )['input'];
+		$this->assertLessThanOrEqual( 2048, strlen( $stored ), 'A refused call stores at most 2 KB of input.' );
+		$decoded = json_decode( $stored, true );
+		$this->assertIsArray( $decoded, 'The stored input must be valid JSON.' );
+		$this->assertTrue( $decoded['truncated'] );
+		$this->assertArrayHasKey( 'keys_omitted', $decoded, 'Cut keys are counted.' );
+		$this->assertSame( 50, count( $decoded['keys'] ) + $decoded['keys_omitted'], 'The kept and the omitted keys make the first 50.' );
+	}
+
+	/**
+	 * An ok entry keeps its input in full at 3 KB: the refusal cap applies to refused calls only.
+	 */
+	public function test_an_ok_call_with_three_kilobytes_of_input_is_stored_in_full(): void {
+		$user_id = self::factory()->user->create();
+		$body    = str_repeat( 'd', 3000 );
+
+		$this->log( $this->entry( $user_id, Entry::RESULT_OK, '', array( 'body' => $body ) ) );
+
+		$this->assertSame( array( 'body' => $body ), json_decode( $this->latest_row( $user_id )['input'], true ) );
+	}
+
+	/**
+	 * A refusal dropped by the throttle stores nothing, whatever its input. The input is built only for a refusal that is stored, so the
+	 * redactor does not run for it (DbLogger::write()). That second part is a matter of order in the code, not something a test can
+	 * observe, so it is checked by reading DbLogger::write().
+	 */
+	public function test_a_throttled_refusal_stores_nothing_whatever_its_input(): void {
+		$user_id = self::factory()->user->create();
+		$this->refuse( $user_id, DbLogger::REFUSALS_PER_MINUTE + 1 );
+		$last = $this->latest_row( $user_id )['id'];
+
+		$this->assertTrue( $this->log( $this->entry( $user_id, Entry::RESULT_BLOCKED, '', array( 'body' => str_repeat( 'e', 3000 ) ) ) ) );
+
+		$this->assertSame( $last, $this->latest_row( $user_id )['id'], 'No row is written past the limit.' );
+	}
+
+	/**
 	 * Stores refused calls for one user.
 	 *
 	 * @param int $user_id User ID.
