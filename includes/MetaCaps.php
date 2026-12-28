@@ -411,7 +411,7 @@ final class MetaCaps {
 	 * @return bool
 	 */
 	public static function is_shown_through_descendants( \WP_Post $post ): bool {
-		return TrashRules::is_posts_page( (int) $post->ID ) || TrashRules::has_shown_descendants( $post );
+		return TrashRules::shown_through_descendants( $post );
 	}
 
 	/**

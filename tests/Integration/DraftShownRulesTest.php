@@ -2,8 +2,9 @@
 /**
  * The visibility rule for draft-like posts (MetaCaps::is_shown_through_descendants()), in three parts.
  *
- * Attachments: with attachment pages on, an attachment that inherits its draft parent's status is hidden (a visitor gets a 404), so it
- * does not make the draft public. Only an attachment under a trashed page that was published counts, because its page still loads.
+ * Attachments: an attachment inherits its parent's status, so one under a draft is hidden (a visitor gets a 404) and does not make the draft
+ * public. An attachment under a trashed page counts, with attachment pages on, unless that page was a draft before the trash (core's trash
+ * marker), because its attachment page still loads.
  * Attachment pages on: upload, edit, undo and trash of an ordinary draft with an image stay allowed, as on main.
  *
  * The posts page: a page that is both the front page and the posts page is still the posts page.
@@ -38,6 +39,7 @@ final class DraftShownRulesTest extends TrashTestCase {
 	private const RESTORE_ABILITY = 'steadhand/restore-post';
 	private const FORBIDDEN       = 'steadhand_forbidden';
 	private const CHILDREN        = 'steadhand_refused_live_children';
+	private const RESTORE_SHOWN   = 'Restoring this draft needs steadhand_publish';
 	private const UNDER           = 'This draft has a page under it that is published, scheduled or private';
 	private const POSTS           = "This draft is the site's posts page";
 
@@ -349,6 +351,8 @@ final class DraftShownRulesTest extends TrashTestCase {
 				$this->assertTrue( TrashRules::is_posts_page( $page ), 'A failed stored read answers true.' );
 				$result = $this->retitle( $page );
 				$this->assertWPError( $result, 'The title change is refused while the stored row cannot be read.' );
+				$this->assertStringContainsString( 'Steadhand cannot check', $result->get_error_message(), 'Unreadable options: the text does not name a posts page it could not confirm.' );
+				$this->assertStringNotContainsString( self::POSTS, $result->get_error_message() );
 			}
 		);
 		$this->assertSame( 'draft', get_post_status( $page ), 'The page is unchanged.' );
@@ -367,9 +371,12 @@ final class DraftShownRulesTest extends TrashTestCase {
 		$this->assertIsArray( $this->execute_ability( self::TRASH_ABILITY, array( 'id' => $post ) ), 'Control: the trash is allowed before the child exists.' );
 		$this->page( 'publish', 'live-page-under-post', $post );
 
-		$this->assert_ability_refused( self::RESTORE_ABILITY, array( 'id' => $post ), self::CHILDREN, 'This page has child pages' );
+		// A non-hierarchical post is not locked by the live-children walk: its child page makes it shown, so the publish rule refuses the draft.
+		$this->assert_ability_refused( self::RESTORE_ABILITY, array( 'id' => $post ), self::FORBIDDEN, self::RESTORE_SHOWN );
 		$this->assertSame( 'trash', get_post_status( $post ) );
-		$this->assertWPError( $this->untrash_directly( $post ), 'The writer refuses the same restore.' );
+		$untrash = $this->untrash_directly( $post );
+		$this->assertWPError( $untrash, 'The writer refuses the same restore.' );
+		$this->assertSame( self::FORBIDDEN, $untrash->get_error_code() );
 		$this->assertSame( 'trash', get_post_status( $post ) );
 	}
 
@@ -382,10 +389,95 @@ final class DraftShownRulesTest extends TrashTestCase {
 		$this->assertIsArray( $this->execute_ability( self::TRASH_ABILITY, array( 'id' => $post ) ) );
 		$this->page( 'publish', 'live-post-under-post', $post, 'post' );
 
-		$this->assert_ability_refused( self::RESTORE_ABILITY, array( 'id' => $post ), self::CHILDREN, 'This page has child pages' );
+		$this->assert_ability_refused( self::RESTORE_ABILITY, array( 'id' => $post ), self::FORBIDDEN, self::RESTORE_SHOWN );
 		$this->assertSame( 'trash', get_post_status( $post ) );
-		$this->assertWPError( $this->untrash_directly( $post ), 'The writer refuses the same restore.' );
+		$untrash = $this->untrash_directly( $post );
+		$this->assertWPError( $untrash, 'The writer refuses the same restore.' );
+		$this->assertSame( self::FORBIDDEN, $untrash->get_error_code() );
 		$this->assertSame( 'trash', get_post_status( $post ) );
+	}
+
+	/**
+	 * A draft-only agent trashes its own draft post that has an image, and restores it, with attachment pages on or off: the restore
+	 * goes back to a draft as it did on main. The image is attached to the post, so it is the post's own attachment, which does not count.
+	 */
+	public function test_a_draft_only_agent_can_trash_then_restore_its_own_draft_post_with_an_image_with_attachment_pages_on_or_off(): void {
+		foreach ( array( '1', '0' ) as $pages ) {
+			update_option( 'wp_attachment_pages_enabled', $pages );
+			$post = $this->page( 'draft', 'image-post-' . $pages, 0, 'post' );
+			$this->attachment_of( $post );
+			$this->draft_only();
+
+			$this->assert_allowed( self::TRASH_ABILITY, array( 'id' => $post ) );
+			$this->assert_allowed( self::RESTORE_ABILITY, array( 'id' => $post ) );
+			$this->assertSame( 'draft', get_post_status( $post ), "Attachment pages $pages: the restore comes back as a draft." );
+
+			$this->assert_allowed( self::TRASH_ABILITY, array( 'id' => $post ) );
+			$this->assertSame( 'trash', get_post_status( $post ) );
+			$untrash = $this->untrash_directly( $post );
+			$this->assertIsArray( $untrash, "Attachment pages $pages: the writer's restore is allowed." );
+			$this->assertSame( 'draft', get_post_status( $post ) );
+		}
+	}
+
+	/**
+	 * A draft whose trashed draft child holds an image is editable: the attachment inherits the child's pre-trash draft status, so a
+	 * visitor cannot reach it and it does not make the parent public.
+	 */
+	public function test_a_draft_with_a_trashed_draft_child_that_holds_an_image_is_editable_with_attachment_pages_on(): void {
+		update_option( 'wp_attachment_pages_enabled', '1' );
+		$parent = $this->page( 'draft', 'draft-parent-trashed-child' );
+		$child  = $this->page( 'draft', 'trashed-draft-child', $parent );
+		$this->attachment_of( $child );
+		wp_trash_post( $child );
+		$this->draft_only();
+
+		$this->assert_allowed(
+			self::EDIT,
+			array(
+				'id'         => $parent,
+				'operations' => array(
+					array(
+						'op'     => 'append',
+						'markup' => self::NEW_BLOCK,
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * A draft whose trashed child holds an image is refused when the child's trash marker is missing: the status before the trash cannot
+	 * be read, so the attachment counts as shown.
+	 */
+	public function test_a_draft_with_a_trashed_child_whose_trash_marker_is_missing_is_refused_with_attachment_pages_on(): void {
+		update_option( 'wp_attachment_pages_enabled', '1' );
+		$parent = $this->page( 'draft', 'draft-parent-no-marker' );
+		$child  = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'trash',
+				'post_name'   => 'trash-without-marker',
+				'post_parent' => $parent,
+			)
+		);
+		$this->attachment_of( $child );
+		$this->draft_only();
+
+		$this->assert_ability_refused(
+			self::EDIT,
+			array(
+				'id'         => $parent,
+				'operations' => array(
+					array(
+						'op'     => 'append',
+						'markup' => self::NEW_BLOCK,
+					),
+				),
+			),
+			self::FORBIDDEN,
+			self::UNDER
+		);
 	}
 
 	/**

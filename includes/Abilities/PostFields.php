@@ -403,7 +403,7 @@ final class PostFields {
 		// of a child. MetaCaps::is_shown_through_descendants() is the rule, and the text says which of the two it is. The post is readable here,
 		// as in every refusal above.
 		if ( in_array( (string) $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) && MetaCaps::is_shown_through_descendants( $post ) ) {
-			if ( TrashRules::is_posts_page( (int) $post->ID ) ) {
+			if ( TrashRules::is_posts_page( (int) $post->ID ) && ! TrashRules::options_unreadable() ) {
 				return new \WP_Error(
 					'steadhand_forbidden',
 					$as_parent

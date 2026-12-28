@@ -1377,8 +1377,7 @@ final class PostWriter {
 	}
 
 	/**
-	 * The refusal for restoring a draft that WordPress may publish with a Customizer change, without steadhand_publish. The same
-	 * object check and writer check give it, so the text is the same wherever it is asked. It names no changeset.
+	 * The refusal for a restore to a draft that is shown through its place in the site (MetaCaps::draft_publish_reason(), 'shown').
 	 *
 	 * @return \WP_Error
 	 */
@@ -1391,7 +1390,8 @@ final class PostWriter {
 	}
 
 	/**
-	 * The refusal for a restore to a draft that is shown through its place in the site (MetaCaps::draft_publish_reason(), 'shown').
+	 * The refusal for restoring a draft that WordPress may publish with a Customizer change, without steadhand_publish. The same
+	 * object check and writer check give it, so the text is the same wherever it is asked. It names no changeset.
 	 *
 	 * @return \WP_Error
 	 */
@@ -1675,7 +1675,7 @@ final class PostWriter {
 	 * @return bool
 	 */
 	public static function restore_locked_checked( \WP_Post $post ): bool {
-		if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return false;
 		}
 
@@ -1700,9 +1700,9 @@ final class PostWriter {
 	 * @return bool
 	 */
 	public static function restore_locked( \WP_Post $post, bool $fresh = false ): bool {
-		// Not limited to a hierarchical type: a child page, or a child post, under a post gets the post's slug in its URL and its breadcrumbs
-		// too, so a restore of a non-hierarchical post with a live child moves that child's address.
-		if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+		// A non-hierarchical post's restore is not locked here: its children's status is answered by the publish rule instead
+		// (MetaCaps::draft_publish_reason(), 'shown'), which refuses a draft-only agent with a live child page or post under it.
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return false;
 		}
 
