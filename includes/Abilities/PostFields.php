@@ -402,7 +402,7 @@ final class PostFields {
 	}
 
 	/**
-	 * Checks that any title, content and excerpt sent are valid UTF-8.
+	 * Checks that any title, content and excerpt sent are valid UTF-8 and hold no control character that the save filters remove.
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return true|\WP_Error
@@ -413,6 +413,16 @@ final class PostFields {
 				return self::invalid(
 					/* translators: %s: name of an input field, such as title. */
 					sprintf( __( 'The %s must be valid UTF-8 text.', 'steadhand' ), $field )
+				);
+			}
+
+			// WordPress removes these control characters when it filters the text on save (wp_kses_no_null()), so text that holds one
+			// is stored as other text than the guardrails checked: a block comment can be hidden from them behind one. Tab, line feed
+			// and carriage return are ordinary text and are kept. A preg error refuses.
+			if ( isset( $input[ $field ] ) && 0 !== preg_match( '/[\x00-\x08\x0B\x0C\x0E-\x1F]/', (string) $input[ $field ] ) ) {
+				return self::invalid(
+					/* translators: %s: name of an input field, such as title. */
+					sprintf( __( 'The %s must not contain control characters.', 'steadhand' ), $field )
 				);
 			}
 		}

@@ -323,6 +323,47 @@ final class PhpErrorParserTest extends TestCase {
 		$this->assertSame( 'Error in wp-content/plugins/x/x.php: boom', $item['message'] );
 	}
 
+	/**
+	 * A stream wrapper wraps a server path, so the path inside it is reduced to its last segment, as a bare path is.
+	 *
+	 * @dataProvider wrapper_paths
+	 *
+	 * @param string $message  The message as logged.
+	 * @param string $expected The message as returned.
+	 */
+	public function test_a_path_inside_a_stream_wrapper_is_reduced_to_its_last_segment( string $message, string $expected ): void {
+		$item = $this->item_for( $message, 'x.php' );
+
+		$this->assertSame( $expected, $item['message'] );
+		$this->assertStringNotContainsString( '/srv/', (string) wp_json_encode( $item ) );
+		$this->assertStringNotContainsString( '/home/', (string) wp_json_encode( $item ) );
+	}
+
+	/**
+	 * Stream wrappers that carry a server path, and the text each one must be reduced to.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function wrapper_paths(): array {
+		return array(
+			'phar'          => array( 'Failed in phar:///srv/tools/x.phar/src/A.php now', 'Failed in A.php now' ),
+			'file'          => array( 'Read file:///home/u/secret/config.php now', 'Read config.php now' ),
+			'php filter'    => array( 'Include php://filter/convert.base64-encode/resource=/srv/app/secret.php now', 'Include secret.php now' ),
+			'zip'           => array( 'Read zip:///srv/a.zip#inner/B.php now', 'Read B.php now' ),
+			'compress.zlib' => array( 'Read compress.zlib:///srv/data/log.gz now', 'Read log.gz now' ),
+		);
+	}
+
+	/**
+	 * Web addresses are kept whole, for each web scheme (http, https, ftp, ftps, ws and wss).
+	 */
+	public function test_web_addresses_are_kept_whole_for_each_web_scheme(): void {
+		$message = 'Fetch https://example.com/a/b.php and http://example.org/c.php and ftp://files.example.net/d/e.txt and wss://chat.example.com/f ok';
+		$item    = $this->item_for( $message, 'x.php' );
+
+		$this->assertSame( $message, $item['message'] );
+	}
+
 	public function test_a_flattened_stack_trace_does_not_return_its_arguments(): void {
 		$line = self::STAMP . " PHP Fatal error:  Uncaught Exception: boom in /var/www/html/wp-content/x.php:3 Stack trace: #0 /var/www/html/wp-content/x.php(12): login('admin', 'Hunter2xyz') #1 {main} thrown in /var/www/html/wp-content/x.php on line 20";
 

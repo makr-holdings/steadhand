@@ -10,6 +10,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\PostReader;
 use Steadhand\Capabilities;
 use Steadhand\Pipeline\Pipeline;
 use Steadhand\Pipeline\Snapshots;
@@ -366,6 +367,115 @@ final class UpdatePostTest extends PostWriteTestCase {
 
 		$this->assertCount( 1, array_unique( array_values( $texts ) ), 'Every refusal must read the same: ' . wp_json_encode( $texts ) );
 		$this->assertStringContainsString( self::NOT_FOUND, $texts['missing'] );
+	}
+
+	/**
+	 * A control character that the save filters remove is refused in the title, the content and the excerpt, and the post is unchanged.
+	 */
+	public function test_a_control_character_in_title_content_or_excerpt_is_refused_and_the_post_is_unchanged(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_title'   => 'Before',
+				'post_content' => self::ORIGINAL,
+				'post_excerpt' => 'Before excerpt',
+			)
+		);
+		$this->act_as_agent();
+		$before = $this->row( $post );
+
+		$cases = array(
+			'title'   => array( 'title' => "a\x01b" ),
+			'content' => array( 'content' => "<!-- \x01wp:group --><p>x</p>" ),
+			'excerpt' => array( 'excerpt' => "a\x0Bb" ),
+		);
+		foreach ( $cases as $label => $fields ) {
+			$result = $this->execute_ability( self::ABILITY, array( 'id' => $post ) + $fields );
+			$this->assertWPError( $result, "The $label must be refused." );
+			$this->assertSame( 'steadhand_invalid_input', $result->get_error_code(), "The $label." );
+		}
+
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
+	/**
+	 * A bare ampersand passes the byte limit as sent, but is stored as &amp;, so the stored content is over the limit. The content
+	 * limits refuse it, and the post is unchanged.
+	 */
+	public function test_content_over_the_byte_limit_only_as_stored_is_refused_and_the_post_is_unchanged(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::ORIGINAL,
+			)
+		);
+		$this->act_as_agent();
+		$before = $this->row( $post );
+
+		$result = $this->execute_ability(
+			self::ABILITY,
+			array(
+				'id'      => $post,
+				'content' => str_repeat( '&', PostReader::MAX_CONTENT_BYTES ),
+			)
+		);
+
+		$this->assertWPError( $result, 'The stored size is over the limit, so the call must be refused.' );
+		$this->assertSame( 'steadhand_guardrail_blocked', $result->get_error_code() );
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
+	/**
+	 * Content that WordPress changes on save, but not into anything a rule refuses, is still saved, and the change is reported.
+	 */
+	/**
+	 * The block-markup rule reads content_as_stored. The sent text is balanced and plain, so the rule would pass it as sent. A save filter
+	 * (added here, and removed after the call) adds an unbalanced block comment, so the stored text is the one the rule refuses, and the
+	 * post is unchanged.
+	 */
+	public function test_block_markup_the_save_filters_unbalance_is_refused_by_the_block_rule_and_the_post_is_unchanged(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::ORIGINAL,
+			)
+		);
+		$this->act_as_agent();
+		$before = $this->row( $post );
+
+		$unbalance = static fn( string $content ): string => $content . '<!-- wp:group -->';
+		add_filter( 'content_save_pre', $unbalance );
+		try {
+			$result = $this->execute_ability(
+				self::ABILITY,
+				array(
+					'id'      => $post,
+					'content' => 'Harmless text',
+				)
+			);
+		} finally {
+			remove_filter( 'content_save_pre', $unbalance );
+		}
+
+		$this->assertWPError( $result, 'The stored block markup does not balance, so the call must be refused.' );
+		$this->assertSame( 'steadhand_guardrail_blocked', $result->get_error_code() );
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
+	public function test_content_the_save_filters_change_harmlessly_is_saved_and_the_change_is_reported(): void {
+		$post = $this->admin_post( array( 'post_status' => 'draft' ) );
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::TOOL_NAME,
+			array(
+				'id'      => $post,
+				'content' => "<!-- wp:paragraph -->\n<p onclick=\"alert(1)\">Hello</p>\n<!-- /wp:paragraph -->",
+			)
+		);
+
+		$this->assertTrue( $out['content_modified_on_save'] );
+		$this->assertStringNotContainsString( 'onclick', $this->row( $post )['post_content'] );
 	}
 
 	public function test_only_the_submitted_fields_change(): void {

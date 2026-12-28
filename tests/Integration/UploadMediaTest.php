@@ -260,6 +260,36 @@ final class UploadMediaTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * Backslashes and quotes in the title, caption and alt text are kept. WordPress unslashes the values it is given, so the writer slashes
+	 * them first (MediaWriter). Without that a backslash is dropped. The test sends no ampersand: the save filters still change one in the
+	 * title and caption (a `&` is saved as `&amp;`), and that is not what this test checks.
+	 */
+	public function test_backslashes_and_quotes_in_title_caption_and_alt_are_kept(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$title   = 'Cats\b and a\\\\b "quoted"';
+		$caption = 'Caption \\\\ and "x"';
+		$alt     = 'Alt \0 and a\b';
+
+		$result = $this->upload(
+			$this->args(
+				$this->encode_image( 'png', 6, 5 ),
+				'backslash.png',
+				array(
+					'title'   => $title,
+					'alt'     => $alt,
+					'caption' => $caption,
+				)
+			)
+		);
+
+		$this->assertIsArray( $result );
+		$id = (int) $result['id'];
+		$this->assertSame( $title, get_post( $id )->post_title );
+		$this->assertSame( $caption, get_post( $id )->post_excerpt );
+		$this->assertSame( $alt, get_post_meta( $id, '_wp_attachment_image_alt', true ) );
+	}
+
+	/**
 	 * The title defaults to the file name without its extension.
 	 */
 	public function test_the_title_defaults_to_the_file_name_without_its_extension(): void {

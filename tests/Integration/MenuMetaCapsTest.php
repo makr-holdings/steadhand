@@ -761,4 +761,78 @@ final class MenuMetaCapsTest extends MenuToolTestCase {
 			$this->assertFalse( $answer, "$capability on a comment whose post cannot be read must be refused inside update-menu." );
 		}
 	}
+
+	/**
+	 * Only a term ID is read inside update-menu. Core casts a term argument with (int), so it answers a term object as term 1, and PHP
+	 * reports that cast as a warning, which the test silences. Steadhand refuses the object, a stdClass and an array, and still grants
+	 * the menu by its ID.
+	 */
+	public function test_a_term_object_stdclass_or_array_is_refused_inside_update_menu_and_the_menu_id_is_granted(): void {
+		$fixture = $this->fixture();
+		$term    = get_term( $fixture['menu'] );
+		$this->act_as_agent(
+			array(
+				Capabilities::MENUS   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$answers = $this->inside(
+			self::UPDATE,
+			static fn(): array => array(
+				'by_id'     => current_user_can( 'assign_term', $fixture['menu'] ),
+				'by_object' => @current_user_can( 'assign_term', $term ), // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Core's (int) cast warns; the answer is what is tested.
+				'stdclass'  => @current_user_can( 'assign_term', (object) array( 'term_id' => $fixture['menu'] ) ), // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- As above.
+				'array'     => current_user_can( 'assign_term', array( $fixture['menu'] ) ),
+			)
+		);
+
+		$this->assertTrue( $answers['by_id'], 'Control: assign_term on the menu by its ID.' );
+		$this->assertFalse( $answers['by_object'], 'assign_term on the menu term object.' );
+		$this->assertFalse( $answers['stdclass'], 'assign_term on a stdClass with the menu ID.' );
+		$this->assertFalse( $answers['array'], 'assign_term on an array holding the menu ID.' );
+	}
+
+	/**
+	 * A comment object is answered as its comment inside update-menu. A comment object of a menu item is refused, and so is a stdClass.
+	 */
+	public function test_a_comment_object_is_answered_as_that_comment_inside_update_menu(): void {
+		$fixture    = $this->fixture();
+		$draft_post = $this->admin_post( array( 'post_status' => 'draft' ) );
+
+		$ordinary = (int) self::factory()->comment->create(
+			array(
+				'comment_post_ID'  => $draft_post,
+				'comment_approved' => '1',
+			)
+		);
+
+		$menu_item = (int) self::factory()->comment->create(
+			array(
+				'comment_post_ID'  => $fixture['live'],
+				'comment_approved' => '1',
+			)
+		);
+		$this->act_as_agent(
+			array(
+				Capabilities::MENUS   => true,
+				Capabilities::PUBLISH => true,
+			)
+		);
+
+		$answers = $this->inside(
+			self::UPDATE,
+			static fn(): array => array(
+				'ordinary_by_id'     => current_user_can( 'edit_comment', $ordinary ),
+				'ordinary_by_object' => current_user_can( 'edit_comment', get_comment( $ordinary ) ),
+				'menu_by_object'     => current_user_can( 'edit_comment', get_comment( $menu_item ) ),
+				'stdclass'           => current_user_can( 'edit_comment', (object) array( 'comment_ID' => $ordinary ) ),
+			)
+		);
+
+		$this->assertTrue( $answers['ordinary_by_id'], 'Control: edit_comment on an ordinary draft\'s comment by its ID.' );
+		$this->assertSame( $answers['ordinary_by_id'], $answers['ordinary_by_object'], 'The object is answered as its comment ID.' );
+		$this->assertFalse( $answers['menu_by_object'], 'edit_comment on the comment object of a menu item.' );
+		$this->assertFalse( $answers['stdclass'], 'edit_comment on a stdClass with an ordinary comment ID.' );
+	}
 }

@@ -172,6 +172,51 @@ final class MetaCapsTest extends TestCase {
 		$this->assertFalse( $this->pipeline_can_read( 999999 ), 'a post that does not exist' );
 	}
 
+	/**
+	 * A post object is answered as the post it is: inside a call, the answer for the object equals the answer for its ID. An object used
+	 * to be cast to the integer 1, so the answer was the one for post 1 (MetaCaps::object_id()).
+	 */
+	public function test_inside_a_call_a_post_object_is_answered_as_that_post(): void {
+		wp_set_current_user( $this->make_agent() );
+
+		$draft = $this->other_authors_post( 'post', 'draft' );
+		$this->assertTrue(
+			$this->run_probe( static fn(): array => array( 'can' => current_user_can( 'read_post', get_post( $draft ) ) ), array() )['can'],
+			'An agent reads another author\'s draft, so the object of that draft is readable too.'
+		);
+
+		foreach ( array( 'draft', 'private', 'trash' ) as $status ) {
+			$post_id = $this->other_authors_post( 'post', $status );
+
+			$by_object = $this->run_probe(
+				static fn(): array => array( 'can' => current_user_can( 'read_post', get_post( $post_id ) ) ),
+				array()
+			)['can'];
+
+			$this->assertSame( $this->pipeline_can_read( $post_id ), $by_object, "The $status post's object must be answered as its ID." );
+		}
+	}
+
+	/**
+	 * An argument that is neither an ID nor a post object is refused inside a call, even when it names a post the agent may read.
+	 */
+	public function test_inside_a_call_a_stdclass_or_an_array_argument_is_refused(): void {
+		wp_set_current_user( $this->make_agent() );
+		$draft = $this->other_authors_post( 'post', 'draft' );
+		$this->assertTrue( $this->pipeline_can_read( $draft ), 'Control: the ID of the draft is readable.' );
+
+		$answers = $this->run_probe(
+			static fn(): array => array(
+				'stdclass' => current_user_can( 'read_post', (object) array( 'ID' => $draft ) ),
+				'array'    => current_user_can( 'read_post', array( $draft ) ),
+			),
+			array()
+		);
+
+		$this->assertFalse( $answers['stdclass'], 'A stdClass with the ID of a readable post.' );
+		$this->assertFalse( $answers['array'], 'An array holding the ID of a readable post.' );
+	}
+
 	public function test_inside_a_call_an_agent_cannot_read_a_registered_custom_type_that_is_not_allowed(): void {
 		register_post_type( self::CUSTOM, array( 'public' => true ) );
 		wp_set_current_user( $this->make_agent() );

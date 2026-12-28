@@ -333,6 +333,7 @@ final class OptionRulesTest extends OptionTestCase {
 			'a named entity'            => array( 'a &nbsp; b' ),
 			'a numeric entity'          => array( 'a &#38; b' ),
 			'an entity written as text' => array( 'Tom &amp; Jerry' ),
+			'a double-encoded entity'   => array( 'Tom &amp;lt; Jerry' ),
 			'a numeric quote entity'    => array( 'Joe &#039;s' ),
 			'a control character'       => array( "a\x07b" ),
 			'a newline'                 => array( "a\nb" ),

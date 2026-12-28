@@ -152,6 +152,63 @@ final class MetaCapsWriteTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Inside a write call, edit_post, publish_post and delete_post on a post object are answered as for the post's ID, and an
+	 * argument that is a stdClass or an array is refused. The object used to be cast to the integer 1.
+	 */
+	public function test_inside_a_write_call_a_post_object_is_answered_as_its_id_and_a_stdclass_is_refused(): void {
+		// The publish grant makes publish_post true by ID, so the object comparison below is between two true answers, not two false ones.
+		$agent = $this->make_agent( array( Capabilities::PUBLISH => true ) );
+		wp_set_current_user( $agent );
+		$post_id = $this->own_post( $agent, 'draft' );
+		$post    = get_post( $post_id );
+
+		$this->assertTrue( $this->pipeline_can( 'edit_post', $post_id ), 'Control: the agent may edit its own draft.' );
+		$this->assertTrue( $this->pipeline_can( 'publish_post', $post_id ), 'Control: the agent may publish, so publish_post by ID is true.' );
+		$this->assertTrue(
+			$this->run_check( static fn(): bool => current_user_can( 'edit_post', $post ), array() ),
+			'edit_post on the draft object.'
+		);
+		$this->assertSame(
+			$this->pipeline_can( 'publish_post', $post_id ),
+			$this->run_check( static fn(): bool => current_user_can( 'publish_post', $post ), array() ),
+			'publish_post on the draft object.'
+		);
+		$this->assertFalse(
+			$this->run_check( static fn(): bool => current_user_can( 'edit_post', (object) array( 'ID' => $post_id ) ), array() ),
+			'edit_post on a stdClass with the draft ID.'
+		);
+	}
+
+	/**
+	 * Inside steadhand/trash-post, delete_post is mapped, so the object is checked there.
+	 */
+	public function test_inside_trash_post_a_post_object_is_answered_as_its_id(): void {
+		// The trash grant makes delete_post true by ID (with the draft edit the agent already has), so the object comparison is between two true answers.
+		$agent = $this->make_agent( array( Capabilities::TRASH => true ) );
+		wp_set_current_user( $agent );
+		$post_id = $this->own_post( $agent, 'draft' );
+		$post    = get_post( $post_id );
+
+		$result = ( new \Steadhand\Pipeline\Pipeline( new SpyLogger() ) )->run(
+			new NamedProbe(
+				'steadhand/trash-post',
+				static fn(): array => array(
+					'by_id'     => current_user_can( 'delete_post', $post_id ),
+					'by_object' => current_user_can( 'delete_post', $post ),
+					'stdclass'  => current_user_can( 'delete_post', (object) array( 'ID' => $post_id ) ),
+				),
+				true
+			),
+			array()
+		);
+
+		$this->assertIsArray( $result, 'The probe call must be allowed to run.' );
+		$this->assertTrue( $result['answer']['by_id'], 'Control: the agent may trash its own draft, so delete_post by ID is true.' );
+		$this->assertSame( $result['answer']['by_id'], $result['answer']['by_object'], 'The object is answered as its ID.' );
+		$this->assertFalse( $result['answer']['stdclass'] );
+	}
+
 	public function test_outside_a_steadhand_call_none_of_the_post_capabilities_are_granted(): void {
 		$agent = $this->make_agent();
 		wp_set_current_user( $agent );

@@ -258,7 +258,17 @@ final class PhpErrorParser {
 	 * @return string Replacement.
 	 */
 	private static function path_or_url( array $m ): string {
-		return ( $m[1] ?? '' ) !== '' ? $m[0] : self::base_name( $m[0] );
+		if ( ( $m[1] ?? '' ) === '' ) {
+			return self::base_name( $m[0] );
+		}
+
+		// Only a web address is kept whole. Any other scheme (file://, phar://, php://filter/...resource=, zip://, compress.zlib://)
+		// wraps a server path, so it is reduced to its last segment, as a bare path is.
+		if ( 1 === preg_match( '~^(?:https?|ftps?|wss?)://~i', $m[0] ) ) {
+			return $m[0];
+		}
+
+		return self::base_name( (string) preg_replace( '~^[A-Za-z][A-Za-z0-9+.\-]{1,15}://~', '', $m[0] ) );
 	}
 
 	/**

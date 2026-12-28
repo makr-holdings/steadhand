@@ -443,7 +443,8 @@ final class UndoChange extends Ability {
 	 * @return int[]
 	 */
 	public function fresh_post_ids( array $input ): array {
-		$row = $this->logger->find_any( (int) ( $input['id'] ?? 0 ) );
+		// The caller's own entry only: another user's entry names posts this call must not touch, not even to clean their cache.
+		$row = $this->logger->find( (int) ( $input['id'] ?? 0 ), get_current_user_id() );
 		if ( null === $row || 'post' !== (string) $row['object_type'] ) {
 			return array();
 		}
