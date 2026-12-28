@@ -303,12 +303,13 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
-	 * Changing the title, the content or the excerpt of a draft parent with a live child stays allowed, and so does sending its own slug.
+	 * A draft parent with a live child is refused for every change to a draft-only agent (MetaCaps::is_shown_through_descendants()). An agent
+	 * with steadhand_publish may change the title, the content and the excerpt, and may send the post's own slug.
 	 */
-	public function test_text_changes_and_the_same_slug_stay_allowed_for_a_draft_parent_with_a_live_child(): void {
+	public function test_a_publisher_may_change_the_text_and_the_same_slug_of_a_draft_parent_with_a_live_child(): void {
 		$parent = $this->page( 'draft', 'draft-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$out = $this->output_of(
 			self::UPDATE_TOOL,
@@ -337,9 +338,10 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
-	 * A post of a type that is not hierarchical is not affected, even with a published post under it.
+	 * A non-hierarchical post with a published post under it is a draft with a live descendant too, so a draft-only agent needs publish
+	 * for it. The rule covers every type: the breadcrumbs of a hierarchical child print a non-hierarchical parent's title as well.
 	 */
-	public function test_a_non_hierarchical_post_with_a_published_child_can_change_its_slug(): void {
+	public function test_a_publisher_may_change_the_slug_of_a_non_hierarchical_draft_with_a_published_child(): void {
 		$parent = $this->admin_post(
 			array(
 				'post_type'   => 'post',
@@ -355,7 +357,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 				'post_parent' => $parent,
 			)
 		);
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$out = $this->output_of(
 			self::UPDATE_TOOL,
@@ -1226,7 +1228,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	 */
 	public function test_undo_of_a_text_change_with_a_live_child_is_allowed(): void {
 		$parent = $this->page( 'draft', 'draft-parent' );
-		$agent  = $this->act_as_agent();
+		$agent  = $this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 		$this->output_of(
 			self::UPDATE_TOOL,
 			array(
@@ -1303,7 +1305,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	public function test_a_pending_save_of_a_draft_parent_with_a_live_child_keeps_its_slug(): void {
 		$parent = $this->page( 'draft', 'draft-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$out = $this->output_of(
 			self::UPDATE_TOOL,
@@ -1325,7 +1327,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	public function test_a_nested_pending_save_from_a_save_post_listener_keeps_the_slug(): void {
 		$parent = $this->page( 'draft', 'draft-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$nested   = false;
 		$listener = static function ( int $post_id ) use ( &$nested ): void {
@@ -1367,7 +1369,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		wp_set_current_user( $this->admin_id() );
 		$parent = $this->page( 'pending', 'pending-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$this->output_of(
 			self::UPDATE_TOOL,
@@ -1395,7 +1397,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 			)
 		);
 		$child = $this->page( 'publish', 'kid', $parent );
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$this->output_of(
 			'steadhand-edit-blocks',
@@ -1423,7 +1425,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	 */
 	public function test_an_agent_text_undo_on_a_pending_parent_keeps_its_slug(): void {
 		$parent = $this->page( 'draft', 'draft-parent' );
-		$agent  = $this->act_as_agent();
+		$agent  = $this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 		$this->output_of(
 			self::UPDATE_TOOL,
 			array(
@@ -1456,7 +1458,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	public function test_resending_the_stored_slug_with_pending_succeeds_and_keeps_it(): void {
 		$parent = $this->page( 'draft', 'draft-parent' );
 		$child  = $this->page( 'publish', 'kid', $parent );
-		$this->act_as_agent();
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
 
 		$out = $this->output_of(
 			self::UPDATE_TOOL,

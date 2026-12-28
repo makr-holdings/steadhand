@@ -16,6 +16,7 @@ declare( strict_types=1 );
 namespace Steadhand\Tests\Integration;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\PostWriter;
 
 /**
  * A save that WordPress made at a draft-like status, and that another plugin raises to a live status (publish, future or private) in
@@ -808,12 +809,21 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 		);
 		$this->raise( 'draft', 'publish' );
 
-		$result = $this->tool_result(
+		// The tool refuses this edit for a draft-only agent: the draft has a published child, so it needs steadhand_publish (MetaCaps).
+		// The test is about the writer's slug pin when a plugin raises the status, so the write is made by the writer directly, with the
+		// caller's check passing. The lock is decided there, so the pin applies to this caller.
+		$tool = $this->tool_result(
 			self::UPDATE_TOOL,
 			array(
 				'id'    => $page,
 				'title' => 'Renamed page',
 			)
+		);
+		$this->assertTrue( $tool['isError'], 'The tool refuses the edit of a draft parent with a live child.' );
+		$this->assertSame( 'draft', $this->row_of( $page )['status'], 'The refused tool call changes nothing.' );
+
+		$result = $this->in_write(
+			static fn(): mixed => PostWriter::update( $page, array( 'post_title' => 'Renamed page' ), static fn(): bool => true )
 		);
 
 		// The row is checked first, so a failure shows what was stored, then the call is required to be ok.
@@ -825,7 +835,7 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 			$this->row_of( $page ),
 			'The locked page keeps its pinned slug when a plugin raises it to publish.'
 		);
-		$this->assertFalse( $result['isError'], 'The call is ok: ' . ( $result['content'][0]['text'] ?? '' ) );
+		$this->assertSame( $page, $result, 'The writer call is ok: ' . ( is_wp_error( $result ) ? $result->get_error_message() : '' ) );
 	}
 
 	/**

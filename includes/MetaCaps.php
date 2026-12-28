@@ -362,7 +362,8 @@ final class MetaCaps {
 	 * The Steadhand capability edit_post needs for this post, or null when no rule covers it. A draft, pending or auto-draft post that
 	 * is a Customizer stub (is_customizer_stub()) is treated as a live post: it needs steadhand_publish, because WordPress may publish it
 	 * with a Customizer changeset, with no person opening it. So is a draft, pending or auto-draft post that a published classic menu item
-	 * links to (is_menu_linked()), because the public menu prints its title. Any other post gets edit_capability() for its status.
+	 * links to (is_menu_linked()), because the public menu prints its title. So is a draft-like post that is public through its place in the
+	 * site: the posts page, or a post with a live descendant (is_shown_through_descendants()). Any other post gets edit_capability() for its status.
 	 *
 	 * @param \WP_Post $post The post, as it is now.
 	 * @return string|null One of the Capabilities constants, or null.
@@ -378,7 +379,28 @@ final class MetaCaps {
 			return Capabilities::PUBLISH;
 		}
 
+		// A draft-like post with a live page under it, or that is the site's posts page, is shown publicly through that page: the
+		// breadcrumbs of a child print each ancestor's title whatever the ancestor's status (is_shown_through_descendants()).
+		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_shown_through_descendants( $post ) ) {
+			return Capabilities::PUBLISH;
+		}
+
 		return self::edit_capability( (string) $post->post_status );
+	}
+
+	/**
+	 * Whether a draft, pending or auto-draft post is public through its place in the site: it is the posts page (page_for_posts), whose
+	 * title the blog page prints, or it has a live descendant, whose breadcrumbs print each ancestor's title (breadcrumbs.php, the
+	 * ancestors' loop and the posts-page label). The posts page is named by TrashRules::protected_page(), which reads the option.
+	 *
+	 * A descendant is live as TrashRules::has_live_children() defines it. That walk reads the tables fresh, every level, and it reads the
+	 * stored option rows (checked), so it answers true when any read fails or the tree is over its size limit: a draft is then refused.
+	 *
+	 * @param \WP_Post $post The post, as it is now.
+	 * @return bool
+	 */
+	public static function is_shown_through_descendants( \WP_Post $post ): bool {
+		return 'posts' === TrashRules::protected_page( (int) $post->ID ) || TrashRules::has_live_children( $post, true );
 	}
 
 	/**

@@ -1643,7 +1643,7 @@ final class PostWriter {
 	 * @param \WP_Post $post The post as read for the write.
 	 * @return bool
 	 */
-	private static function locked_checked( \WP_Post $post ): bool {
+	public static function locked_checked( \WP_Post $post ): bool {
 		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
 			return false;
 		}
@@ -1708,6 +1708,18 @@ final class PostWriter {
 			__( 'This page has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
+	}
+
+	/**
+	 * The refusal the trash gives when the stored option rows cannot be read (steadhand_update_failed, TrashRules::UNREADABLE), or null
+	 * when they can. The permission layer asks this first for a draft-like post that would need steadhand_publish, so that an
+	 * unreadable row keeps the writer's own answer instead of a publish sentence. Nothing is read beyond TrashRules::blocker().
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Error|null
+	 */
+	public static function unreadable_options_refusal( int $post_id ): ?\WP_Error {
+		return TrashRules::UNREADABLE === TrashRules::blocker( $post_id ) ? self::refusal_for( TrashRules::UNREADABLE ) : null;
 	}
 
 	/**
