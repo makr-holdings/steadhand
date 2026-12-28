@@ -134,19 +134,22 @@ final class GetRenderedLoopBudgetTest extends ReadToolTestCase {
 	 */
 	private const PAGE_LIST_MARK = 'wp-block-page-list';
 
+	/** The class that marks each rendered tag cloud. */
+	private const TAG_CLOUD_MARK = 'tag-cloud-link';
+
 	/**
-	 * Fifty-one page lists side by side: the first fifty render and the fifty-first renders as nothing. A page list runs a query for
-	 * each instance outside a loop, so the listing budget counts it.
+	 * One more page list than the listing budget: the budget's worth render and the last one renders as nothing. A page list runs a
+	 * query for each instance outside a loop, so the listing budget counts it.
 	 */
-	public function test_fifty_one_listing_blocks_render_the_first_fifty(): void {
+	public function test_one_more_than_the_listing_budget_renders_the_budget(): void {
 		$html = $this->rendered( str_repeat( "<!-- wp:page-list /-->\n\n", GetRendered::MAX_LISTING_BLOCKS_PER_RENDER + 1 ) );
 
-		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $html, self::PAGE_LIST_MARK ), 'Fifty page lists render; the fifty-first does not.' );
+		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $html, self::PAGE_LIST_MARK ), 'The budget of page lists renders; the one past it does not.' );
 	}
 
 	/**
 	 * Fifty query totals inside query blocks, each one a listing block: the budget is shared by the listing blocks of one render,
-	 * so with the fifty of page lists in the same content the count is still fifty.
+	 * so the page lists after them get the places that are left, and none when the budget is spent.
 	 */
 	public function test_the_listing_budget_is_shared_by_the_listing_blocks_of_one_render(): void {
 		$query = '<!-- wp:query {"query":{"perPage":1,"postType":"post","inherit":false}} --><!-- wp:query-total /--><!-- /wp:query -->';
@@ -170,12 +173,40 @@ final class GetRenderedLoopBudgetTest extends ReadToolTestCase {
 	}
 
 	/**
-	 * Each render gets a fresh listing budget, so a second render of fifty page lists renders all fifty.
+	 * Each render gets a fresh listing budget, so a second render of one more than the budget renders the budget again.
 	 */
 	public function test_two_renders_each_get_a_fresh_listing_budget(): void {
 		$content = str_repeat( "<!-- wp:page-list /-->\n\n", GetRendered::MAX_LISTING_BLOCKS_PER_RENDER + 1 );
 
 		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $this->rendered( $content ), self::PAGE_LIST_MARK ) );
 		$this->assertSame( GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $this->rendered( $content ), self::PAGE_LIST_MARK ) );
+	}
+	/**
+	 * Ten full query loops (each with total, numbers, next, previous and no-results: five listing blocks) use fifty places, and a page list
+	 * after them still renders, because the budget is sixty.
+	 */
+	public function test_ten_full_query_loops_leave_room_for_a_page_list(): void {
+		$loop = '<!-- wp:query {"query":{"perPage":1,"postType":"post","inherit":false}} --><!-- wp:query-total /--><!-- wp:query-pagination --><!-- wp:query-pagination-numbers /--><!-- wp:query-pagination-next /--><!-- wp:query-pagination-previous /--><!-- /wp:query-pagination --><!-- wp:query-no-results --><!-- wp:paragraph --><p>none</p><!-- /wp:paragraph --><!-- /wp:query-no-results --><!-- /wp:query -->';
+		$html = $this->rendered( str_repeat( $loop . "\n\n", 10 ) . '<!-- wp:page-list /-->' );
+
+		$this->assertSame( 1, substr_count( $html, self::PAGE_LIST_MARK ), 'The page list after ten full loops renders.' );
+	}
+
+	/**
+	 * Sixty-one tag clouds with a different numberOfTags each (from three up, so each shows the three tags): the first sixty render, and
+	 * the tag cloud is a listing block.
+	 */
+	public function test_the_tag_cloud_is_budgeted_by_the_listing_budget(): void {
+		// Tags with no posts are hidden by the tag cloud, so a post carries the three tags.
+		$tagged = $this->admin_post( array( 'post_title' => 'Budget tagged post' ) );
+		wp_set_post_tags( $tagged, array( 'Budget tag 1', 'Budget tag 2', 'Budget tag 3' ) );
+		$content = '';
+		for ( $i = 3; $i <= GetRendered::MAX_LISTING_BLOCKS_PER_RENDER + 3; $i++ ) {
+			$content .= '<!-- wp:tag-cloud {"numberOfTags":' . $i . '} /-->' . "\n\n";
+		}
+		$html = $this->rendered( $content );
+
+		// Each cloud shows the three tags, so three links per rendered cloud.
+		$this->assertSame( 3 * GetRendered::MAX_LISTING_BLOCKS_PER_RENDER, substr_count( $html, self::TAG_CLOUD_MARK ), 'The budget of tag clouds renders; the one past it does not.' );
 	}
 }

@@ -164,11 +164,13 @@ final class DbLogger implements Logger {
 		}
 
 		// Built after the throttle, so a refusal that is not stored does not pay for redacting its input.
-		$input_json = $this->input_json( $entry->input );
+		$summarised = false;
+		$input_json = $this->input_json( $entry->input, $summarised );
 
-		// A refused call's stored input is capped at MAX_BLOCKED_INPUT_BYTES. A larger one is stored as its summary, and
-		// the summary's key list is cut until the row fits.
-		if ( Entry::RESULT_BLOCKED === $entry->result && strlen( $input_json ) > self::MAX_BLOCKED_INPUT_BYTES ) {
+		// A refused call's stored input is capped at MAX_BLOCKED_INPUT_BYTES. A refused input that input_json() summarised (too
+		// large to scan, or too large after redaction) is always rebuilt here, so the option name and the key list are kept within the
+		// cap whatever the input's size. A refused input that is short enough is stored as it is.
+		if ( Entry::RESULT_BLOCKED === $entry->result && ( $summarised || strlen( $input_json ) > self::MAX_BLOCKED_INPUT_BYTES ) ) {
 			$raw        = wp_json_encode( $entry->input );
 			$input_json = $this->blocked_summary( $entry->ability, $entry->input, false === $raw ? 0 : strlen( $raw ) );
 		}
@@ -580,12 +582,15 @@ final class DbLogger implements Logger {
 	 * replaced by a summary: whether it was truncated, its original size and its top-level key names, each key redacted.
 	 * The input over MAX_RAW_INPUT_BYTES is not scanned at all.
 	 *
-	 * @param array<string, mixed> $input Input as given.
+	 * @param array<string, mixed> $input      Input as given.
+	 * @param bool                 $summarised Set to true when the result is a summary rather than the redacted input.
 	 * @return string JSON text.
 	 */
-	private function input_json( array $input ): string {
+	private function input_json( array $input, bool &$summarised = false ): string {
 		$raw = wp_json_encode( $input );
 		if ( false === $raw || strlen( $raw ) > self::MAX_RAW_INPUT_BYTES ) {
+			$summarised = true;
+
 			return $this->summary( $input, false === $raw ? 0 : strlen( $raw ) );
 		}
 
@@ -599,6 +604,8 @@ final class DbLogger implements Logger {
 		if ( false !== $json && strlen( $json ) <= self::MAX_INPUT_BYTES ) {
 			return $json;
 		}
+
+		$summarised = true;
 
 		return $this->summary( $input, strlen( $raw ) );
 	}
@@ -636,7 +643,8 @@ final class DbLogger implements Logger {
 	private function blocked_summary( string $ability, array $input, int $bytes ): string {
 		$keys   = $this->summary_keys( $input );
 		$option = null;
-		if ( 'steadhand/update-option' === $ability && isset( $input['option'] ) && is_string( $input['option'] ) ) {
+		// An option name is at most 64 characters (OptionRules::valid_name()), so a longer value is not read at all.
+		if ( 'steadhand/update-option' === $ability && isset( $input['option'] ) && is_string( $input['option'] ) && strlen( $input['option'] ) <= 64 ) {
 			$encoded = wp_json_encode( array( 'option' => $input['option'] ) );
 			$option  = false === $encoded ? '' : OptionRules::logged_name( $ability, 'option', $encoded );
 		}
