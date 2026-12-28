@@ -369,19 +369,7 @@ final class MetaCaps {
 	 * @return string|null One of the Capabilities constants, or null.
 	 */
 	public static function edit_capability_for( \WP_Post $post ): ?string {
-		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_customizer_stub( (int) $post->ID ) ) {
-			return Capabilities::PUBLISH;
-		}
-
-		// A draft-like post that a published classic menu item links to is live for permissions too: the public menu prints the
-		// linked post's title whatever its status, so a change to that title is on every page at once.
-		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_menu_linked( (int) $post->ID ) ) {
-			return Capabilities::PUBLISH;
-		}
-
-		// A draft-like post with a live page under it, or that is the site's posts page, is shown publicly through that page: the
-		// breadcrumbs of a child print each ancestor's title whatever the ancestor's status (is_shown_through_descendants()).
-		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_shown_through_descendants( $post ) ) {
+		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && null !== self::draft_publish_reason( $post ) ) {
 			return Capabilities::PUBLISH;
 		}
 
@@ -389,9 +377,32 @@ final class MetaCaps {
 	}
 
 	/**
+	 * Why a draft-like post needs steadhand_publish, whatever its status is now, or null when no reason applies: 'stub' for a Customizer stub
+	 * (is_customizer_stub()), 'menu' for a post a published classic menu item links to (is_menu_linked()), and 'shown' for a post shown
+	 * through its place in the site (is_shown_through_descendants()). The reasons are tried in that order, and the first one is returned.
+	 *
+	 * Unlike edit_capability_for(), this does not look at the post's status, so a restore (the post is in the trash, and comes back as a
+	 * draft) and an untrash use it too. The caller decides whether the status it writes is a draft.
+	 *
+	 * @param \WP_Post $post The post, as it is now.
+	 * @return string|null 'stub', 'menu', 'shown', or null.
+	 */
+	public static function draft_publish_reason( \WP_Post $post ): ?string {
+		if ( self::is_customizer_stub( (int) $post->ID ) ) {
+			return 'stub';
+		}
+
+		if ( self::is_menu_linked( (int) $post->ID ) ) {
+			return 'menu';
+		}
+
+		return self::is_shown_through_descendants( $post ) ? 'shown' : null;
+	}
+
+	/**
 	 * Whether a draft, pending or auto-draft post is public through its place in the site: it is the posts page (page_for_posts), whose
 	 * title the blog page prints, or it has a live descendant, whose breadcrumbs print each ancestor's title (breadcrumbs.php, the
-	 * ancestors' loop and the posts-page label). The posts page is named by TrashRules::protected_page(), which reads the option.
+	 * ancestors' loop and the posts-page label). The posts page is named by TrashRules::is_posts_page(), which reads the option on its own.
 	 *
 	 * A descendant is live as TrashRules::has_live_children() defines it. That walk reads the tables fresh, every level, and it reads the
 	 * stored option rows (checked), so it answers true when any read fails or the tree is over its size limit: a draft is then refused.
@@ -400,7 +411,7 @@ final class MetaCaps {
 	 * @return bool
 	 */
 	public static function is_shown_through_descendants( \WP_Post $post ): bool {
-		return 'posts' === TrashRules::protected_page( (int) $post->ID ) || TrashRules::has_live_children( $post, true );
+		return TrashRules::is_posts_page( (int) $post->ID ) || TrashRules::has_shown_descendants( $post );
 	}
 
 	/**

@@ -283,11 +283,11 @@ final class TrashPost extends Ability {
 		// through that page (MetaCaps::is_shown_through_descendants()). Trashing it needs steadhand_publish too. The live-children
 		// refusal is more specific, because a trash moves the children's addresses, so it is named first when it applies.
 		if ( in_array( (string) $post->post_status, array( 'draft', 'pending' ), true ) && MetaCaps::is_shown_through_descendants( $post ) && ! PostFields::user_can_publish() ) {
-			// An unreadable stored option row is the writer's refusal, named first, as before the rule. Then the children refusal, with
-			// the lock read the way the writer reads it (checked), so the stored rows count.
-			$unreadable = PostWriter::unreadable_options_refusal( $post_id );
-			if ( null !== $unreadable ) {
-				return $unreadable;
+			// The writer's own refusals for the trash rules come first (unreadable stored rows, a protected page, a sticky post), as they
+			// did before the visibility rule. Then the children refusal, with the lock read the way the writer reads it (checked).
+			$options = PostWriter::options_refusal( $post_id );
+			if ( null !== $options ) {
+				return $options;
 			}
 
 			$children = PostWriter::live_children_refusal( $post, true, PostWriter::locked_checked( $post ) );

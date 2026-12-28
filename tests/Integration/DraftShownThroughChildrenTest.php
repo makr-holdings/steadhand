@@ -4,7 +4,7 @@
  *
  * Core's breadcrumbs print each ancestor's title whatever the ancestor's status (wp-includes/blocks/breadcrumbs.php, the ancestors' loop
  * in block_core_breadcrumbs_get_hierarchical_post_type_breadcrumbs()), so a draft parent's title is public on every published child.
- * The site's posts page is printed too: the blog page shows its title (breadcrumbs.php, the is_home branch and the posts-page label).
+ * The site's posts page is printed too: the blog page shows its title (breadcrumbs.php, the is_home branch), and single posts take a label from it (breadcrumbs.php, the post type archive label).
  * So a draft, pending or auto-draft post in either place needs steadhand_publish for any change, as a live post does.
  *
  * The negative cases come first. Each refused call is checked for an unchanged post, and the allowed cases show where the rule stops.
@@ -47,7 +47,7 @@ final class DraftShownThroughChildrenTest extends TrashTestCase {
 	private const POSTS = "This draft is the site's posts page";
 
 	/** The text of the query the descendant walk runs (TrashRules::children_rows()). */
-	private const CHILDREN_QUERY = 'SELECT ID, post_type, post_status FROM';
+	private const CHILDREN_QUERY = 'SELECT ID, post_type, post_status, post_parent FROM';
 
 	private const PARAGRAPH = "<!-- wp:paragraph -->\n<p>Old</p>\n<!-- /wp:paragraph -->";
 	private const NEW_BLOCK = "<!-- wp:paragraph -->\n<p>Agent</p>\n<!-- /wp:paragraph -->";

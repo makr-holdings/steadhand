@@ -622,7 +622,7 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 
 				$this->assert_refused( $result, 'steadhand_refused_live_children' );
 				$this->assertSame( $before, $this->snapshot( $page ) );
-				$this->assertSame( 'blocked', $this->latest_row( $agent )['result'], 'The object check reads the stored row as on and refuses the page before the write, so it is logged as blocked.' );
+				$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The writer\'s walk refuses inside the call, so it is logged as error.' );
 			}
 		);
 	}

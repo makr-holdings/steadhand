@@ -226,6 +226,29 @@ final class TrashRules {
 	}
 
 	/**
+	 * Whether the post is the site's posts page (page_for_posts). It is asked on its own, not through protected_page(), which returns the
+	 * first of the three options that match, so a page that is both the front page and the posts page would never answer 'posts'.
+	 *
+	 * The option is read two ways, as the trash rules read it: get_option() (so a filter applies) and the stored row, read directly
+	 * (stored_options()). A failed direct read answers true, so the post is refused in the safe direction.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	public static function is_posts_page( int $post_id ): bool {
+		if ( $post_id < 1 ) {
+			return false;
+		}
+
+		$stored = self::stored_options();
+		if ( null === $stored ) {
+			return true;
+		}
+
+		return (int) get_option( 'page_for_posts' ) === $post_id || in_array( $post_id, self::stored_ids( $stored, 'page_for_posts' ), true );
+	}
+
+	/**
 	 * The reason a post is one of the site's protected pages, or null. The front page is protected whenever the page_on_front option
 	 * holds a positive ID, whatever show_on_front says: core resets page_on_front to 0 when that page is trashed, so the saved
 	 * selection would be lost. The posts page and the privacy policy page are protected by their own options.
@@ -316,6 +339,33 @@ final class TrashRules {
 	 * @return bool True when a live descendant exists, when the tree is too large to check, or when a read failed.
 	 */
 	public static function has_live_children( \WP_Post $post, bool $checked = false ): bool {
+		return self::walk( $post, $checked, false );
+	}
+
+	/**
+	 * Whether a post's address or title is shown through a descendant, for the visibility rule (MetaCaps::is_shown_through_descendants()).
+	 * The walk is has_live_children()'s, read checked, with one difference: an attachment is live only when attachment pages are on AND
+	 * its direct parent is in the trash, below the post itself. An attachment that inherits a draft's status is hidden, and a visitor
+	 * gets a 404 for it, so it shows nothing. A trashed page that was published keeps its children reachable (the attachment page loads,
+	 * and its breadcrumbs print the ancestors' titles), which is the case the trash rule covers. The post itself is not a trashed
+	 * parent here: a post being restored comes back as a draft, so its own attachments do not count.
+	 *
+	 * @param \WP_Post $post The post.
+	 * @return bool True when a descendant shows the post's title or address, when the tree is too large, or when a read failed.
+	 */
+	public static function has_shown_descendants( \WP_Post $post ): bool {
+		return self::walk( $post, true, true );
+	}
+
+	/**
+	 * The walk behind has_live_children() ($shown false) and has_shown_descendants() ($shown true).
+	 *
+	 * @param \WP_Post $post    The post.
+	 * @param bool     $checked Whether the stored option rows are read too.
+	 * @param bool     $shown   Whether the visibility rule's attachment handling applies.
+	 * @return bool
+	 */
+	private static function walk( \WP_Post $post, bool $checked, bool $shown ): bool {
 		$attachments = (bool) get_option( 'wp_attachment_pages_enabled' );
 		if ( $checked ) {
 			$stored = self::stored_options();
@@ -328,6 +378,7 @@ final class TrashRules {
 		}
 
 		$frontier    = array( (int) $post->ID );
+		$statuses    = array(); // The status of each child read so far, for the visibility rule's trashed-parent test; the post itself is not in it.
 		$visited     = 0;
 		$listed      = null;
 		$listed_read = false;
@@ -349,9 +400,14 @@ final class TrashRules {
 
 				$drafts = array();
 				foreach ( $rows as $row ) {
-					if ( self::is_live( $row['post_type'], $row['post_status'], $attachments ) ) {
+					$live = $shown
+						? self::is_shown( $row['post_type'], $row['post_status'], $statuses[ (int) $row['post_parent'] ] ?? '', $attachments )
+						: self::is_live( $row['post_type'], $row['post_status'], $attachments );
+					if ( $live ) {
 						return true;
 					}
+
+					$statuses[ (int) $row['ID'] ] = $row['post_status'];
 
 					if ( in_array( $row['post_status'], self::DRAFT_LIKE_STATUSES, true ) ) {
 						$drafts[] = (int) $row['ID'];
@@ -379,6 +435,24 @@ final class TrashRules {
 	}
 
 	/**
+	 * Whether a child is shown for the visibility rule (see has_shown_descendants()): as is_live(), except that an attachment that inherits
+	 * its status is shown only when attachment pages are on and its direct parent is trashed.
+	 *
+	 * @param string $type          Post type.
+	 * @param string $status        Post status.
+	 * @param string $parent_status The status of the child's direct parent as read in the walk, or '' for the post itself.
+	 * @param bool   $attachments   Whether attachment pages are on.
+	 * @return bool
+	 */
+	private static function is_shown( string $type, string $status, string $parent_status, bool $attachments ): bool {
+		if ( 'attachment' === $type && 'inherit' === $status ) {
+			return $attachments && 'trash' === $parent_status;
+		}
+
+		return self::is_live( $type, $status, $attachments );
+	}
+
+	/**
 	 * Whether a child with this type and status has a live address (see has_live_children()).
 	 *
 	 * @param string $type        Post type.
@@ -403,15 +477,15 @@ final class TrashRules {
 	 *
 	 * @param int[] $parents The parent IDs, at most CHUNK of them.
 	 * @param int   $limit   The most rows to return. At least 1.
-	 * @return array<int, array{ID: string, post_type: string, post_status: string}>|null The rows, or null when the query failed.
+	 * @return array<int, array{ID: string, post_type: string, post_status: string, post_parent: string}>|null The rows, or null when the query failed.
 	 */
 	private static function children_rows( array $parents, int $limit ): ?array {
 		global $wpdb;
 
 		$placeholders = implode( ',', array_fill( 0, count( $parents ), '%d' ) );
-		$sql          = "SELECT ID, post_type, post_status FROM {$wpdb->posts} WHERE post_parent IN ($placeholders) AND post_type <> %s ORDER BY ID LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per parent ID.
+		$sql          = "SELECT ID, post_type, post_status, post_parent FROM {$wpdb->posts} WHERE post_parent IN ($placeholders) AND post_type <> %s ORDER BY ID LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table name, and one %d placeholder per parent ID.
 
-		// The walk reads the table itself, so no filter or cache can hide a child; only three columns are read.
+		// The walk reads the table itself, so no filter or cache can hide a child; only four columns are read (the parent is needed by the visibility rule, has_shown_descendants()).
 		return CheckedRead::rows(
 			$wpdb->prepare( $sql, ...array_merge( array_map( 'intval', $parents ), array( 'revision', $limit ) ) ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The statement is built above from core's table name and one %d placeholder per parent ID; every value goes through prepare().
 		);

@@ -289,7 +289,7 @@ final class UpdatePost extends Ability {
 	 * The refusal for a slug change that would move the address of a live child, or null. The slug is compared as the save would store
 	 * it, with the status the call gives the post (PostWriter::slug_would_change()). A call that does not send a slug is never affected.
 	 *
-	 * @param array<string, mixed> $input Validated input.
+	 * @param array<string, mixed> $input  Validated input.
 	 * @param \WP_Post             $post   The post as it is now.
 	 * @param bool|null            $locked The lock, or null to read it as the writer's default does.
 	 * @return \WP_Error|null

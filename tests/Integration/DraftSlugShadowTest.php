@@ -1487,7 +1487,7 @@ final class DraftSlugShadowTest extends TrashTestCase {
 	/**
 	 * A draft page with a published child, updated by a draft-only agent to a slug another page uses, with core's read blanked. Steadhand's
 	 * children read (locked()) leaves a row in $wpdb->last_result, and core's blanked get_var() would read that row as "taken" on every
-	 * pass of its suffix loop. The call must return, and the page keeps its slug. The query filter counts core's blanked reads and
+	 * pass of its suffix loop. The call must return, and the page keeps its slug. The write is the writer's (PostWriter::update()), inside a write. The query filter counts core's blanked reads and
 	 * throws after 200, so a regression fails fast instead of looping.
 	 */
 	public function test_a_draft_page_with_a_live_child_does_not_loop_when_core_read_is_blanked(): void {
@@ -1523,14 +1523,12 @@ final class DraftSlugShadowTest extends TrashTestCase {
 			return '';
 		};
 
+		// The writer is called directly inside a write. The tool layer refuses a draft-only agent's slug change before the writer runs, so
+		// only the writer reaches the pin (PostWriter::save()), which is where core's blanked read matters.
 		add_filter( 'query', $guard, 10, 1 );
 		try {
-			$this->tool_result(
-				self::UPDATE_TOOL,
-				array(
-					'id'   => $parent,
-					'slug' => 'taken-page',
-				)
+			$this->in_write(
+				static fn(): mixed => PostWriter::update( $parent, array( 'post_name' => 'taken-page' ), static fn(): bool => true )
 			);
 		} finally {
 			remove_filter( 'query', $guard, 10 );

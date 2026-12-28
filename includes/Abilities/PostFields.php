@@ -398,16 +398,17 @@ final class PostFields {
 			);
 		}
 
-		// A draft-like post that is the posts page, or that has a published, scheduled or private page under it (or a page Steadhand
-		// could not check), shows its title on that page's breadcrumbs or on the blog page. MetaCaps::is_shown_through_descendants()
-		// is the rule; the text says which of the two it is. The post is readable here, as in every refusal above.
+		// A draft-like post that is the posts page, or that has a published, scheduled or private page under it (or one Steadhand could not
+		// check), may show its title there: on the blog page, the page title of the blog page and single posts' breadcrumbs, or the breadcrumbs
+		// of a child. MetaCaps::is_shown_through_descendants() is the rule, and the text says which of the two it is. The post is readable here,
+		// as in every refusal above.
 		if ( in_array( (string) $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) && MetaCaps::is_shown_through_descendants( $post ) ) {
-			if ( 'posts' === TrashRules::protected_page( (int) $post->ID ) ) {
+			if ( TrashRules::is_posts_page( (int) $post->ID ) ) {
 				return new \WP_Error(
 					'steadhand_forbidden',
 					$as_parent
-						? __( 'The parent post is the site\'s posts page, and the blog page shows its title at once. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
-						: __( 'This draft is the site\'s posts page, and the blog page shows its title at once. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
+						? __( 'The parent post is the site\'s posts page, and the blog page may show its title in the page title and in the breadcrumbs of single posts. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
+						: __( 'This draft is the site\'s posts page, and the blog page may show its title in the page title and in the breadcrumbs of single posts. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
 					array( 'status' => 403 )
 				);
 			}
@@ -415,8 +416,8 @@ final class PostFields {
 			return new \WP_Error(
 				'steadhand_forbidden',
 				$as_parent
-					? __( 'The parent post has a page under it that is published, scheduled or private, or that Steadhand cannot check, and that page shows the parent\'s title in its breadcrumbs. Attaching an image to the parent needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
-					: __( 'This draft has a page under it that is published, scheduled or private, or that Steadhand cannot check, and that page shows this draft\'s title in its breadcrumbs. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
+					? __( 'The parent post has a page under it that is published, scheduled or private, or that Steadhand cannot check, and that page may show the parent\'s title in its breadcrumbs. Attaching an image to the parent needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
+					: __( 'This draft has a page under it that is published, scheduled or private, or that Steadhand cannot check, and that page may show this draft\'s title in its breadcrumbs. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
 				array( 'status' => 403 )
 			);
 		}

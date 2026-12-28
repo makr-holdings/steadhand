@@ -984,14 +984,17 @@ final class PostWriter {
 
 		// A draft or pending post is written back as a draft, so the agent needs steadhand_write_drafts as well (SPEC section 5). A
 		// Customizer stub that comes back as a draft needs steadhand_publish instead (MetaCaps::edit_capability_for()).
+		// The same reasons as edit_capability_for() (MetaCaps::draft_publish_reason()), read for the status the post comes back with, not
+		// for its current status, which is trash. A post with a live child is refused above, by the slug rule, before any of these.
 		if ( in_array( $status, array( 'draft', 'pending' ), true ) ) {
-			if ( MetaCaps::is_customizer_stub( $post_id ) ) {
+			$reason = MetaCaps::draft_publish_reason( $post );
+			if ( null !== $reason ) {
 				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
-					return self::restore_publish_refusal();
-				}
-			} elseif ( MetaCaps::is_menu_linked( $post_id ) ) {
-				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
-					return self::restore_menu_publish_refusal();
+					return match ( $reason ) {
+						'stub'  => self::restore_publish_refusal(),
+						'menu'  => self::restore_menu_publish_refusal(),
+						default => self::restore_shown_publish_refusal(),
+					};
 				}
 			} elseif ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
 				return self::restore_draft_refusal();
@@ -1379,6 +1382,19 @@ final class PostWriter {
 	 *
 	 * @return \WP_Error
 	 */
+	public static function restore_shown_publish_refusal(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_forbidden',
+			__( 'Restoring this draft needs steadhand_publish as well as steadhand_trash. A published, scheduled or private page under it, or one Steadhand cannot check, may show its title, or the draft may be the site\'s posts page, which the blog page shows. This agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
+	 * The refusal for a restore to a draft that is shown through its place in the site (MetaCaps::draft_publish_reason(), 'shown').
+	 *
+	 * @return \WP_Error
+	 */
 	public static function restore_publish_refusal(): \WP_Error {
 		return new \WP_Error(
 			'steadhand_forbidden',
@@ -1652,6 +1668,21 @@ final class PostWriter {
 	}
 
 	/**
+	 * Whether a restore of the post is locked, as restore_locked() decides it, with the stored option rows read too (no reload). The
+	 * restore ability's check uses it, so an unreadable row answers the live-children refusal the writer gives, not a publish sentence.
+	 *
+	 * @param \WP_Post $post The post.
+	 * @return bool
+	 */
+	public static function restore_locked_checked( \WP_Post $post ): bool {
+		if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+			return false;
+		}
+
+		return TrashRules::has_live_children( $post, true );
+	}
+
+	/**
 	 * Whether a restore of the post is locked: it has a live descendant, and the caller does not hold steadhand_publish. Only the restore
 	 * path asks this (RestorePost and untrash()); locked() is used for every other write.
 	 *
@@ -1669,7 +1700,9 @@ final class PostWriter {
 	 * @return bool
 	 */
 	public static function restore_locked( \WP_Post $post, bool $fresh = false ): bool {
-		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+		// Not limited to a hierarchical type: a child page, or a child post, under a post gets the post's slug in its URL and its breadcrumbs
+		// too, so a restore of a non-hierarchical post with a live child moves that child's address.
+		if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return false;
 		}
 
@@ -1711,15 +1744,17 @@ final class PostWriter {
 	}
 
 	/**
-	 * The refusal the trash gives when the stored option rows cannot be read (steadhand_update_failed, TrashRules::UNREADABLE), or null
-	 * when they can. The permission layer asks this first for a draft-like post that would need steadhand_publish, so that an
-	 * unreadable row keeps the writer's own answer instead of a publish sentence. Nothing is read beyond TrashRules::blocker().
+	 * The refusal the trash gives for the trash rules (TrashRules::blocker()): unreadable stored rows, a protected page or a sticky post,
+	 * or null when none applies. The permission layer asks this first for a draft-like post that would need steadhand_publish, so that
+	 * the writer's own answer for these keeps its code and text, as it did before the visibility rule. Nothing is read beyond blocker().
 	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Error|null
 	 */
-	public static function unreadable_options_refusal( int $post_id ): ?\WP_Error {
-		return TrashRules::UNREADABLE === TrashRules::blocker( $post_id ) ? self::refusal_for( TrashRules::UNREADABLE ) : null;
+	public static function options_refusal( int $post_id ): ?\WP_Error {
+		$reason = TrashRules::blocker( $post_id );
+
+		return null === $reason ? null : self::refusal_for( $reason );
 	}
 
 	/**

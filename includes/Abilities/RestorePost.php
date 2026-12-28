@@ -172,7 +172,7 @@ final class RestorePost extends Ability {
 	 * @return bool
 	 */
 	public function authorize_object( array $input ): bool {
-		return $this->is_own_trash( $input ) && null === $this->draft_refusal( $input ) && null === $this->live_children_refusal( $input );
+		return $this->is_own_trash( $input ) && null === $this->live_children_refusal( $input ) && null === $this->draft_refusal( $input );
 	}
 
 	/**
@@ -188,7 +188,8 @@ final class RestorePost extends Ability {
 			return null;
 		}
 
-		return $this->draft_refusal( $input ) ?? $this->live_children_refusal( $input );
+		// The live-children refusal (409) comes first: it is the more specific answer for a post with a live child (SPEC section 5).
+		return $this->live_children_refusal( $input ) ?? $this->draft_refusal( $input );
 	}
 
 	/**
@@ -201,7 +202,7 @@ final class RestorePost extends Ability {
 	private function live_children_refusal( array $input ): ?\WP_Error {
 		$post = FreshPost::read( (int) $input['id'] );
 
-		return $post instanceof \WP_Post ? PostWriter::live_children_refusal( $post, true, PostWriter::restore_locked( $post ) ) : null;
+		return $post instanceof \WP_Post ? PostWriter::live_children_refusal( $post, true, PostWriter::restore_locked_checked( $post ) ) : null;
 	}
 
 	/**
@@ -254,15 +255,21 @@ final class RestorePost extends Ability {
 			return null;
 		}
 
-		// A draft that WordPress may publish with a Customizer change (a stub) needs steadhand_publish to be restored, instead of
-		// steadhand_write_drafts (MetaCaps::edit_capability_for()).
-		if ( MetaCaps::is_customizer_stub( $post_id ) ) {
-			return Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ? null : PostWriter::restore_publish_refusal();
-		}
+		// The reasons of MetaCaps::draft_publish_reason() (a stub, a menu link, or a post shown through its place in the site) need
+		// steadhand_publish, whatever the post's status is now (it is in the trash). A post with a live child is refused by the slug
+		// rule first (live_children_refusal()).
+		$post   = FreshPost::read( $post_id );
+		$reason = $post instanceof \WP_Post ? MetaCaps::draft_publish_reason( $post ) : null;
+		if ( null !== $reason ) {
+			if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+				return null;
+			}
 
-		// A draft a published classic menu item links to is public through the menu's title once it is restored (MetaCaps::is_menu_linked()).
-		if ( MetaCaps::is_menu_linked( $post_id ) ) {
-			return Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ? null : PostWriter::restore_menu_publish_refusal();
+			return match ( $reason ) {
+				'stub'  => PostWriter::restore_publish_refusal(),
+				'menu'  => PostWriter::restore_menu_publish_refusal(),
+				default => PostWriter::restore_shown_publish_refusal(),
+			};
 		}
 
 		return Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ? null : PostWriter::restore_draft_refusal();

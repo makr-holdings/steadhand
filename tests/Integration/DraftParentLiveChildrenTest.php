@@ -39,7 +39,7 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	private const CAP = 1000;
 
 	/** The start of the children query the walk runs (TrashRules::children_rows()). */
-	private const CHILDREN_QUERY = 'SELECT ID, post_type, post_status FROM';
+	private const CHILDREN_QUERY = 'SELECT ID, post_type, post_status, post_parent FROM';
 
 	protected function setUp(): void {
 		parent::setUp();
@@ -1998,5 +1998,191 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		} finally {
 			$wpdb->ready = $previous_ready;
 		}
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------------------
+	// Drafts-only writer twins. The tool layer refuses these agents before the writer runs, so these call the writer directly inside a
+	// write, with the agent holding steadhand_write_drafts only. They are the only tests that reach the slug pin (PostWriter::save()) for
+	// a locked draft-like parent: with the pin removed or the hierarchical test dropped from locked(), they fail.
+
+	/**
+	 * A drafts-only write that moves a draft parent with a published child to pending, without a slug, keeps the stored slug.
+	 */
+	public function test_a_drafts_only_writer_save_to_pending_keeps_the_slug_of_a_draft_parent_with_a_live_child(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$result = $this->in_write( static fn(): mixed => PostWriter::update( $parent, array( 'post_status' => 'pending' ), static fn(): bool => true ) );
+
+		$this->assertSame( $parent, $result );
+		$this->assertSame( 'pending', get_post_status( $parent ) );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * A drafts-only write whose save_post listener saves the page again as pending keeps the slug through the nested save.
+	 */
+	public function test_a_drafts_only_writer_nested_pending_save_keeps_the_slug(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$nested   = false;
+		$listener = static function ( int $post_id ) use ( &$nested ): void {
+			if ( $nested ) {
+				return;
+			}
+			$nested = true;
+			wp_update_post(
+				array(
+					'ID'          => $post_id,
+					'post_status' => 'pending',
+				)
+			);
+		};
+
+		add_action( 'save_post_page', $listener, 10, 1 );
+		try {
+			$this->in_write( static fn(): mixed => PostWriter::update( $parent, array( 'post_title' => 'Renamed parent' ), static fn(): bool => true ) );
+		} finally {
+			remove_action( 'save_post_page', $listener, 10 );
+		}
+
+		$this->assertTrue( $nested, 'The nested save must have run.' );
+		$this->assertSame( 'Renamed parent', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * A drafts-only title write to a pending parent, whose slug an administrator set, keeps the slug and the child's address.
+	 */
+	public function test_a_drafts_only_writer_title_edit_of_a_pending_parent_keeps_its_slug(): void {
+		wp_set_current_user( $this->admin_id() );
+		$parent = $this->page( 'pending', 'pending-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->in_write( static fn(): mixed => PostWriter::update( $parent, array( 'post_title' => 'Edited title' ), static fn(): bool => true ) );
+
+		$this->assertSame( 'Edited title', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'pending-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/pending-parent/kid/', $child );
+	}
+
+	/**
+	 * A drafts-only block write (PostWriter::splice()) to a pending parent keeps the slug and the child's address.
+	 */
+	public function test_a_drafts_only_writer_splice_on_a_pending_parent_keeps_its_slug(): void {
+		wp_set_current_user( $this->admin_id() );
+		$parent = $this->page( 'pending', 'pending-parent' );
+		wp_update_post(
+			array(
+				'ID'           => $parent,
+				'post_content' => self::paragraph( 'One' ) . "\n\n" . self::paragraph( 'Two' ),
+			)
+		);
+		$child = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$stored  = (string) get_post( $parent )->post_content;
+		$written = self::paragraph( 'Changed' );
+		$result  = $this->in_write(
+			static fn(): mixed => PostWriter::splice(
+				$parent,
+				hash( 'sha256', $stored ),
+				array(
+					array(
+						'type' => 'sent',
+						'text' => $written,
+					),
+				),
+				hash( 'sha256', $written ),
+				static fn(): bool => true
+			)
+		);
+
+		$this->assertSame( $parent, $result );
+		$this->assertStringContainsString( 'Changed', (string) get_post( $parent )->post_content );
+		$this->assertSame( 'pending-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/pending-parent/kid/', $child );
+	}
+
+	/**
+	 * A drafts-only undo (a writer restore of the title written before the child existed) to a pending parent keeps the slug.
+	 */
+	public function test_a_drafts_only_writer_undo_on_a_pending_parent_keeps_its_slug(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->act_as_agent();
+		$this->in_write( static fn(): mixed => PostWriter::update( $parent, array( 'post_title' => 'Agent title' ), static fn(): bool => true ) );
+
+		wp_set_current_user( $this->admin_id() );
+		wp_update_post(
+			array(
+				'ID'          => $parent,
+				'post_status' => 'pending',
+			)
+		);
+		$child = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->in_write( static fn(): mixed => PostWriter::update( $parent, array( 'post_title' => 'Fixture post' ), static fn(): bool => true ) );
+
+		$this->assertSame( 'Fixture post', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * A drafts-only write that sends the stored slug with pending keeps the slug.
+	 */
+	public function test_a_drafts_only_writer_resend_of_the_stored_slug_with_pending_keeps_it(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent();
+
+		$this->in_write(
+			static fn(): mixed => PostWriter::update(
+				$parent,
+				array(
+					'post_status' => 'pending',
+					'post_name'   => 'draft-parent',
+				),
+				static fn(): bool => true
+			)
+		);
+
+		$this->assertSame( 'draft-parent', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/draft-parent/kid/', $child );
+	}
+
+	/**
+	 * The writer does not pin a non-hierarchical post's slug (locked() is for hierarchical types), so the writer moves it. The tool
+	 * refuses the same change for a draft-only agent before the writer runs (publish is needed, see the shown-through tests).
+	 */
+	public function test_a_drafts_only_writer_moves_the_slug_of_a_non_hierarchical_draft_with_a_published_child(): void {
+		$parent = $this->admin_post(
+			array(
+				'post_type'   => 'post',
+				'post_status' => 'draft',
+				'post_name'   => 'draft-post',
+			)
+		);
+		$this->admin_post(
+			array(
+				'post_type'   => 'post',
+				'post_status' => 'publish',
+				'post_name'   => 'child-post',
+				'post_parent' => $parent,
+			)
+		);
+		$this->act_as_agent();
+
+		$result = $this->in_write( static fn(): mixed => PostWriter::update( $parent, array( 'post_name' => 'moved-post' ), static fn(): bool => true ) );
+
+		$this->assertSame( $parent, $result );
+		$this->assertSame( 'moved-post', (string) get_post( $parent )->post_name );
 	}
 }
