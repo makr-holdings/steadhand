@@ -10,6 +10,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\PostReader;
 use Steadhand\Capabilities;
 use Steadhand\Pipeline\Pipeline;
 use Steadhand\Pipeline\Snapshots;
@@ -415,7 +416,7 @@ final class UpdatePostTest extends PostWriteTestCase {
 			self::ABILITY,
 			array(
 				'id'      => $post,
-				'content' => str_repeat( '&', 262144 ),
+				'content' => str_repeat( '&', PostReader::MAX_CONTENT_BYTES ),
 			)
 		);
 
@@ -427,6 +428,40 @@ final class UpdatePostTest extends PostWriteTestCase {
 	/**
 	 * Content that WordPress changes on save, but not into anything a rule refuses, is still saved, and the change is reported.
 	 */
+	/**
+	 * The block-markup rule reads content_as_stored. The sent text is balanced and plain, so the rule would pass it as sent. A save filter
+	 * (added here, and removed after the call) adds an unbalanced block comment, so the stored text is the one the rule refuses, and the
+	 * post is unchanged.
+	 */
+	public function test_block_markup_the_save_filters_unbalance_is_refused_by_the_block_rule_and_the_post_is_unchanged(): void {
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::ORIGINAL,
+			)
+		);
+		$this->act_as_agent();
+		$before = $this->row( $post );
+
+		$unbalance = static fn( string $content ): string => $content . '<!-- wp:group -->';
+		add_filter( 'content_save_pre', $unbalance );
+		try {
+			$result = $this->execute_ability(
+				self::ABILITY,
+				array(
+					'id'      => $post,
+					'content' => 'Harmless text',
+				)
+			);
+		} finally {
+			remove_filter( 'content_save_pre', $unbalance );
+		}
+
+		$this->assertWPError( $result, 'The stored block markup does not balance, so the call must be refused.' );
+		$this->assertSame( 'steadhand_guardrail_blocked', $result->get_error_code() );
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
 	public function test_content_the_save_filters_change_harmlessly_is_saved_and_the_change_is_reported(): void {
 		$post = $this->admin_post( array( 'post_status' => 'draft' ) );
 		$this->act_as_agent();

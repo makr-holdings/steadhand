@@ -302,10 +302,14 @@ final class MetaCaps {
 	/**
 	 * The object ID a capability check was made with. Core accepts a post or comment object as well as an ID (get_post() and
 	 * get_comment() take either), and PHP casts any object to the integer 1, so a plain cast would answer a check made with an object
-	 * for post 1. An object of the expected class gives its own ID. An integer or a string of digits gives that number. Anything else
-	 * gives PHP_INT_MAX, an ID no row has, so each caller refuses it, never answers it for another object. An object whose ID is below 1
-	 * (an unsaved one) is refused the same way, not left to core's answer. A term object is never of the expected class here: core casts
-	 * a term argument with (int), so the answer it gives an object is the answer for term 1, and the term path refuses the object instead.
+	 * for post 1. An object of the expected class gives its own ID, which is how the four post capabilities and edit_comment answer
+	 * an object. An integer or a string of digits gives that number. Anything else gives PHP_INT_MAX, an ID no row has, so each caller
+	 * refuses it, never answers it for another object. An object whose ID is below 1 (an unsaved one) is refused the same way, not left
+	 * to core's answer.
+	 *
+	 * The post meta and comment meta capabilities do not take an object at all: they are refused first, with is_plain_id(), so this
+	 * method is never asked about one of their objects. A term object is refused by the term path for the same reason. Core casts a
+	 * term argument with (int), so its answer to an object is the answer for term 1.
 	 *
 	 * @param mixed  $value The first extra argument of the capability check.
 	 * @param string $type  The class of object the check is about: WP_Post or WP_Comment. An object of another class is refused.
@@ -408,14 +412,16 @@ final class MetaCaps {
 			return $this->map_menu_term( $caps, $user_id, $args );
 		}
 
-		// Post meta on a classic menu item is refused for an agent during a call, whatever the key. See map_menu_item_meta().
+		// Post meta is refused for an agent during a call unless its first argument is a plain post ID, and on a classic menu item for
+		// every key. See map_menu_item_meta().
 		if ( in_array( $cap, self::POST_META_CAPS, true ) ) {
 			return $this->map_menu_item_meta( $caps, $user_id, $args );
 		}
 
-		// A comment on a classic menu item is refused for an agent during a call, for every comment capability. See map_menu_comment().
+		// The comment meta capabilities take a plain comment ID only, and a comment on a classic menu item is refused for every comment
+		// capability. See map_menu_comment().
 		if ( in_array( $cap, self::COMMENT_CAPS, true ) ) {
-			return $this->map_menu_comment( $caps, $user_id, $args );
+			return $this->map_menu_comment( $caps, $cap, $user_id, $args );
 		}
 
 		if ( ! in_array( $cap, self::MAPPED, true ) ) {
@@ -565,11 +571,25 @@ final class MetaCaps {
 	}
 
 	/**
-	 * Refuses edit_post_meta, add_post_meta and delete_post_meta on a classic menu item, for a dedicated agent, inside a Steadhand call.
-	 * Core answers these from edit_post, which the classic menu grant maps to steadhand_menus and steadhand_publish, so without this
-	 * refusal every menu item would take its meta in an update-menu call. Any other post, any key, any non-agent and any answer outside
-	 * a call keep core's answer. An earlier do_not_allow never reaches this method (map() returns it first). A read that returns a post with another ID is
-	 * refused, because that row cannot be checked, and so is a post ID whose post cannot be read at all.
+	 * Whether a capability's first argument is a plain ID: an integer, a string, or null (no ID). Core casts this argument with (int)
+	 * (capabilities.php), so an object, an array or a float cannot be answered as the thing it stands for. The answer it gives one is the
+	 * answer for post or comment 1, so the meta capabilities refuse anything else.
+	 *
+	 * @param mixed $value The first extra argument of the capability check.
+	 * @return bool
+	 */
+	private static function is_plain_id( mixed $value ): bool {
+		return is_int( $value ) || is_string( $value ) || null === $value;
+	}
+
+	/**
+	 * Refuses edit_post_meta, add_post_meta and delete_post_meta for a dedicated agent inside a Steadhand call, in two cases. The first
+	 * argument must be a plain post ID: an object, an array or a float is refused whatever post it names, because core answers it as post
+	 * 1 (is_plain_id()). A classic menu item is refused for every key, because core answers these from edit_post, which the classic menu
+	 * grant maps to steadhand_menus and steadhand_publish, so without this refusal every menu item would take its meta in an update-menu call.
+	 * This runs for every Steadhand call, not only update-menu. Any other post, any key, any non-agent and any answer outside a call keep
+	 * core's answer. An earlier do_not_allow never reaches this method (map() returns it first). A read that returns a post with another ID
+	 * is refused, because that row cannot be checked, and so is a post ID whose post cannot be read at all.
 	 *
 	 * @param array $caps    Core's answer.
 	 * @param int   $user_id The user the check is about.
@@ -584,6 +604,10 @@ final class MetaCaps {
 
 		if ( ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
 			return $caps;
+		}
+
+		if ( ! self::is_plain_id( $args[0] ?? 0 ) ) {
+			return array( 'do_not_allow' );
 		}
 
 		$post_id = self::object_id( $args[0] ?? 0, \WP_Post::class );
@@ -613,15 +637,19 @@ final class MetaCaps {
 	 * maps, so without this refusal the grant would reach the comments of every menu item. A comment on any other post, any other user and
 	 * any answer outside a call keep core's answer. An earlier do_not_allow never reaches this method (map() returns it first).
 	 *
+	 * The three comment meta capabilities also refuse any first argument that is not a plain ID (is_plain_id()), a comment object included,
+	 * because core answers such an argument as comment 1. edit_comment is answered for a comment object as that comment (object_id()).
+	 *
 	 * Also refused: a comment ID above 0 whose comment cannot be read, and a comment whose comment_post_ID is above 0 when that post cannot
 	 * be read. Each of these cannot be told from a menu item's comment, so it is refused as do_not_allow, as map_menu_item_meta() does.
 	 *
-	 * @param array $caps    Core's answer.
-	 * @param int   $user_id The user the check is about.
-	 * @param array $args    Extra arguments; the first is the comment ID.
+	 * @param array  $caps    Core's answer.
+	 * @param string $cap     The comment capability being checked.
+	 * @param int    $user_id The user the check is about.
+	 * @param array  $args    Extra arguments; the first is the comment ID.
 	 * @return array
 	 */
-	private function map_menu_comment( array $caps, int $user_id, array $args ): array {
+	private function map_menu_comment( array $caps, string $cap, int $user_id, array $args ): array {
 		$user = get_userdata( $user_id );
 		if ( $user instanceof \WP_User && (int) $user->ID !== $user_id ) {
 			return array( 'do_not_allow' );
@@ -629,6 +657,10 @@ final class MetaCaps {
 
 		if ( ! $user instanceof \WP_User || ! Agents::is_agent( $user ) ) {
 			return $caps;
+		}
+
+		if ( 'edit_comment' !== $cap && ! self::is_plain_id( $args[0] ?? 0 ) ) {
+			return array( 'do_not_allow' );
 		}
 
 		$comment_id = self::object_id( $args[0] ?? 0, \WP_Comment::class );

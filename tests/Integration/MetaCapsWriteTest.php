@@ -157,12 +157,14 @@ final class MetaCapsWriteTest extends TestCase {
 	 * argument that is a stdClass or an array is refused. The object used to be cast to the integer 1.
 	 */
 	public function test_inside_a_write_call_a_post_object_is_answered_as_its_id_and_a_stdclass_is_refused(): void {
-		$agent = $this->make_agent();
+		// The publish grant makes publish_post true by ID, so the object comparison below is between two true answers, not two false ones.
+		$agent = $this->make_agent( array( Capabilities::PUBLISH => true ) );
 		wp_set_current_user( $agent );
 		$post_id = $this->own_post( $agent, 'draft' );
 		$post    = get_post( $post_id );
 
 		$this->assertTrue( $this->pipeline_can( 'edit_post', $post_id ), 'Control: the agent may edit its own draft.' );
+		$this->assertTrue( $this->pipeline_can( 'publish_post', $post_id ), 'Control: the agent may publish, so publish_post by ID is true.' );
 		$this->assertTrue(
 			$this->run_check( static fn(): bool => current_user_can( 'edit_post', $post ), array() ),
 			'edit_post on the draft object.'
@@ -182,7 +184,8 @@ final class MetaCapsWriteTest extends TestCase {
 	 * Inside steadhand/trash-post, delete_post is mapped, so the object is checked there.
 	 */
 	public function test_inside_trash_post_a_post_object_is_answered_as_its_id(): void {
-		$agent = $this->make_agent();
+		// The trash grant makes delete_post true by ID (with the draft edit the agent already has), so the object comparison is between two true answers.
+		$agent = $this->make_agent( array( Capabilities::TRASH => true ) );
 		wp_set_current_user( $agent );
 		$post_id = $this->own_post( $agent, 'draft' );
 		$post    = get_post( $post_id );
@@ -201,7 +204,8 @@ final class MetaCapsWriteTest extends TestCase {
 		);
 
 		$this->assertIsArray( $result, 'The probe call must be allowed to run.' );
-		$this->assertSame( $result['answer']['by_id'], $result['answer']['by_object'] );
+		$this->assertTrue( $result['answer']['by_id'], 'Control: the agent may trash its own draft, so delete_post by ID is true.' );
+		$this->assertSame( $result['answer']['by_id'], $result['answer']['by_object'], 'The object is answered as its ID.' );
 		$this->assertFalse( $result['answer']['stdclass'] );
 	}
 

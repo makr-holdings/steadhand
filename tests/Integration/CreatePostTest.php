@@ -10,6 +10,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\PostReader;
 use Steadhand\Capabilities;
 use Steadhand\Roles;
 use WP\MCP\Abilities\McpAbilityExposure;
@@ -421,6 +422,33 @@ final class CreatePostTest extends PostWriteTestCase {
 		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'] );
 	}
 
+	/**
+	 * The block-markup rule reads content_as_stored. The sent text is balanced and plain, so the rule would pass it as sent. A save filter
+	 * (added here, and removed after the call) adds an unbalanced block comment, so the stored text is the one the rule refuses.
+	 */
+	public function test_block_markup_the_save_filters_unbalance_is_refused_by_the_block_rule_and_nothing_is_created(): void {
+		$this->act_as_agent();
+		$before = $this->post_row_count();
+
+		$unbalance = static fn( string $content ): string => $content . '<!-- wp:group -->';
+		add_filter( 'content_save_pre', $unbalance );
+		try {
+			$result = $this->execute_ability(
+				self::ABILITY,
+				array(
+					'title'   => 'Harmless',
+					'content' => 'Harmless text',
+				)
+			);
+		} finally {
+			remove_filter( 'content_save_pre', $unbalance );
+		}
+
+		$this->assertWPError( $result, 'The stored block markup does not balance, so the call must be refused.' );
+		$this->assertSame( 'steadhand_guardrail_blocked', $result->get_error_code() );
+		$this->assertSame( $before, $this->post_row_count() );
+	}
+
 	public function test_ascii_content_over_the_character_limit_is_refused_by_the_schema_before_any_rule_runs(): void {
 		$this->act_as_agent();
 		$before = $this->post_row_count();
@@ -497,12 +525,12 @@ final class CreatePostTest extends PostWriteTestCase {
 		$this->act_as_agent();
 		$before = $this->post_row_count();
 
-		// 262144 ampersands: exactly the limit as sent, and about 1.3 MB once each is saved as &amp;.
+		// MAX_CONTENT_BYTES ampersands: exactly the limit as sent, and about 1.3 MB once each is saved as &amp;.
 		$result = $this->execute_ability(
 			self::ABILITY,
 			array(
 				'title'   => 'x',
-				'content' => str_repeat( '&', 262144 ),
+				'content' => str_repeat( '&', PostReader::MAX_CONTENT_BYTES ),
 			)
 		);
 
