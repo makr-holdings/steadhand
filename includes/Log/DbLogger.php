@@ -25,6 +25,12 @@ final class DbLogger implements Logger {
 	public const MAX_INPUT_BYTES = 16384;
 
 	/**
+	 * The most bytes of stored input for a refused call (a blocked entry). A larger input is stored as its summary, the same form an
+	 * oversized input gets. A refused call changed nothing, and any agent that connects can make one, so it is held to this smaller size.
+	 */
+	private const MAX_BLOCKED_INPUT_BYTES = 2048;
+
+	/**
 	 * Largest input that is scanned for secrets, in bytes of JSON. Larger input is not scanned at all: it is replaced
 	 * by the summary, so the scan never runs over a huge document.
 	 */
@@ -130,8 +136,6 @@ final class DbLogger implements Logger {
 			return false;
 		}
 
-		$input_json = $this->input_json( $entry->input );
-
 		// Only refusals are throttled. An error is written after execute() ran, so it is always stored.
 		if ( Entry::RESULT_BLOCKED === $entry->result ) {
 			$recent = $this->recent_refusals( $entry->user_id );
@@ -157,6 +161,15 @@ final class DbLogger implements Logger {
 					return $this->store( $marker, '{}' );
 				}
 			}
+		}
+
+		// Built after the throttle, so a refusal that is not stored does not pay for redacting its input.
+		$input_json = $this->input_json( $entry->input );
+
+		// A refused call's stored input is capped at MAX_BLOCKED_INPUT_BYTES. A larger one is stored as its summary.
+		if ( Entry::RESULT_BLOCKED === $entry->result && strlen( $input_json ) > self::MAX_BLOCKED_INPUT_BYTES ) {
+			$raw        = wp_json_encode( $entry->input );
+			$input_json = $this->summary( $entry->input, false === $raw ? 0 : strlen( $raw ) );
 		}
 
 		return $this->store( $entry, $input_json );

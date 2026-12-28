@@ -13,6 +13,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 - Security: `undo-change` makes fresh only the post of the caller's own change-log entry. Before, an agent could clean the cache of the post of another agent's entry by its entry ID.
 - Security: `upload-media` keeps backslashes and quotes in the title, caption and alt text. A backslash was dropped before. WordPress's save filters still apply to the title and caption (a `&` is saved as `&amp;`); the alt text keeps its `&`.
 - Security: `get-diagnostics` reduces a path inside a stream wrapper such as `phar://` or `file://` (also `php://filter/...`, `zip://` and `compress.zlib://`) to its last segment, as it does a bare path. Before, the full server path was kept. Only `http`, `https`, `ftp`, `ftps`, `ws` and `wss` addresses are kept whole.
+- Security: a draft, pending or auto-draft post that a published classic menu item links to now needs `steadhand_publish` to change, as a Customizer stub does. WordPress prints such an item with the linked post's title, so a draft-only agent could change what every page shows. The rule covers `update-post`, `edit-blocks`, `set-post-terms`, `set-featured-image`, `upload-media` (for a parent), `trash-post`, `undo-change` and `restore-post`. A read of the menu that fails refuses. A hidden or trashed item, and a term link, do not count.
+- Security: `get-rendered` runs at most 10 loop blocks (query, latest posts, term and comment loops) in one render; a loop past the tenth renders as nothing. Before, the number of loops was bounded only by the content size, so one read call could run hundreds of queries. A loop nested in a loop is still refused, and does not count.
+- Security: a refused call (`blocked`) stores at most 2 KB of its input in the change log; a larger input is stored as the summary an oversized input gets. A refusal the throttle drops is no longer redacted first. Before, a refused call could store up to 16 KB.
+
+### Changed
+- A draft that a published menu item links to needs `steadhand_publish` for the writes above. An agent with only `steadhand_write_drafts` is refused with `steadhand_forbidden` and a sentence that names the menu. Menus that link to drafts (for example a page an administrator set back to draft) now need an administrator, or an agent with publish, to change those pages.
+- `get-rendered` omits a loop block past the tenth in one render. A page with more than ten query loops now shows the first ten.
+- The change log keeps at most 2 KB of the input of a refused call. Refusals with larger input show the summary (the size, and the key names) in the log.
 
 ## [0.5.10] - 2026-12-27
 

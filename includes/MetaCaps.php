@@ -40,7 +40,8 @@ defined( 'ABSPATH' ) || exit;
  * - read_post: steadhand_read.
  * - edit_post: steadhand_write_drafts for a draft, pending or auto-draft; steadhand_publish for a published, scheduled
  *   or private post; refused for any other status (see edit_capability()). A draft, pending or auto-draft post that carries the
- *   Customizer marker needs steadhand_publish instead (edit_capability_for(); the rule is in SPEC §14.1).
+ *   Customizer marker, or that a published classic menu item links to, needs steadhand_publish instead (edit_capability_for(); the
+ *   rules are in SPEC §14.1).
  * - publish_post: steadhand_publish, whatever the status.
  * - delete_post: mapped only inside a write call of steadhand/trash-post or steadhand/restore-post (SPEC §5, §14.1). Everywhere
  *   else core's answer stands, and the agent role holds nothing that grants it, so it is refused.
@@ -360,7 +361,8 @@ final class MetaCaps {
 	/**
 	 * The Steadhand capability edit_post needs for this post, or null when no rule covers it. A draft, pending or auto-draft post that
 	 * is a Customizer stub (is_customizer_stub()) is treated as a live post: it needs steadhand_publish, because WordPress may publish it
-	 * with a Customizer changeset, with no person opening it. Any other post gets edit_capability() for its status.
+	 * with a Customizer changeset, with no person opening it. So is a draft, pending or auto-draft post that a published classic menu item
+	 * links to (is_menu_linked()), because the public menu prints its title. Any other post gets edit_capability() for its status.
 	 *
 	 * @param \WP_Post $post The post, as it is now.
 	 * @return string|null One of the Capabilities constants, or null.
@@ -370,7 +372,53 @@ final class MetaCaps {
 			return Capabilities::PUBLISH;
 		}
 
+		// A draft-like post that a published classic menu item links to is live for permissions too: the public menu prints the
+		// linked post's title whatever its status, so a change to that title is on every page at once.
+		if ( in_array( (string) $post->post_status, self::DRAFT_STATUSES, true ) && self::is_menu_linked( (int) $post->ID ) ) {
+			return Capabilities::PUBLISH;
+		}
+
 		return self::edit_capability( (string) $post->post_status );
+	}
+
+	/**
+	 * Whether a published classic menu item links to this post as a post (a `post_type` item). WordPress prints such an item in the public
+	 * menu, and with no label of its own it prints the linked post's current title, whatever the post's status (wp_setup_nav_menu_item()
+	 * in nav-menu.php). Only a trashed target is left out. So a draft a menu links to is public in that one respect, and the rule
+	 * (edit_capability_for()) asks for steadhand_publish to change it. An item with its own label does not show the post's title, but the
+	 * link is still printed, so the rule applies to it too.
+	 *
+	 * Core stores the target ID in `_menu_item_object_id` for a post, a term (a `taxonomy` item) and an item's own ID (a custom link). The
+	 * query also requires `_menu_item_type` to be `post_type`, so a term with the same numeric ID does not make an unrelated draft need
+	 * publish. The item must be published: a hidden item is a draft and is not printed, and a trashed one is not printed either.
+	 *
+	 * The read goes to the tables, uncached, through CheckedRead::rows(), and it is one statement. A read that does not run cleanly
+	 * answers true, which refuses in the safe direction.
+	 *
+	 * @param int $post_id The post's ID.
+	 * @return bool
+	 */
+	public static function is_menu_linked( int $post_id ): bool {
+		global $wpdb;
+
+		if ( $post_id < 1 ) {
+			return false;
+		}
+
+		// The comment is the statement's name for tests that blank exactly this read (steadhand:menu_linked).
+		$rows = CheckedRead::rows(
+			$wpdb->prepare(
+				"SELECT /* steadhand:menu_linked */ item.ID FROM {$wpdb->postmeta} link INNER JOIN {$wpdb->postmeta} kind ON kind.post_id = link.post_id AND kind.meta_key = %s AND kind.meta_value = %s INNER JOIN {$wpdb->posts} item ON item.ID = link.post_id WHERE link.meta_key = %s AND link.meta_value = %s AND item.post_type = %s AND item.post_status = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Core's table names; every value goes through prepare().
+				'_menu_item_type',
+				'post_type',
+				'_menu_item_object_id',
+				(string) $post_id,
+				'nav_menu_item',
+				'publish'
+			)
+		);
+
+		return null === $rows || array() !== $rows;
 	}
 
 	/**

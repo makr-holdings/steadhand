@@ -989,6 +989,10 @@ final class PostWriter {
 				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 					return self::restore_publish_refusal();
 				}
+			} elseif ( MetaCaps::is_menu_linked( $post_id ) ) {
+				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
+					return self::restore_menu_publish_refusal();
+				}
 			} elseif ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
 				return self::restore_draft_refusal();
 			}
@@ -1351,6 +1355,20 @@ final class PostWriter {
 		return new \WP_Error(
 			'steadhand_forbidden',
 			__( 'Restoring a draft needs steadhand_write_drafts as well as steadhand_trash.', 'steadhand' ),
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
+	 * The refusal for restoring a draft that a published classic menu item links to, without steadhand_publish (MetaCaps::is_menu_linked()).
+	 * The object check and the writer's check give it, so the text is the same wherever it is asked.
+	 *
+	 * @return \WP_Error
+	 */
+	public static function restore_menu_publish_refusal(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_forbidden',
+			__( 'Restoring a draft that a published menu may link to needs steadhand_publish as well as steadhand_trash, and this agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 403 )
 		);
 	}

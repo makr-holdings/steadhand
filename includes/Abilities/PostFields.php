@@ -383,6 +383,18 @@ final class PostFields {
 			);
 		}
 
+		// A draft-like post that a published classic menu item links to is public through the menu's title (MetaCaps::is_menu_linked()).
+		// The menu is public, so saying so reveals nothing that a visitor cannot see. The same code and status as the other refusals.
+		if ( in_array( (string) $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) && MetaCaps::is_menu_linked( (int) $post->ID ) ) {
+			return new \WP_Error(
+				'steadhand_forbidden',
+				$as_parent
+					? __( 'A published menu may link to the parent post, and then its title is shown on the site at once. Attaching an image to it needs the steadhand_publish capability, which this agent does not hold. Nothing was uploaded.', 'steadhand' )
+					: __( 'A published menu may link to this draft, and then its title is shown on the site at once. Changing it needs the steadhand_publish capability, which this agent does not hold. Nothing was changed.', 'steadhand' ),
+				array( 'status' => 403 )
+			);
+		}
+
 		return new \WP_Error(
 			'steadhand_forbidden',
 			$as_parent
