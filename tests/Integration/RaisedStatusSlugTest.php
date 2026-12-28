@@ -16,6 +16,7 @@ declare( strict_types=1 );
 namespace Steadhand\Tests\Integration;
 
 use Steadhand\Capabilities;
+use Steadhand\Pipeline\PostWriter;
 
 /**
  * A save that WordPress made at a draft-like status, and that another plugin raises to a live status (publish, future or private) in
@@ -777,20 +778,22 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 	 * has a live child. The page is locked, so its slug is pinned, and a plugin raises it to publish. The pin is the last word, and the save
 	 * says ok: the slug stays with the page, and the child's address does not move. The check is not run for a locked post (save()).
 	 */
-	public function test_a_locked_draft_page_raised_to_publish_keeps_its_pinned_slug_and_is_not_suffixed(): void {
+	public function test_a_locked_pending_page_raised_to_publish_keeps_its_pinned_slug_and_is_not_suffixed(): void {
+		// Core blanks the slug of a pending page that conflicts with a sibling when it is saved, so the page is made first with a free
+		// slug, the sibling takes 'taken', and the stored slug is then set directly to 'taken'.
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'pending',
+				'post_name'   => 'taken-page',
+				'post_title'  => 'Pending page',
+			)
+		);
 		$this->admin_post(
 			array(
 				'post_type'   => 'page',
 				'post_status' => 'publish',
 				'post_name'   => 'taken',
-			)
-		);
-		$page = $this->admin_post(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'draft',
-				'post_name'   => 'taken',
-				'post_title'  => 'Draft page',
 			)
 		);
 		$this->admin_post(
@@ -801,19 +804,31 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 				'post_parent' => $page,
 			)
 		);
+		global $wpdb;
+		$wpdb->update( $wpdb->posts, array( 'post_name' => 'taken' ), array( 'ID' => $page ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test fixture: the stored slug is set without core's uniqueness check.
+		clean_post_cache( $page );
 		$this->act_as_agent(
 			array(
 				Capabilities::WRITE_DRAFTS => true,
 			)
 		);
-		$this->raise( 'draft', 'publish' );
+		$this->raise( 'pending', 'publish' );
 
-		$result = $this->tool_result(
+		// The tool refuses this edit for a draft-only agent: the draft has a published child, so it needs steadhand_publish (MetaCaps).
+		// The test is about the writer's slug pin when a plugin raises the status, so the write is made by the writer directly, with the
+		// caller's check passing. The lock is decided there, so the pin applies to this caller.
+		$tool = $this->tool_result(
 			self::UPDATE_TOOL,
 			array(
 				'id'    => $page,
 				'title' => 'Renamed page',
 			)
+		);
+		$this->assertTrue( $tool['isError'], 'The tool refuses the edit of a draft parent with a live child.' );
+		$this->assertSame( 'pending', $this->row_of( $page )['status'], 'The refused tool call changes nothing.' );
+
+		$result = $this->in_write(
+			static fn(): mixed => PostWriter::update( $page, array( 'post_title' => 'Renamed page' ), static fn(): bool => true )
 		);
 
 		// The row is checked first, so a failure shows what was stored, then the call is required to be ok.
@@ -825,7 +840,7 @@ final class RaisedStatusSlugTest extends TrashTestCase {
 			$this->row_of( $page ),
 			'The locked page keeps its pinned slug when a plugin raises it to publish.'
 		);
-		$this->assertFalse( $result['isError'], 'The call is ok: ' . ( $result['content'][0]['text'] ?? '' ) );
+		$this->assertSame( $page, $result, 'The writer call is ok: ' . ( is_wp_error( $result ) ? $result->get_error_message() : '' ) );
 	}
 
 	/**

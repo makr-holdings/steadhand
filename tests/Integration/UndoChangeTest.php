@@ -609,13 +609,14 @@ final class UndoChangeTest extends PostWriteTestCase {
 		$this->act_as_agent();
 		$entry = $this->changed( $post, array( 'title' => 'After' ) );
 
-		// A child page of the post: the same post parent, but not a revision. Its text differs, so only the type check refuses it.
+		// A child page of the post: the same post parent, but not a revision. Its text differs, so only the type check refuses it. The child
+		// is a draft, not live: a published child under a draft post would make the post need steadhand_publish first (MetaCaps).
 		$child = self::factory()->post->create(
 			array(
 				'post_type'   => 'page',
 				'post_parent' => $post,
 				'post_title'  => 'Child text',
-				'post_status' => 'publish',
+				'post_status' => 'draft',
 			)
 		);
 		$this->set_entry( $entry, array( 'snapshot_id' => $child ) );

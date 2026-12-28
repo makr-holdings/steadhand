@@ -274,7 +274,7 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 		);
 
 		$this->assertSame( $before, $this->snapshot( $post ), 'The post is unchanged, including its modified time.' );
-		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The writer refuses inside the call, so the refusal is logged as error, as a pre-check refusal is.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'], 'The object check refuses the page before the write, and names the unreadable row there, so it is logged as blocked, as a protected page\'s refusal is.' );
 	}
 
 	public function test_a_draft_is_refused_when_a_query_filter_blanks_the_direct_read_with_stale_rows_left(): void {
@@ -294,19 +294,22 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 	}
 
 	public function test_a_draft_page_is_refused_by_the_writer_when_a_query_filter_blanks_the_direct_read(): void {
-		$page   = $this->draft_page();
-		$agent  = $this->draft_trasher();
+		$page = $this->draft_page();
+		$this->draft_trasher();
 		$before = $this->snapshot( $page );
 
+		// The writer is called directly, with the caller's check passing: its own refusal is what this test proves.
 		$this->with_blanked_query(
 			self::MARKER,
 			function () use ( $page ): void {
-				$this->assert_refused( $this->trash( $page ), 'steadhand_update_failed', self::UNREADABLE );
+				$result = $this->in_write( static fn(): mixed => PostWriter::trash( $page, static fn(): bool => true ) );
+
+				$this->assert_refused( $result, 'steadhand_update_failed', self::UNREADABLE );
 			}
 		);
 
 		$this->assertSame( $before, $this->snapshot( $page ), 'The page is unchanged.' );
-		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The permission layer passed the page; the writer refused it inside the call.' );
+		$this->assertSame( 'draft', (string) get_post_status( $page ) );
 	}
 
 	public function test_a_draft_is_refused_when_the_direct_read_is_an_sql_error(): void {
@@ -401,13 +404,13 @@ final class TrashOptionsFailedReadTest extends TrashTestCase {
 			"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name = 'blogname'", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Test fixture: a row for an option the trash rules do not read.
 			function () use ( $post ): void {
 				$this->assertSame( TrashRules::UNREADABLE, TrashRules::blocker( $post ) );
-				// The permission layer reads get_option() only, so it passes the page; the writer's check refuses it before any write.
+				// The object check names the unreadable row first, with the writer's own text and code; the writer would refuse it too.
 				$this->assert_refused( $this->trash( $post ), 'steadhand_update_failed', self::UNREADABLE );
 			}
 		);
 
 		$this->assertSame( $before, $this->snapshot( $post ), 'Nothing is written.' );
-		$this->assertSame( 'error', $this->latest_row( $agent )['result'], 'The writer refuses inside the call, so it is logged as error.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'], 'The object check names the unreadable row, so the refusal is logged as blocked, as a protected page\'s is.' );
 	}
 
 	public function test_a_null_option_value_reads_as_empty_and_the_trash_goes_through(): void {

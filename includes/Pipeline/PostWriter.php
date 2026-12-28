@@ -984,14 +984,17 @@ final class PostWriter {
 
 		// A draft or pending post is written back as a draft, so the agent needs steadhand_write_drafts as well (SPEC section 5). A
 		// Customizer stub that comes back as a draft needs steadhand_publish instead (MetaCaps::edit_capability_for()).
+		// The same reasons as edit_capability_for() (MetaCaps::draft_publish_reason()), read for the status the post comes back with, not
+		// for its current status, which is trash. A post with a live child is refused above, by the slug rule, before any of these.
 		if ( in_array( $status, array( 'draft', 'pending' ), true ) ) {
-			if ( MetaCaps::is_customizer_stub( $post_id ) ) {
+			$reason = MetaCaps::draft_publish_reason( $post );
+			if ( null !== $reason ) {
 				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
-					return self::restore_publish_refusal();
-				}
-			} elseif ( MetaCaps::is_menu_linked( $post_id ) ) {
-				if ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
-					return self::restore_menu_publish_refusal();
+					return match ( $reason ) {
+						'stub'  => self::restore_publish_refusal(),
+						'menu'  => self::restore_menu_publish_refusal(),
+						default => self::restore_shown_publish_refusal(),
+					};
 				}
 			} elseif ( ! Capabilities::user_has( wp_get_current_user(), Capabilities::WRITE_DRAFTS ) ) {
 				return self::restore_draft_refusal();
@@ -1374,6 +1377,19 @@ final class PostWriter {
 	}
 
 	/**
+	 * The refusal for a restore to a draft that is shown through its place in the site (MetaCaps::draft_publish_reason(), 'shown').
+	 *
+	 * @return \WP_Error
+	 */
+	public static function restore_shown_publish_refusal(): \WP_Error {
+		return new \WP_Error(
+			'steadhand_forbidden',
+			__( 'Restoring this draft needs steadhand_publish as well as steadhand_trash. A published, scheduled or private page under it, or one Steadhand cannot check, may show its title, or the draft may be the site\'s posts page, which the blog page shows. This agent does not hold steadhand_publish. Nothing was changed.', 'steadhand' ),
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
 	 * The refusal for restoring a draft that WordPress may publish with a Customizer change, without steadhand_publish. The same
 	 * object check and writer check give it, so the text is the same wherever it is asked. It names no changeset.
 	 *
@@ -1643,8 +1659,23 @@ final class PostWriter {
 	 * @param \WP_Post $post The post as read for the write.
 	 * @return bool
 	 */
-	private static function locked_checked( \WP_Post $post ): bool {
+	public static function locked_checked( \WP_Post $post ): bool {
 		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || self::may_write_live( (int) $post->ID ) ) {
+			return false;
+		}
+
+		return TrashRules::has_live_children( $post, true );
+	}
+
+	/**
+	 * Whether a restore of the post is locked, as restore_locked() decides it, with the stored option rows read too (no reload). The
+	 * restore ability's check uses it, so an unreadable row answers the live-children refusal the writer gives, not a publish sentence.
+	 *
+	 * @param \WP_Post $post The post.
+	 * @return bool
+	 */
+	public static function restore_locked_checked( \WP_Post $post ): bool {
+		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return false;
 		}
 
@@ -1669,6 +1700,8 @@ final class PostWriter {
 	 * @return bool
 	 */
 	public static function restore_locked( \WP_Post $post, bool $fresh = false ): bool {
+		// A non-hierarchical post's restore is not locked here: its children's status is answered by the publish rule instead
+		// (MetaCaps::draft_publish_reason(), 'shown'), which refuses a draft-only agent with a live child page or post under it.
 		if ( ! is_post_type_hierarchical( (string) $post->post_type ) || Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {
 			return false;
 		}
@@ -1708,6 +1741,20 @@ final class PostWriter {
 			__( 'This page has child pages that are published, scheduled or private, or that WordPress may publish with a Customizer change. Changing its slug, trashing or restoring it would change their addresses. That needs the publish permission. Nothing was changed.', 'steadhand' ),
 			array( 'status' => 409 )
 		);
+	}
+
+	/**
+	 * The refusal the trash gives for the trash rules (TrashRules::blocker()): unreadable stored rows, a protected page or a sticky post,
+	 * or null when none applies. The permission layer asks this first for a draft-like post that would need steadhand_publish, so that
+	 * the writer's own answer for these keeps its code and text, as it did before the visibility rule. Nothing is read beyond blocker().
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Error|null
+	 */
+	public static function options_refusal( int $post_id ): ?\WP_Error {
+		$reason = TrashRules::blocker( $post_id );
+
+		return null === $reason ? null : self::refusal_for( $reason );
 	}
 
 	/**
