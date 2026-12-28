@@ -7,14 +7,12 @@
 		"env:stop": "wp-env stop"
 	},
 	"devDependencies": {
-		"@wordpress/env": "^12.2.0"
+		"@wordpress/env": "^12.4.1"
 	},
 	"overrides": {
 		"@wordpress/env": {
 			"qs": "^6.16.1",
 			"glob": "^14.0.2"
-		},
-		"isomorphic-git": "1.38.8",
-		"ws": "^8.23.0"
+		}
 	}
 }
