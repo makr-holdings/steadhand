@@ -18,7 +18,8 @@ defined( 'ABSPATH' ) || exit;
 final class PlainText {
 
 	/**
-	 * Patterns a text may not match. Markup, any entity other than &amp; (named, decimal and hex, and a bare &), control, format,
+	 * Patterns a text may not match. Markup, any entity other than &amp; (named, decimal and hex, and a bare &), an &amp; that is
+	 * followed by the rest of an entity (a double-encoded entity such as &amp;lt;), control, format,
 	 * private-use and unassigned characters, line and paragraph separators, every space separator other than U+0020, a few invisible
 	 * filler and combining characters (U+034F, the Hangul fillers, U+2800), variation selectors, leading, trailing or repeated ASCII
 	 * spaces, and a percent-encoded octet. A preg error counts as a match, so a text the check cannot read is refused.
@@ -28,6 +29,9 @@ final class PlainText {
 	private const REFUSED = array(
 		'/[<>]/',
 		'/&(?!amp;)/',
+		// An escaped entity (&amp;lt; or &amp;#60;, and &amp;amp;lt; and so on). A form field that shows the title decodes one level
+		// each time it is saved (wp-admin's Save Menu), so such a title can become markup later.
+		'/&amp;(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+);/',
 		'/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}\x{034F}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}\x{FE00}-\x{FE0F}\x{E0100}-\x{E01EF}]|(?!\x20)\p{Zs}/u',
 		'/^\s|\s$|\s\s/u',
 		'/%[0-9A-Fa-f]{2}/',

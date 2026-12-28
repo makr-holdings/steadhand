@@ -300,6 +300,38 @@ final class MetaCaps {
 	}
 
 	/**
+	 * The object ID a capability check was made with. Core accepts a post or comment object as well as an ID (get_post() and
+	 * get_comment() take either), and PHP casts any object to the integer 1, so a plain cast would answer a check made with an object
+	 * for post 1. An object of the expected class gives its own ID. An integer or a string of digits gives that number. Anything else
+	 * gives PHP_INT_MAX, an ID no row has, so each caller refuses it, never answers it for another object. An object whose ID is below 1
+	 * (an unsaved one) is refused the same way, not left to core's answer. A term object is never of the expected class here: core casts
+	 * a term argument with (int), so the answer it gives an object is the answer for term 1, and the term path refuses the object instead.
+	 *
+	 * @param mixed  $value The first extra argument of the capability check.
+	 * @param string $type  The class of object the check is about: WP_Post or WP_Comment. An object of another class is refused.
+	 * @return int
+	 */
+	private static function object_id( mixed $value, string $type ): int {
+		if ( \WP_Post::class === $type && $value instanceof \WP_Post ) {
+			return $value->ID > 0 ? (int) $value->ID : PHP_INT_MAX;
+		}
+
+		if ( \WP_Comment::class === $type && $value instanceof \WP_Comment ) {
+			return $value->comment_ID > 0 ? (int) $value->comment_ID : PHP_INT_MAX;
+		}
+
+		if ( is_int( $value ) ) {
+			return $value;
+		}
+
+		if ( is_string( $value ) && 1 === preg_match( '/^[0-9]{1,18}\z/', $value ) ) {
+			return (int) $value;
+		}
+
+		return null === $value ? 0 : PHP_INT_MAX;
+	}
+
+	/**
 	 * The Steadhand capability edit_post needs for a post in this status, or null when no status rule covers it. This is the
 	 * one place where the status decision is made. UpdatePost uses it too, so the object check and the mapping cannot drift.
 	 *
@@ -418,7 +450,7 @@ final class MetaCaps {
 			return Agents::is_locked_agent( $user ) ? array( 'do_not_allow' ) : $caps;
 		}
 
-		$post_id = (int) ( $args[0] ?? 0 );
+		$post_id = self::object_id( $args[0] ?? 0, \WP_Post::class );
 		if ( $post_id < 1 ) {
 			return $caps;
 		}
@@ -491,8 +523,9 @@ final class MetaCaps {
 	/**
 	 * Maps assign_term on a term, inside steadhand/update-menu only. The grant is for a classic menu (a nav_menu term) and only when
 	 * core's answer is exactly edit_theme_options, which is what core returns for assign_term on any nav_menu term. Any other term, any
-	 * other answer, any other call and any other user keeps core's answer. An earlier do_not_allow never reaches this method (map()
-	 * returns it first).
+	 * other answer, any other call and any other user keeps core's answer. A term argument that is not an ID (a term object, an array,
+	 * a stdClass) is refused as do_not_allow, before core's answer is looked at: core casts a term argument with (int), so its answer to
+	 * an object is the answer for term 1. An earlier do_not_allow never reaches this method (map() returns it first).
 	 *
 	 * @param array $caps    Core's answer.
 	 * @param int   $user_id The user the check is about.
@@ -513,12 +546,16 @@ final class MetaCaps {
 			return $caps;
 		}
 
+		$term_id = self::object_id( $args[0] ?? 0, \WP_Term::class );
+		if ( PHP_INT_MAX === $term_id ) {
+			return array( 'do_not_allow' );
+		}
+
 		if ( array( 'edit_theme_options' ) !== array_values( $caps ) ) {
 			return $caps;
 		}
 
-		$term_id = (int) ( $args[0] ?? 0 );
-		$term    = get_term( $term_id );
+		$term = get_term( $term_id );
 		// The term must be the menu asked for: the same ID, and a nav_menu term. A cached object for another term keeps core's answer.
 		if ( ! $term instanceof \WP_Term || 'nav_menu' !== $term->taxonomy || (int) $term->term_id !== $term_id ) {
 			return $caps;
@@ -549,7 +586,7 @@ final class MetaCaps {
 			return $caps;
 		}
 
-		$post_id = (int) ( $args[0] ?? 0 );
+		$post_id = self::object_id( $args[0] ?? 0, \WP_Post::class );
 		$post    = $post_id > 0 ? get_post( $post_id ) : null;
 
 		// A read that returns a row other than the post asked for is refused as do_not_allow: the row cannot be checked.
@@ -594,7 +631,7 @@ final class MetaCaps {
 			return $caps;
 		}
 
-		$comment_id = (int) ( $args[0] ?? 0 );
+		$comment_id = self::object_id( $args[0] ?? 0, \WP_Comment::class );
 		$comment    = $comment_id > 0 ? get_comment( $comment_id ) : null;
 
 		// A read that returns a comment other than the one asked for is refused as do_not_allow: the comment cannot be checked.

@@ -188,15 +188,19 @@ final class MediaWriter {
 				return self::forbidden();
 			}
 
+			// wp_insert_post() unslashes what it is given, so the text is slashed first, as PostWriter does. Without it a backslash
+			// in a title or caption is dropped, and the row holds other text than the call was checked and logged with.
 			$attachment = wp_insert_attachment(
-				array(
-					'post_title'     => $title,
-					'post_excerpt'   => (string) ( $fields['caption'] ?? '' ),
-					'post_content'   => '',
-					'post_status'    => 'inherit',
-					'post_mime_type' => (string) $stored['type'],
-					'post_author'    => get_current_user_id(),
-					'guid'           => (string) ( $stored['url'] ?? '' ),
+				wp_slash(
+					array(
+						'post_title'     => $title,
+						'post_excerpt'   => (string) ( $fields['caption'] ?? '' ),
+						'post_content'   => '',
+						'post_status'    => 'inherit',
+						'post_mime_type' => (string) $stored['type'],
+						'post_author'    => get_current_user_id(),
+						'guid'           => (string) ( $stored['url'] ?? '' ),
+					)
 				),
 				$file,
 				$parent_id,
@@ -234,7 +238,8 @@ final class MediaWriter {
 			wp_update_attachment_metadata( $id, $meta );
 
 			if ( isset( $fields['alt'] ) ) {
-				update_post_meta( $id, '_wp_attachment_image_alt', $fields['alt'] );
+				// update_metadata() unslashes its value too.
+				update_post_meta( $id, '_wp_attachment_image_alt', wp_slash( (string) $fields['alt'] ) );
 			}
 
 			$done = true;

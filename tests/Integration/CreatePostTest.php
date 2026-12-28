@@ -448,6 +448,88 @@ final class CreatePostTest extends PostWriteTestCase {
 		$this->assertSame( $before, $this->post_row_count() );
 	}
 
+	/**
+	 * A control character that the save filters remove is refused in the title, the content and the excerpt, and nothing is created.
+	 */
+	public function test_a_control_character_in_title_content_or_excerpt_is_refused_and_nothing_is_created(): void {
+		$this->act_as_agent();
+		$before = $this->post_row_count();
+
+		$cases = array(
+			'title'   => array( 'title' => "a\x01b" ),
+			'content' => array( 'content' => "<!-- \x01wp:group --><p>x</p>" ),
+			'excerpt' => array(
+				'title'   => 'x',
+				'excerpt' => "a\x0Bb",
+			),
+		);
+		foreach ( $cases as $label => $args ) {
+			$result = $this->execute_ability( self::ABILITY, $args );
+			$this->assertWPError( $result, "The $label must be refused." );
+			$this->assertSame( 'steadhand_invalid_input', $result->get_error_code(), "The $label." );
+		}
+
+		$this->assertSame( $before, $this->post_row_count() );
+	}
+
+	/**
+	 * Tab, line feed and carriage return are ordinary text: they pass the control character rule.
+	 */
+	public function test_tab_line_feed_and_carriage_return_are_ordinary_text_and_pass(): void {
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::TOOL_NAME,
+			array(
+				'title'   => "Tab here\n",
+				'content' => "<!-- wp:paragraph -->\n<p>one\ttwo\rthree\nfour</p>\n<!-- /wp:paragraph -->",
+			)
+		);
+
+		$this->assertSame( 'draft', $out['status'] );
+	}
+
+	/**
+	 * A bare ampersand passes the byte limit as sent, but WordPress stores each one as &amp;. The limit applies to what is stored, so
+	 * this is refused by the content limits, and nothing is created.
+	 */
+	public function test_content_over_the_byte_limit_only_as_stored_is_refused_and_nothing_is_created(): void {
+		$this->act_as_agent();
+		$before = $this->post_row_count();
+
+		// 262144 ampersands: exactly the limit as sent, and about 1.3 MB once each is saved as &amp;.
+		$result = $this->execute_ability(
+			self::ABILITY,
+			array(
+				'title'   => 'x',
+				'content' => str_repeat( '&', 262144 ),
+			)
+		);
+
+		$this->assertWPError( $result, 'The stored size is over the limit, so the call must be refused.' );
+		$this->assertSame( 'steadhand_guardrail_blocked', $result->get_error_code() );
+		$this->assertSame( $before, $this->post_row_count() );
+	}
+
+	/**
+	 * Content that WordPress changes on save, but not into anything a rule would refuse, is still created. The change is reported.
+	 */
+	public function test_content_the_save_filters_change_harmlessly_is_created_and_the_change_is_reported(): void {
+		$this->act_as_agent();
+
+		$out = $this->output_of(
+			self::TOOL_NAME,
+			array(
+				'title'   => 'Harmless',
+				'content' => "<!-- wp:paragraph -->\n<p onclick=\"alert(1)\">Hello</p>\n<!-- /wp:paragraph -->",
+			)
+		);
+
+		$this->assertSame( 'draft', $out['status'] );
+		$this->assertTrue( $out['content_modified_on_save'] );
+		$this->assertStringNotContainsString( 'onclick', get_post( $out['id'] )->post_content );
+	}
+
 	public function test_a_valid_block_document_is_stored_byte_identical(): void {
 		$this->act_as_agent();
 

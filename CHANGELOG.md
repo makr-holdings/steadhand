@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- Security: `create-post` and `update-post` refuse a title, content or excerpt that holds a control character WordPress removes on save (U+0000 to U+0008, U+000B, U+000C and U+000E to U+001F). Such a character could hide a block comment from the content rules. The content rules also check the content as WordPress stores it, so a bare `&` (saved as `&amp;`) can no longer pass the size limit as sent and then exceed it.
+- Security: `update-menu` refuses a title with an `&amp;` followed by the rest of an entity (`&amp;lt;`, `&amp;#60;`, `&amp;#x3c;`). A save of the menu decodes such a title one level, so it could become markup later. `Tom &amp; Jerry` is still accepted.
+- Security: a capability check made inside a Steadhand call with a post or comment object (for example from a plugin's `current_user_can( 'read_post', $post )`) is answered for that object's ID. Before, PHP cast the object to 1, so the answer was the one for post 1. A stdClass, an array or a term object as the argument is refused.
+- Security: `undo-change` makes fresh only the post of the caller's own change-log entry. Before, an agent could clean the cache of the post of another agent's entry by its entry ID.
+- Security: `upload-media` stores the title, caption and alt text exactly as sent. A backslash was dropped before.
+- Security: `get-diagnostics` reduces a path inside a stream wrapper or another scheme (`phar://`, `file://`, `php://filter/...`, `zip://`, `compress.zlib://`) to its last segment, as it does a bare path. Before, the full server path was kept. Only `http`, `https`, `ftp`, `ftps`, `ws` and `wss` addresses are kept whole.
+
 ## [0.5.10] - 2026-12-27
 
 ### Security

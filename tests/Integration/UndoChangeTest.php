@@ -10,7 +10,9 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Abilities\UndoChange;
 use Steadhand\Capabilities;
+use Steadhand\Log\DbLogger;
 use Steadhand\Log\Schema;
 use Steadhand\Pipeline\PostWriter;
 use WP\MCP\Abilities\McpAbilityExposure;
@@ -334,6 +336,24 @@ final class UndoChangeTest extends PostWriteTestCase {
 		$this->assert_refused( $this->undo( $entry ), 'steadhand_refused_changed_since', self::CHANGED_SINCE );
 
 		$this->assert_nothing_changed( $before, $post, $entry );
+	}
+
+	/**
+	 * Only the caller's own entry names a post to fresh_post_ids(). Another agent's entry names no post, so a call of this agent does
+	 * not make that post fresh or clean its cache.
+	 */
+	public function test_fresh_post_ids_names_the_post_of_the_callers_own_entry_only(): void {
+		$post    = $this->fixture();
+		$owner   = $this->act_as_agent();
+		$entry   = $this->changed( $post, array( 'title' => 'Owned' ) );
+		$ability = new UndoChange( new DbLogger() );
+
+		wp_set_current_user( $owner );
+		$this->assertSame( array( $post ), $ability->fresh_post_ids( array( 'id' => $entry ) ), 'The owner gets the post of its entry.' );
+
+		$other = $this->act_as_agent();
+		$this->assertNotSame( $owner, $other );
+		$this->assertSame( array(), $ability->fresh_post_ids( array( 'id' => $entry ) ), 'Another agent gets no post for that entry.' );
 	}
 
 	public function test_an_entry_of_another_agent_is_refused_with_the_same_text_as_a_missing_id(): void {
