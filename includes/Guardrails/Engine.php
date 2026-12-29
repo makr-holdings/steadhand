@@ -30,7 +30,7 @@ final class Engine {
 	/** Most notes kept for one call. */
 	public const MAX_NOTES = 20;
 
-	/** The rule ID a refusal names when the third-party rules could not be registered. Built-in IDs use this prefix. */
+	/** The rule ID a refusal names when the third-party rules could not be registered, or a call was made during it. Built-in IDs use this prefix. */
 	public const REGISTRATION_RULE_ID = 'steadhand/guardrail-registration';
 
 	/**
@@ -74,9 +74,19 @@ final class Engine {
 	public function evaluate( Context $context, callable $revalidate ): Verdict {
 		$third_party = $this->third_party();
 
-		// The third-party rules are incomplete (a listener threw, or the call came from inside the registration). Nothing runs:
-		// the call is refused before any rule, so a built-in rule is not the only check that decides it.
-		if ( $this->registration_failed || $this->registering ) {
+		// A call made while the registration action is running is refused whether or not a listener throws: the third-party
+		// rules are not all added yet. After a failed registration, every call is refused, before any rule.
+		if ( $this->registering ) {
+			return $this->blocked(
+				$this->nested_message(),
+				$this->note_for( self::REGISTRATION_RULE_ID, 'blocked' ),
+				$context->input,
+				array(),
+				false
+			);
+		}
+
+		if ( $this->registration_failed ) {
 			return $this->blocked(
 				$this->registration_message(),
 				$this->note_for( self::REGISTRATION_RULE_ID, 'blocked' ),
@@ -175,7 +185,7 @@ final class Engine {
 
 	/**
 	 * Collects the third-party rules, once. A listener that throws marks the registration as failed for the rest of the
-	 * request, so evaluate() refuses every write. The exception itself is not kept: it may hold secrets.
+	 * request, so evaluate() refuses every agent write. The exception itself is not kept: it may hold secrets.
 	 *
 	 * @return Rule[]
 	 */
@@ -196,19 +206,35 @@ final class Engine {
 			$this->registering = false;
 		}
 
+		// A rule whose ID could not be read is a failed registration too, even though the listener returned normally.
+		if ( $registry->failed_to_add() ) {
+			$this->registration_failed = true;
+		}
+
 		$this->registered = $registry->rules();
 
 		return $this->registered;
 	}
 
 	/**
-	 * The refusal text for a call that the third-party rules could not be registered for.
+	 * The refusal text for every call after the third-party rules failed to register.
 	 *
 	 * @return string
 	 */
 	private function registration_message(): string {
 		/* translators: Refusal text when a guardrail add-on failed to load, so the call cannot be checked. */
 		return __( 'A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site\'s plugins.', 'steadhand' );
+	}
+
+	/**
+	 * The refusal text for a call made by an add-on while the guardrails were loading. The listeners have not all run, so
+	 * the call cannot be checked against every rule, whether or not a listener threw.
+	 *
+	 * @return string
+	 */
+	private function nested_message(): string {
+		/* translators: Refusal text when a guardrail add-on made a call while the guardrails were being loaded. */
+		return __( 'A guardrail add-on made this call while the guardrails were loading, so it was refused.', 'steadhand' );
 	}
 
 	/**

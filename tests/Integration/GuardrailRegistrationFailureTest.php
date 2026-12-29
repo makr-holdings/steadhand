@@ -9,8 +9,10 @@ declare( strict_types=1 );
 
 namespace Steadhand\Tests\Integration;
 
+use Steadhand\Guardrails\Context;
 use Steadhand\Guardrails\Registry;
 use Steadhand\Guardrails\Result;
+use Steadhand\Guardrails\Rule;
 use Steadhand\Plugin;
 
 /**
@@ -23,6 +25,9 @@ final class GuardrailRegistrationFailureTest extends PostWriteTestCase {
 
 	/** The refusal text for a call made while a guardrail add-on failed to load. */
 	private const REFUSAL = "A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site's plugins.";
+
+	/** The refusal text for a call an add-on made while the guardrails were loading. */
+	private const NESTED = 'A guardrail add-on made this call while the guardrails were loading, so it was refused.';
 
 	/** Text that must never appear in a refusal or in a change-log row, because it stands for an exception message. */
 	private const MARKER = 'SECRET-MARKER-7431';
@@ -142,6 +147,7 @@ final class GuardrailRegistrationFailureTest extends PostWriteTestCase {
 		$result = $this->update( new Plugin(), $post, 'Written by the agent.' );
 
 		$this->assert_add_on_refusal( $result );
+		$this->assertSame( 422, $result->get_error_data()['status'], 'The refusal is a 422.' );
 		$after = get_post( $post );
 		$this->assertSame( $before->post_content, $after->post_content, 'A refused write changes nothing.' );
 		$this->assertSame( $before->post_title, $after->post_title );
@@ -154,8 +160,8 @@ final class GuardrailRegistrationFailureTest extends PostWriteTestCase {
 	}
 
 	/**
-	 * A rule added by a listener before the throw does not decide the call, and a listener after the throw does not run: the
-	 * refusal is the add-on refusal, not a block from a rule.
+	 * A rule added by a listener before the throw does not decide the call, and a listener after the throw does not run (counted
+	 * in its own body): the refusal is the add-on refusal, not a block from a rule.
 	 */
 	public function test_a_listener_after_the_throw_does_not_run_and_an_earlier_rule_does_not_decide(): void {
 		$allowed_runs = 0;
@@ -183,13 +189,11 @@ final class GuardrailRegistrationFailureTest extends PostWriteTestCase {
 		);
 		$this->listen(
 			static function ( Registry $registry ) use ( &$later_runs ): void {
+				++$later_runs;
 				$registry->add(
 					new FakeRule(
 						'vendor/block-later',
-						static function () use ( &$later_runs ): Result {
-							++$later_runs;
-							return Result::block( 'Blocked by a later listener.' );
-						}
+						static fn(): Result => Result::block( 'Blocked by a later listener.' )
 					)
 				);
 			},
@@ -315,9 +319,150 @@ final class GuardrailRegistrationFailureTest extends PostWriteTestCase {
 		$result = $this->update( new Plugin(), $post, 'Refused.' );
 
 		$this->assert_add_on_refusal( $result );
+		$this->assertStringNotContainsString( 'RuntimeException', $result->get_error_message(), 'The exception class is not returned.' );
+
 		$row = $this->latest_row( $agent );
 		foreach ( $row as $column => $value ) {
 			$this->assertStringNotContainsString( self::MARKER, (string) $value, "The change-log column $column must not hold the exception message." );
+			$this->assertStringNotContainsString( 'RuntimeException', (string) $value, "The change-log column $column must not name the exception class." );
 		}
+	}
+
+	/**
+	 * A rule whose id() throws is not added, and its failed registration refuses a real write: nothing is written, and the
+	 * change log holds a blocked row with the add-on refusal.
+	 */
+	public function test_a_rule_whose_id_throws_refuses_a_real_write(): void {
+		$added = null;
+		$this->listen(
+			static function ( Registry $registry ) use ( &$added ): void {
+				$added = $registry->add(
+					new class() implements Rule {
+						public function id(): string {
+							throw new \RuntimeException( 'Id failed.' );
+						}
+
+						public function evaluate( Context $context ): Result {
+							unset( $context );
+							return Result::allow();
+						}
+					}
+				);
+			}
+		);
+		$agent = $this->act_as_agent();
+
+		$post = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => 'Before the call.',
+			)
+		);
+
+		$before = get_post( $post )->post_content;
+
+		$result = $this->update( new Plugin(), $post, 'Written by the agent.' );
+
+		$this->assertFalse( $added, 'add() returns false for a rule whose id() throws, and does not throw.' );
+		$this->assert_add_on_refusal( $result );
+		$this->assertSame( $before, get_post( $post )->post_content, 'A refused write changes nothing.' );
+		$row = $this->latest_row( $agent );
+		$this->assertSame( 'blocked', $row['result'] );
+		$this->assertSame( 'steadhand/guardrail-registration: blocked', $row['guardrail_notes'] );
+	}
+
+	/**
+	 * A rule whose id() works when it is added, but throws on the duplicate check of the next rule, also refuses the write: the
+	 * second add() cannot tell whether its ID is taken.
+	 */
+	public function test_a_rule_whose_id_throws_on_the_duplicate_check_refuses_a_real_write(): void {
+		$this->listen(
+			function ( Registry $registry ): void {
+				$registry->add(
+					new class() implements Rule {
+						/**
+						 * Reads of id() so far.
+						 *
+						 * @var int
+						 */
+						private int $calls = 0;
+
+						public function id(): string {
+							++$this->calls;
+							if ( $this->calls > 1 ) {
+								throw new \RuntimeException( 'Id failed on the second read.' );
+							}
+
+							return 'vendor/flaky';
+						}
+
+						public function evaluate( Context $context ): Result {
+							unset( $context );
+							return Result::allow();
+						}
+					}
+				);
+				$registry->add( new FakeRule( 'vendor/second', static fn(): Result => Result::allow() ) );
+			}
+		);
+		$this->act_as_agent();
+		$post   = $this->draft();
+		$before = get_post( $post )->post_content;
+
+		$result = $this->update( new Plugin(), $post, 'Written by the agent.' );
+
+		$this->assert_add_on_refusal( $result );
+		$this->assertSame( $before, get_post( $post )->post_content );
+	}
+
+	/**
+	 * Control: a rule with a malformed ID is not added, add() returns false, and the write still succeeds. Only a throw from a
+	 * rule's id() refuses writes; the other false returns do not.
+	 */
+	public function test_control_a_rule_with_an_invalid_id_does_not_refuse_the_write(): void {
+		$added = null;
+		$this->listen(
+			static function ( Registry $registry ) use ( &$added ): void {
+				$added = $registry->add( new FakeRule( 'Not A Valid ID', static fn(): Result => Result::block( 'Never applied.' ) ) );
+			}
+		);
+		$agent = $this->act_as_agent();
+		$post  = $this->draft();
+
+		$result = $this->execute_ability(
+			self::UPDATE,
+			array(
+				'id'      => $post,
+				'content' => 'Written by the agent.',
+			)
+		);
+
+		$this->assertFalse( $added, 'add() returns false for a malformed ID.' );
+		$this->assertIsArray( $result, 'A malformed ID does not refuse writes: the rule is simply not added.' );
+		$this->assertSame( 'ok', $this->latest_row( $agent )['result'] );
+	}
+
+	/**
+	 * An agent write made from inside a listener, while the registration runs, is refused, whether or not any listener throws.
+	 * The write is made through the same Plugin as the outer write, so it shares the outer call's engine, as in one request.
+	 */
+	public function test_a_write_made_from_inside_the_registration_is_refused_without_any_throw(): void {
+		$plugin = new Plugin();
+		$post   = $this->draft();
+		$nested = null;
+		$this->listen(
+			function () use ( $plugin, &$nested, $post ): void {
+				$nested = $this->update( $plugin, $post, 'Written from inside.' );
+			}
+		);
+		$this->act_as_agent();
+
+		$outer = $this->update( $plugin, $post, 'Outer write.' );
+
+		$this->assertWPError( $nested, 'A write made while the registration runs is refused.' );
+		$this->assertStringStartsWith( self::NESTED, $nested->get_error_message() );
+		$this->assertSame( 422, $nested->get_error_data()['status'] );
+		$this->assertIsArray( $outer, 'The outer write runs: no listener threw, and the nested refusal does not fail the registration.' );
+		$this->assertStringContainsString( 'Outer write.', get_post( $post )->post_content );
 	}
 }
