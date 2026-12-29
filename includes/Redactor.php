@@ -481,11 +481,11 @@ final class Redactor {
 		$text = self::replace( '/(\bAuthorization[ \t]*:[ \t]*)[^\r\n]*/i', '${1}' . self::MASK, $text );
 		$text = self::replace( '/(\b(?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]*/i', '${1}' . self::MASK, $text );
 
-		// URL userinfo: scheme://user:pass@host and scheme://token@host become scheme://[redacted]@host. A userinfo with a colon holds
-		// no slash or space, and ends at the last @ before the first slash or space, so ? and # may be in a password. A userinfo with
-		// no colon (a bare token) may not hold ?, # or a slash, so an address in a query (?email=bob@corp.com) is not taken for it.
-		// A possessive run cannot find the last @, so the alternation consumes an @ only when another @ follows before any slash or space.
-		$text = self::replace( '~(\b[a-z][a-z0-9+.\-]{0,15}:\/\/)(?:(?=[^\s\/@]*?:)(?:[^\s\/@]|@(?=[^\s\/@]*+@))*+|[^\s\/@?#]*+)@~i', '${1}' . self::MASK . '@', $text );
+		// URL userinfo becomes scheme://[redacted]@host. The userinfo ends at the last @ before a slash, a space, or (when it has no
+		// colon) a ? or #, so an address in a query (?email=bob@corp.com) is not taken for it. An @ inside the userinfo is taken only
+		// when another @ follows before the slash, so user@corp.com:secret@host is masked whole. A bare token with a raw ? is not
+		// masked (a known limit, as on main).
+		$text = self::replace( '~(\b[a-z][a-z0-9+.\-]{0,15}:\/\/)(?:(?=[^\s\/@]*?:|[^\s\/?#]*?:)(?:[^\s\/@]|@(?=[^\s\/@]*+@))*+|(?:[^\s\/@?#]|@(?=[^\s\/@?#]*+@))*+)@~i', '${1}' . self::MASK . '@', $text );
 
 		$text = self::replace( '/(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,1024}\.[A-Za-z0-9_\-]{4,1024}\.[A-Za-z0-9_\-]{0,1024}/', self::MASK, $text );
 

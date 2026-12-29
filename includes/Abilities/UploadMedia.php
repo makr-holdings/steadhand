@@ -348,6 +348,8 @@ final class UploadMedia extends Ability {
 				return __( 'The image has data after the end of the picture. Re-save or export it as a plain JPEG and try again.', 'steadhand' );
 			case ImageFormat::JPEG_NO_END:
 				return __( 'The JPEG has no end marker, so it was refused. Re-save or export it as a plain JPEG and try again.', 'steadhand' );
+			case ImageFormat::JPEG_TOO_MANY:
+				return __( 'The JPEG is too complex to read, so it was refused. Re-save or export it as a plain JPEG and try again.', 'steadhand' );
 		}
 
 		return null;

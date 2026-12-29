@@ -52,6 +52,9 @@ final class ImageFormat {
 	/** A JPEG has no end marker that can be reached. */
 	public const JPEG_NO_END = 'no_end';
 
+	/** A JPEG walk ran out of its marker limit before it reached an end marker: the file is too complex to read, not shown to lack one. */
+	public const JPEG_TOO_MANY = 'too_many';
+
 	/** The most start-of-scan markers a JPEG may have. A progressive JPEG has one per scan. */
 	public const MAX_JPEG_SCANS = 50;
 
@@ -63,6 +66,9 @@ final class ImageFormat {
 
 	/** Bytes a PNG chunk takes apart from its data: the length, the type and the CRC. */
 	private const PNG_CHUNK_OVERHEAD = 12;
+
+	/** The bytes that may pad a file after its end: NUL, line feed and carriage return. */
+	private const PADDING = "\0\n\r";
 
 	/** The critical PNG chunk types. Any other uppercase-first type is an unknown critical chunk. */
 	private const PNG_CRITICAL = array( 'IHDR', 'PLTE', 'IDAT', 'IEND' );
@@ -126,7 +132,7 @@ final class ImageFormat {
 				}
 
 				// Only NUL bytes may follow IEND: some tools pad a file with them, and anything else is not part of the image.
-				if ( '' !== trim( substr( $bytes, $offset ), "\0" ) ) {
+				if ( '' !== trim( substr( $bytes, $offset ), self::PADDING ) ) {
 					return self::TRAILING;
 				}
 
@@ -156,7 +162,11 @@ final class ImageFormat {
 
 		$offset  = 2;
 		$markers = 0;
-		while ( $markers < self::MAX_CHUNKS ) {
+		while ( true ) {
+			if ( $markers >= self::MAX_CHUNKS ) {
+				return self::JPEG_TOO_MANY;
+			}
+
 			$at = strpos( $bytes, "\xFF", $offset );
 			if ( false === $at ) {
 				return self::JPEG_NO_END;
@@ -173,15 +183,20 @@ final class ImageFormat {
 
 			$marker = ord( $bytes[ $m ] );
 			$offset = $m + 1;
+
+			// A stuffed zero (FF 00) is data, not a marker, and is not counted.
+			if ( 0x00 === $marker ) {
+				continue;
+			}
 			++$markers;
 
-			// Stuffed zero, TEM, SOI and the restart markers RST0 to RST7 have no length.
-			if ( 0x00 === $marker || 0x01 === $marker || 0xD8 === $marker || ( $marker >= 0xD0 && $marker <= 0xD7 ) ) {
+			// TEM, SOI and the restart markers RST0 to RST7 have no length.
+			if ( 0x01 === $marker || 0xD8 === $marker || ( $marker >= 0xD0 && $marker <= 0xD7 ) ) {
 				continue;
 			}
 
 			if ( 0xD9 === $marker ) {
-				return '' === trim( substr( $bytes, $offset ), "\0" ) ? self::JPEG_OK : self::JPEG_TRAILING;
+				return '' === trim( substr( $bytes, $offset ), self::PADDING ) ? self::JPEG_OK : self::JPEG_TRAILING;
 			}
 
 			if ( $offset + 2 > $length ) {
@@ -208,8 +223,6 @@ final class ImageFormat {
 				$offset = $next;
 			}
 		}
-
-		return self::JPEG_NO_END;
 	}
 
 	/**
@@ -238,14 +251,20 @@ final class ImageFormat {
 		}
 
 		$at = strpos( $bytes, "\xFF", $offset );
-
 		while ( false !== $at && $at + 1 < $length ) {
 			$next = ord( $bytes[ $at + 1 ] );
-			if ( 0x00 !== $next && ! ( $next >= 0xD0 && $next <= 0xD7 ) ) {
-				return $at;
+			if ( 0xFF === $next ) {
+				// A fill byte: the marker is the next FF along.
+				++$at;
+				continue;
 			}
 
-			$at = strpos( $bytes, "\xFF", $at + 1 );
+			if ( 0x00 === $next || ( $next >= 0xD0 && $next <= 0xD7 ) ) {
+				$at = strpos( $bytes, "\xFF", $at + 2 );
+				continue;
+			}
+
+			return $at;
 		}
 
 		return null;

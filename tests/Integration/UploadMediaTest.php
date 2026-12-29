@@ -710,6 +710,22 @@ final class UploadMediaTest extends PostWriteTestCase {
 	}
 
 	/**
+	 * A JPEG whose walk reaches its marker limit is refused as too complex, with its own text and not "no end marker", and nothing is
+	 * stored. A JPEG followed by carriage returns and line feeds is padding, and is stored.
+	 */
+	public function test_a_jpeg_over_the_marker_limit_is_refused_with_its_own_text_and_crlf_padding_is_stored(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$jpeg  = $this->encode_image( 'jpeg' );
+		$flood = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\x01", 4100 ) . "\xFF\xD9";
+
+		$refused = $this->refused( $this->args( $flood, 'flood.jpg' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'too complex', $refused->get_error_message() );
+		$this->assertStringNotContainsString( 'no end marker', $refused->get_error_message() );
+
+		$this->assertIsArray( $this->upload( $this->args( $jpeg . "\r\n", 'padded.jpg' ) ) );
+	}
+
+	/**
 	 * A PHP tag in a comment is refused, in any case: in a PNG text chunk and in a JPEG comment segment.
 	 *
 	 * @return array<string, array{0: string}>

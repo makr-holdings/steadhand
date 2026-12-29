@@ -70,12 +70,12 @@ final class PhpErrorParser {
 	/**
 	 * One path character: not whitespace, a quote, a bracket, a separator, or punctuation that ends a path in a message.
 	 */
-	private const PATH_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;=&?#]';
+	private const PATH_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;?#]';
 
 	/**
 	 * A path character that is not a dot: the characters of a spaced directory name.
 	 */
-	private const DIR_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;=&?#.]';
+	private const DIR_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;?#.]';
 
 	/**
 	 * A directory name with at least one space, and no dot.
@@ -302,6 +302,7 @@ final class PhpErrorParser {
 		// The output must encode as JSON. Redactor::text() already returns valid UTF-8; this checks the string as built.
 		return 1 === preg_match( '//u', $text ) ? $text : Redactor::MASK;
 	}
+
 	/**
 	 * Replaces every absolute path left in a message with its base name: POSIX paths (a leading slash and at least one
 	 * segment), Windows drive-letter paths and UNC paths. URLs are matched first and returned unchanged, so their
@@ -372,14 +373,23 @@ final class PhpErrorParser {
 	private function mask_database_names( string $text ): string {
 		$text = (string) preg_replace( '~\b(table|database|db)\s+(?:\x27[^\x27]*\x27|`[^`]*`|"[^"]*")~i', '$1 \'' . Redactor::MASK . '\'', $text );
 
+		// The configured database name: wholly quoted or in backticks, or followed by a dot and the table prefix (quotes allowed around
+		// the dot). A bare name in a word, such as WordPress.org, is never masked.
 		if ( strlen( $this->db_name ) >= 3 ) {
 			$name = preg_quote( $this->db_name, '~' );
-			$text = (string) preg_replace( '~(?:(?<=[\x27"`])|(?<![A-Za-z0-9_]))' . $name . '(?=[\x27"`.])~i', Redactor::MASK, $text );
+			$text = (string) preg_replace( '~(?<=[\x27"`])' . $name . '(?=[\x27"`])~i', Redactor::MASK, $text );
+			if ( '' !== $this->table_prefix ) {
+				$prefix = preg_quote( $this->table_prefix, '~' );
+				$text   = (string) preg_replace( '~(?<![A-Za-z0-9_])' . $name . '(?=[\x27"`]?\.[\x27"`]?' . $prefix . ')~i', Redactor::MASK, $text );
+			}
 		}
 
-		if ( strlen( $this->table_prefix ) >= 3 ) {
+		// The table prefix masks any name that starts with it, case-sensitively, when the prefix is at least 3 characters and is not
+		// the WordPress default wp_ (whose names are public, and which would mask WordPress's own function and class names). A name
+		// after $ (a variable) or before ( (a function call) is not a table name, so it is kept.
+		if ( strlen( $this->table_prefix ) >= 3 && 'wp_' !== $this->table_prefix ) {
 			$prefix = preg_quote( $this->table_prefix, '~' );
-			$text   = (string) preg_replace( '~(?<![A-Za-z0-9_])' . $prefix . '[A-Za-z0-9_]*~i', Redactor::MASK, $text );
+			$text   = (string) preg_replace( '~(?<![A-Za-z0-9_$])' . $prefix . '[A-Za-z0-9_]*+(?!\()~', Redactor::MASK, $text );
 		}
 
 		return $text;
@@ -395,7 +405,7 @@ final class PhpErrorParser {
 	 */
 	private static function mask_parser_tokens( string $text ): string {
 		$result = preg_replace_callback(
-			'~syntax error, unexpected (.*?)(?=, expecting |\z)~s',
+			'~syntax error, unexpected (.*?)(?=, expecting (?!.*, expecting )|\z)~s',
 			static fn( array $m ): string => 'end of file' === $m[1] ? $m[0] : 'syntax error, unexpected ' . Redactor::MASK,
 			$text
 		);

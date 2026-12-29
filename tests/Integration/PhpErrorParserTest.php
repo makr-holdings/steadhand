@@ -612,7 +612,7 @@ final class PhpErrorParserTest extends TestCase {
 		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'token', 'wp7x_' );
 		$message = $parser->parse( self::STAMP . ' PHP Warning:  token=SECRETv and token.x and wp7x_woocommerce_sessions in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
 
-		$this->assertSame( 'token=[redacted] and [redacted].x and [redacted]', $message );
+		$this->assertSame( 'token=[redacted] and token.x and [redacted]', $message );
 		$this->assertSame( 'syntax error, unexpected end of file', $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected end of file in /var/www/html/wp-content/a.php on line 3' )['message'] );
 	}
 
@@ -621,5 +621,115 @@ final class PhpErrorParserTest extends TestCase {
 		$item   = $parser->parse( self::STAMP . ' PHP Warning:  x in /var/www/html/wp-content/plugins/shopdb-tools/plain.php on line 3', 5 )['items'][0];
 
 		$this->assertSame( 'wp-content/plugins/shopdb-tools/plain.php', $item['file'] );
+	}
+
+	/**
+	 * Parses one line with the default table prefix wp_ and a database named shop_db.
+	 *
+	 * @param string $message The message as logged, before the file.
+	 * @return array<string, mixed>
+	 */
+	private function wp_item( string $message ): array {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp_' );
+
+		return $parser->parse( self::STAMP . ' PHP Warning:  ' . $message . ' in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0];
+	}
+
+	/**
+	 * With the default prefix wp_, every name that starts with it is WordPress's own and is kept, whatever its case or place.
+	 *
+	 * @dataProvider wordpress_names
+	 *
+	 * @param string $message The message as logged.
+	 */
+	public function test_names_that_start_with_the_default_prefix_are_kept( string $message ): void {
+		$this->assertSame( $message, $this->wp_item( $message )['message'] );
+	}
+
+	/**
+	 * The messages that name WordPress's own functions, classes, variables and paths, which the default prefix keeps.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function wordpress_names(): array {
+		return array(
+			'misspelt function' => array( 'Call to undefined function wp_get_curent_user()' ),
+			'enqueue'           => array( 'Function wp_enqueue_script was called' ),
+			'class'             => array( 'Class "WP_Query_X" not found' ),
+			'constant'          => array( 'Undefined constant "WP_CACHE_X"' ),
+			'argument'          => array( 'wp_kses_post(): Argument #1 must be of type string' ),
+			'variable'          => array( 'Undefined variable $wp_query' ),
+			'path'              => array( 'require(wp-content/plugins/wp_mailer/a.php)' ),
+		);
+	}
+
+	/**
+	 * A database name is masked only when it is wholly quoted or in backticks, or is followed by a dot and the table prefix. The
+	 * quotes or backticks may sit on either side of the dot.
+	 *
+	 * @dataProvider database_names
+	 *
+	 * @param string $message  The message as logged.
+	 * @param string $expected The message after masking.
+	 */
+	public function test_a_database_name_is_masked_only_when_quoted_or_before_a_dot_and_the_prefix( string $message, string $expected ): void {
+		$this->assertSame( $expected, $this->wp_item( $message )['message'] );
+	}
+
+	/**
+	 * Database names in quotes, backticks, or before a dot and the prefix, with the text each one gives.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function database_names(): array {
+		return array(
+			'dot and prefix'         => array( 'shop_db.wp_x', '[redacted].wp_x' ),
+			'backticks around each'  => array( '`shop_db`.`wp_x`', '`[redacted]`.`wp_x`' ),
+			'quote before the dot'   => array( "'shop_db'.wp_x", "'[redacted]'.wp_x" ),
+			'table error keeps rule' => array( "Table 'shop_db.wp_x' doesn't exist", "Table '[redacted]' doesn't exist" ),
+		);
+	}
+
+	/**
+	 * A database named like WordPress's own name is kept where it is a word, a host name or a web address. The phpcs:ignore is for the database name, not a spelling of the product.
+	 */
+	public function test_a_common_database_name_in_a_word_or_an_address_is_kept(): void {
+		// phpcs:ignore WordPress.WP.CapitalPDangit.MisspelledInText -- the database name, as configured.
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'wordpress', 'wp_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  WordPress.org and https://wordpress.org/x in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'WordPress.org and https://wordpress.org/x', $message );
+	}
+
+	/**
+	 * A custom prefix masks the names that start with it, case-sensitively, but keeps a variable ($wp7x_var) and a function call
+	 * (wp7x_fn()), which are not table names.
+	 */
+	public function test_a_custom_prefix_masks_table_names_and_keeps_variables_and_function_calls(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp7x_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  $wp7x_var and wp7x_fn() and wp7x_wc_orders in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( '$wp7x_var and wp7x_fn() and [redacted]', $message );
+	}
+
+	/**
+	 * A directory named with an equals sign or an ampersand is reduced like any other directory.
+	 */
+	public function test_a_directory_with_an_equals_sign_or_an_ampersand_is_reduced(): void {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH );
+
+		$this->assertSame( 'x.php', $parser->parse( self::STAMP . ' PHP Warning:  boom in /data/year=2026/client/x.php on line 3', 5 )['items'][0]['file'] );
+		$this->assertSame( 'x.php', $parser->parse( self::STAMP . ' PHP Warning:  boom in /srv/R&D/client/x.php on line 3', 5 )['items'][0]['file'] );
+		$this->assertSame( 'boom at x.php here', $this->first_item( self::STAMP . ' PHP Warning:  boom at /data/year=2026/client/x.php here in /var/www/html/wp-content/a.php on line 3' )['message'] );
+	}
+
+	/**
+	 * A token that holds ", expecting " is masked up to the last ", expecting ", so no part of it is left in the message.
+	 */
+	public function test_a_token_with_expecting_inside_it_is_masked_to_the_last_expecting_clause(): void {
+		$message = $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected single-quoted string "a, expecting SECRETv", expecting ")" in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( 'syntax error, unexpected [redacted], expecting ")"', $message );
+		$this->assertStringNotContainsString( 'SECRETv', $message );
 	}
 }

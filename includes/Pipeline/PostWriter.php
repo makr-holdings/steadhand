@@ -1888,8 +1888,9 @@ final class PostWriter {
 				return $data;
 			}
 
-			// This call's own pass only: a nested save of a draft-like post is not pinned, so WordPress's slug for it stands.
-			if ( null !== $draft_pin && array_key_exists( 'post_name', $data ) ) {
+			// This call's own pass only: a nested save of a draft-like post is not pinned, so WordPress's slug for it stands. Only a slug
+			// that core blanked is restored: a slug that another filter set during a title-only save is kept.
+			if ( null !== $draft_pin && '' !== $draft_pin && array_key_exists( 'post_name', $data ) && '' === $data['post_name'] ) {
 				$data['post_name'] = wp_slash( $draft_pin );
 			}
 

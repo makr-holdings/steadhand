@@ -2343,4 +2343,74 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$wpdb->update( $wpdb->posts, array( 'post_name' => $slug ), array( 'ID' => $post ) );
 		clean_post_cache( $post );
 	}
+
+	/**
+	 * Another plugin's wp_insert_post_data filter sets a new slug during a title-only save of a draft parent with a published child.
+	 * Core did not blank the slug, so the pin does not undo the filter: the new slug is stored.
+	 */
+	public function test_a_slug_another_filter_sets_during_a_title_save_of_a_draft_parent_is_kept(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$filter = static function ( array $data, array $postarr ) use ( $parent ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $parent ) {
+				$data['post_name'] = 'filter-slug';
+			}
+
+			return $data;
+		};
+
+		add_filter( 'wp_insert_post_data', $filter, 99, 2 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $parent,
+					'title' => 'Filtered title',
+				)
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $filter, 99 );
+		}
+
+		$this->assertSame( 'Filtered title', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'filter-slug', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * The same filter on a title-only save of a pending parent, by an agent with steadhand_publish. The parent is not locked for that
+	 * caller and core did not blank the slug, so the filter's slug is stored and the child's address moves with it, as for any publisher.
+	 */
+	public function test_a_slug_another_filter_sets_during_a_title_save_of_a_pending_parent_is_kept_for_a_publisher(): void {
+		wp_set_current_user( $this->admin_id() );
+		$parent = $this->page( 'pending', 'pending-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$filter = static function ( array $data, array $postarr ) use ( $parent ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $parent ) {
+				$data['post_name'] = 'filter-slug';
+			}
+
+			return $data;
+		};
+
+		add_filter( 'wp_insert_post_data', $filter, 99, 2 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $parent,
+					'title' => 'Filtered pending title',
+				)
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $filter, 99 );
+		}
+
+		$this->assertSame( 'Filtered pending title', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'filter-slug', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/filter-slug/kid/', $child );
+	}
 }

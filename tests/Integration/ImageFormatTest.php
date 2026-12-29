@@ -191,7 +191,7 @@ final class ImageFormatTest extends TestCase {
 
 		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $head . str_repeat( "\xFF", 5000 ) . "\xFF\xD9" ), 'Fill bytes do not count against the limit.' );
 		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $head . "\xFF\xEF\x00\x00\xFF\xD9" ), 'A zero-length segment is skipped.' );
-		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( $head . str_repeat( "\xFF\x01", 4100 ) . "\xFF\xD9" ), 'A flood of markers is refused.' );
+		$this->assertSame( ImageFormat::JPEG_TOO_MANY, ImageFormat::jpeg_end_state( $head . str_repeat( "\xFF\x01", 4100 ) . "\xFF\xD9" ), 'A flood of markers is too complex, not shown to lack an end.' );
 		$this->assertSame( ImageFormat::JPEG_TRAILING, ImageFormat::jpeg_end_state( $head . "\xFF\xD9" . $jpeg ), 'A second JPEG after the end is trailing data.' );
 		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( "\xFF\xD8\xFF\xDA\x00\x08abc" ), 'A scan segment past the end does not throw.' );
 		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( "\xFF\xD8\xFF\xDA\xFF\xFF\xFF\xFF" ) );
@@ -300,4 +300,30 @@ final class ImageFormatTest extends TestCase {
 		$this->assertTrue( true, 'No mutation threw or warned.' );
 	}
 	// phpcs:enable
+
+	/**
+	 * A stuffed zero (FF 00) inside entropy-coded data is data: it is not counted as a marker, so a scan with many of them still ends
+	 * with its end marker. Runs of fill bytes before a stuffed zero (FF FF 00) are data too.
+	 */
+	public function test_stuffed_zeros_in_a_scan_are_not_counted_as_markers(): void {
+		$jpeg = $this->encode_image( 'jpeg' );
+		$head = substr( $jpeg, 0, -2 );
+
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $head . str_repeat( "\xFF\x00", 20000 ) . "\xFF\xD9" ) );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $head . "\xFF\xFF\x00" . str_repeat( "\xFF\x00", 20000 ) . "\xFF\xD9" ) );
+	}
+
+	/**
+	 * Carriage returns and line feeds after a JPEG's or a PNG's end are padding, like NUL bytes. Other bytes are not.
+	 */
+	public function test_crlf_padding_after_a_jpeg_or_a_png_is_accepted(): void {
+		$jpeg = $this->encode_image( 'jpeg' );
+		$png  = $this->still_png();
+
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $jpeg . "\r\n" ) );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $jpeg . "\r\n\n\r\x00" ) );
+		$this->assertSame( ImageFormat::JPEG_TRAILING, ImageFormat::jpeg_end_state( $jpeg . "\r\nx" ) );
+		$this->assertSame( ImageFormat::STILL, ImageFormat::png_kind( $png . "\r\n" ) );
+		$this->assertSame( ImageFormat::TRAILING, ImageFormat::png_kind( $png . "\r\nx" ) );
+	}
 }
