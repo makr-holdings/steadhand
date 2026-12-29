@@ -16,7 +16,8 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Order: the built-in rules in $first, then the third-party rules, then the built-in rules in $last. Each rule sees the
  * input as the rules before it left it. A rule that throws, or returns something other than a Result, blocks the call
- * (fails closed).
+ * (fails closed). If a listener on steadhand_register_guardrails throws, the third-party rules are incomplete, so every
+ * write in that request is refused before any rule runs, and the change log records each refusal.
  */
 final class Engine {
 
@@ -29,12 +30,30 @@ final class Engine {
 	/** Most notes kept for one call. */
 	public const MAX_NOTES = 20;
 
+	/** The rule ID a refusal names when the third-party rules could not be registered. Built-in IDs use this prefix. */
+	public const REGISTRATION_RULE_ID = 'steadhand/guardrail-registration';
+
 	/**
 	 * Third-party rules, collected once. Null until the first evaluation.
 	 *
 	 * @var Rule[]|null
 	 */
 	private ?array $registered = null;
+
+	/**
+	 * Whether a listener on steadhand_register_guardrails threw in this request. Once true, it stays true for the request.
+	 *
+	 * @var bool
+	 */
+	private bool $registration_failed = false;
+
+	/**
+	 * Whether the registration action is running now. A write made from inside a listener is refused, because the
+	 * third-party rules are not all added yet.
+	 *
+	 * @var bool
+	 */
+	private bool $registering = false;
 
 	/**
 	 * Constructor.
@@ -53,7 +72,21 @@ final class Engine {
 	 * @return Verdict
 	 */
 	public function evaluate( Context $context, callable $revalidate ): Verdict {
-		$rules = array_merge( $this->first, $this->third_party(), $this->last );
+		$third_party = $this->third_party();
+
+		// The third-party rules are incomplete (a listener threw, or the call came from inside the registration). Nothing runs:
+		// the call is refused before any rule, so a built-in rule is not the only check that decides it.
+		if ( $this->registration_failed || $this->registering ) {
+			return $this->blocked(
+				$this->registration_message(),
+				$this->note_for( self::REGISTRATION_RULE_ID, 'blocked' ),
+				$context->input,
+				array(),
+				false
+			);
+		}
+
+		$rules = array_merge( $this->first, $third_party, $this->last );
 
 		$notes = array();
 		$fixed = false;
@@ -141,7 +174,8 @@ final class Engine {
 	}
 
 	/**
-	 * Collects the third-party rules, once. A listener that throws keeps the rules added before it.
+	 * Collects the third-party rules, once. A listener that throws marks the registration as failed for the rest of the
+	 * request, so evaluate() refuses every write. The exception itself is not kept: it may hold secrets.
 	 *
 	 * @return Rule[]
 	 */
@@ -153,16 +187,28 @@ final class Engine {
 		$this->registered = array();
 		$registry         = new Registry();
 
+		$this->registering = true;
 		try {
 			do_action( 'steadhand_register_guardrails', $registry );
-		} catch ( \Throwable $error ) {
-			// Deliberately ignored: the rules added so far still apply, and a listener cannot disable the built-ins.
-			unset( $error );
+		} catch ( \Throwable ) {
+			$this->registration_failed = true;
+		} finally {
+			$this->registering = false;
 		}
 
 		$this->registered = $registry->rules();
 
 		return $this->registered;
+	}
+
+	/**
+	 * The refusal text for a call that the third-party rules could not be registered for.
+	 *
+	 * @return string
+	 */
+	private function registration_message(): string {
+		/* translators: Refusal text when a guardrail add-on failed to load, so the call cannot be checked. */
+		return __( 'A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site\'s plugins.', 'steadhand' );
 	}
 
 	/**

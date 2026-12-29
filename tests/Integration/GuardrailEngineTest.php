@@ -273,7 +273,7 @@ final class GuardrailEngineTest extends TestCase {
 		$this->assertSame( array( 'steadhand/wrong-type: blocked' ), $verdict->notes );
 	}
 
-	public function test_a_listener_that_throws_keeps_the_rules_added_before_it(): void {
+	public function test_a_listener_that_throws_refuses_every_call_before_any_rule_runs(): void {
 		$ran = false;
 		add_action(
 			'steadhand_register_guardrails',
@@ -301,8 +301,29 @@ final class GuardrailEngineTest extends TestCase {
 
 		$verdict = $engine->evaluate( $this->context(), $this->accepting() );
 
-		$this->assertFalse( $verdict->blocked, 'A listener that throws does not break evaluation.' );
-		$this->assertTrue( $ran, 'The rule added before the throw still runs.' );
+		$this->assertTrue( $verdict->blocked, 'A listener that throws refuses the call (fail closed).' );
+		$this->assertSame(
+			"A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site's plugins.",
+			$verdict->message
+		);
+		$this->assertSame( array( 'steadhand/guardrail-registration: blocked' ), $verdict->notes );
+		$this->assertFalse( $ran, 'No rule runs once the registration has failed, not even one added before the throw.' );
+	}
+
+	public function test_a_call_made_from_inside_the_registration_is_refused_and_the_outer_call_is_not(): void {
+		$engine   = new Engine( array(), array() );
+		$inner    = null;
+		$listener = function () use ( $engine, &$inner ): void {
+			$inner = $engine->evaluate( $this->context(), $this->accepting() );
+		};
+		add_action( 'steadhand_register_guardrails', $listener );
+
+		$outer = $engine->evaluate( $this->context(), $this->accepting() );
+
+		remove_action( 'steadhand_register_guardrails', $listener );
+		$this->assertInstanceOf( Verdict::class, $inner );
+		$this->assertTrue( $inner->blocked, 'A write made while the third-party rules are being added is refused.' );
+		$this->assertFalse( $outer->blocked, 'The outer call runs once the listeners have returned normally.' );
 	}
 
 	public function test_third_party_rules_are_collected_once(): void {
