@@ -1828,11 +1828,6 @@ final class PostWriter {
 		$data       = self::dated( $fields );
 		$data['ID'] = $post->ID;
 
-		// A locked post keeps its stored slug in this save, whatever core or a plugin derives for it. Core blanks the slug of a pending
-		// post whose caller may not publish, so the pin is what keeps a live child's address. The slug guard is not applied to a locked
-		// post, because its slug does not change; the pin is the last word on post_name. The pin stays armed for every save of this
-		// post inside the write, so a nested save from a save_post listener is pinned too.
-		$pin = $locked ? (string) $post->post_name : null;
 		unset( $keep['post_name'] );
 
 		// Core gives a draft that has no date the time it is published. edit_date makes core use the date it is given, so it
@@ -1846,8 +1841,19 @@ final class PostWriter {
 
 		// A save that sets a slug on a live status, or takes the post live, is checked before the write (verified_live_slug()). A
 		// locked post keeps its stored slug, so it is not checked here.
-		$status   = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
-		$live     = ! $locked && self::slug_is_live( $status ) && ( array_key_exists( 'post_name', $fields ) || ! self::slug_is_live( (string) $post->post_status ) );
+		$status = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
+		$live   = ! $locked && self::slug_is_live( $status ) && ( array_key_exists( 'post_name', $fields ) || ! self::slug_is_live( (string) $post->post_status ) );
+
+		// A locked post keeps its stored slug in every pass of this write, nested ones included, whatever core or a plugin derives for
+		// it: the pin is the last word on post_name, so a child's address is kept. A pending or draft post that the call does not take
+		// live, and whose save sends no slug, keeps its stored slug too (SPEC §5: a call changes only the fields it sends; core blanks
+		// a pending post's slug for a caller who may not publish). That second pin is applied once, on this call's own pass, so a save
+		// a listener makes inside the write (for example a publish) gets WordPress's own slug.
+		$locked_pin = $locked ? (string) $post->post_name : null;
+		$draft_pin  = ( ! $live && ! array_key_exists( 'post_name', $fields ) && self::draft_like( (string) $post->post_status ) && self::draft_like( $status ) )
+			? (string) $post->post_name
+			: null;
+
 		$verified = null;
 		if ( $live ) {
 			$verified = self::verified_live_slug(
@@ -1866,7 +1872,7 @@ final class PostWriter {
 		}
 
 		$armed   = true;
-		$restore = static function ( array $data, array $postarr, array $unsanitized_postarr, bool $update ) use ( &$armed, $target_id, $post_type, $keep, $pin ): array {
+		$restore = static function ( array $data, array $postarr, array $unsanitized_postarr, bool $update ) use ( &$armed, $target_id, $post_type, $keep, $locked_pin, $draft_pin ): array {
 			unset( $unsanitized_postarr );
 
 			if ( ! $update || (int) ( $postarr['ID'] ?? 0 ) !== $target_id || ( $data['post_type'] ?? null ) !== $post_type ) {
@@ -1874,12 +1880,18 @@ final class PostWriter {
 			}
 
 			// Every pass for this post, nested ones included: core's blanking of a pending slug runs before this filter, so this is the last word.
-			if ( null !== $pin && array_key_exists( 'post_name', $data ) ) {
-				$data['post_name'] = wp_slash( $pin );
+			if ( null !== $locked_pin && array_key_exists( 'post_name', $data ) ) {
+				$data['post_name'] = wp_slash( $locked_pin );
 			}
 
 			if ( ! $armed ) {
 				return $data;
+			}
+
+			// This call's own pass only: a nested save of a draft-like post is not pinned, so WordPress's slug for it stands. Only a slug
+			// that core blanked is restored: a slug that another filter set during a title-only save is kept.
+			if ( null !== $draft_pin && '' !== $draft_pin && array_key_exists( 'post_name', $data ) && '' === $data['post_name'] ) {
+				$data['post_name'] = wp_slash( $draft_pin );
 			}
 
 			// Once only: a nested update of this post, from a save_post listener, must not get the other values again.
@@ -3039,6 +3051,17 @@ final class PostWriter {
 			$post_id,
 			$slug
 		);
+	}
+
+	/**
+	 * Whether a status is one a slug is not made unique for: draft, pending or auto-draft. A post in one of these keeps the slug it is
+	 * given, and save() pins the stored slug of such a post when a call sends none.
+	 *
+	 * @param string $status A post status.
+	 * @return bool
+	 */
+	private static function draft_like( string $status ): bool {
+		return in_array( $status, array( 'draft', 'pending', 'auto-draft' ), true );
 	}
 
 	/**

@@ -1497,10 +1497,10 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
-	 * Control: a pending save of a parent with no live child keeps today's behaviour. Core blanks the slug of a pending post whose caller
-	 * may not publish, and the save still succeeds.
+	 * A pending save of a draft parent with no live child, that sends no slug, keeps the stored slug. Core would blank it for a caller
+	 * who may not publish; SPEC §5 says a call changes only the fields it sends.
 	 */
-	public function test_control_a_pending_save_with_no_live_child_keeps_core_behaviour(): void {
+	public function test_a_pending_save_without_a_slug_keeps_the_stored_slug(): void {
 		$parent = $this->page( 'draft', 'lonely-parent' );
 		$this->act_as_agent();
 
@@ -1513,7 +1513,25 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		);
 
 		$this->assertSame( 'pending', $out['status'] );
-		$this->assertSame( '', (string) get_post( $parent )->post_name, 'Core blanks the slug of a pending post for this caller.' );
+		$this->assertSame( 'lonely-parent', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * Negative: a drafts-only agent's pending save that sends no slug does not move or blank the stored slug.
+	 */
+	public function test_a_drafts_only_agent_cannot_move_or_blank_a_slug_by_saving_without_one(): void {
+		$parent = $this->page( 'draft', 'held-slug' );
+		$this->act_as_agent();
+
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $parent,
+				'status' => 'pending',
+			)
+		);
+
+		$this->assertSame( 'held-slug', (string) get_post( $parent )->post_name );
 	}
 
 	// ----------------------------------------------------------------------------------------------------------------------
@@ -2184,5 +2202,215 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 
 		$this->assertSame( $parent, $result );
 		$this->assertSame( 'moved-post', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * A slug is pinned for the call's own pass only. A pending post that a save_post listener publishes inside the agent's write gets
+	 * WordPress's unique slug, so two live posts do not share one address.
+	 */
+	public function test_a_listener_that_publishes_a_pending_post_inside_the_write_gets_a_unique_slug(): void {
+		$live    = $this->page( 'publish', 'clash' );
+		$pending = $this->page( 'pending', 'x' );
+		$this->store_slug( $pending, 'clash' );
+		$this->act_as_agent();
+
+		$done     = false;
+		$listener = static function ( int $id ) use ( &$done, $pending ): void {
+			if ( $done || $id !== $pending || 'pending' !== get_post_status( $id ) ) {
+				return;
+			}
+			$done = true;
+			wp_update_post(
+				array(
+					'ID'          => $id,
+					'post_status' => 'publish',
+				)
+			);
+		};
+		add_action( 'save_post', $listener, 10, 1 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $pending,
+					'title' => 'Retitled',
+				)
+			);
+		} finally {
+			remove_action( 'save_post', $listener, 10 );
+		}
+
+		$this->assertSame( 'publish', get_post_status( $pending ) );
+		$this->assertSame( 'clash-2', (string) get_post( $pending )->post_name );
+		$this->assertSame( 'clash', (string) get_post( $live )->post_name );
+	}
+
+	/**
+	 * A live post's slug that a save_post listener sets inside the agent's write is kept, as the listener set it.
+	 */
+	public function test_a_listener_that_sets_a_live_slug_inside_the_write_is_not_reverted(): void {
+		$post = $this->page( 'publish', 'mine' );
+		$this->act_as_agent( array( 'steadhand_publish' => true ) );
+
+		$done     = false;
+		$listener = static function ( int $id ) use ( &$done, $post ): void {
+			if ( $done || $id !== $post ) {
+				return;
+			}
+			$done = true;
+			wp_update_post(
+				array(
+					'ID'        => $id,
+					'post_name' => 'by-plugin',
+				)
+			);
+		};
+		add_action( 'save_post', $listener, 10, 1 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $post,
+					'title' => 'Retitled',
+				)
+			);
+		} finally {
+			remove_action( 'save_post', $listener, 10 );
+		}
+
+		$this->assertSame( 'by-plugin', (string) get_post( $post )->post_name );
+	}
+
+	/**
+	 * A slug that a wp_insert_post_data filter sets on a live post is not reverted by the pin.
+	 */
+	public function test_a_filter_that_sets_a_live_slug_is_not_reverted(): void {
+		$post = $this->page( 'publish', 'mine' );
+		$this->act_as_agent( array( 'steadhand_publish' => true ) );
+
+		$filter = static function ( array $data, array $postarr ) use ( $post ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $post ) {
+				$data['post_name'] = 'from-filter';
+			}
+
+			return $data;
+		};
+		add_filter( 'wp_insert_post_data', $filter, 999, 2 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $post,
+					'title' => 'Retitled',
+				)
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $filter, 999 );
+		}
+
+		$this->assertSame( 'from-filter', (string) get_post( $post )->post_name );
+	}
+
+	/**
+	 * A pending post that starts pending, and whose save sends only a title, keeps its stored slug.
+	 */
+	public function test_a_pending_post_keeps_its_slug_when_only_its_title_is_sent(): void {
+		$post = $this->page( 'pending', 'x' );
+		$this->store_slug( $post, 'waiting' );
+		$this->act_as_agent();
+
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $post,
+				'title' => 'Retitled',
+			)
+		);
+
+		$this->assertSame( 'waiting', (string) get_post( $post )->post_name );
+	}
+
+	/**
+	 * Writes a post's stored slug straight to its row. Core blanks a pending post's slug when it is written by a caller who may not
+	 * publish, so a fixture that needs a stored slug on a pending post sets it here.
+	 *
+	 * @param int    $post The post ID.
+	 * @param string $slug The stored slug.
+	 */
+	private function store_slug( int $post, string $slug ): void {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- a test fixture stores the slug core would blank.
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $slug ), array( 'ID' => $post ) );
+		clean_post_cache( $post );
+	}
+
+	/**
+	 * Another plugin's wp_insert_post_data filter sets a new slug during a title-only save of a draft parent with a published child.
+	 * Core did not blank the slug, so the pin does not undo the filter: the new slug is stored.
+	 */
+	public function test_a_slug_another_filter_sets_during_a_title_save_of_a_draft_parent_is_kept(): void {
+		$parent = $this->page( 'draft', 'draft-parent' );
+		$this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$filter = static function ( array $data, array $postarr ) use ( $parent ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $parent ) {
+				$data['post_name'] = 'filter-slug';
+			}
+
+			return $data;
+		};
+
+		add_filter( 'wp_insert_post_data', $filter, 99, 2 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $parent,
+					'title' => 'Filtered title',
+				)
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $filter, 99 );
+		}
+
+		$this->assertSame( 'Filtered title', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'filter-slug', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * The same filter on a title-only save of a pending parent, by an agent with steadhand_publish. The parent is not locked for that
+	 * caller and core did not blank the slug, so the filter's slug is stored and the child's address moves with it, as for any publisher.
+	 */
+	public function test_a_slug_another_filter_sets_during_a_title_save_of_a_pending_parent_is_kept_for_a_publisher(): void {
+		wp_set_current_user( $this->admin_id() );
+		$parent = $this->page( 'pending', 'pending-parent' );
+		$child  = $this->page( 'publish', 'kid', $parent );
+		$this->act_as_agent( array( Capabilities::PUBLISH => true ) );
+
+		$filter = static function ( array $data, array $postarr ) use ( $parent ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $parent ) {
+				$data['post_name'] = 'filter-slug';
+			}
+
+			return $data;
+		};
+
+		add_filter( 'wp_insert_post_data', $filter, 99, 2 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $parent,
+					'title' => 'Filtered pending title',
+				)
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $filter, 99 );
+		}
+
+		$this->assertSame( 'Filtered pending title', (string) get_post( $parent )->post_title );
+		$this->assertSame( 'filter-slug', (string) get_post( $parent )->post_name );
+		$this->assert_serves( '/filter-slug/kid/', $child );
 	}
 }

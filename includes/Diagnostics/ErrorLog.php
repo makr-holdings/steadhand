@@ -95,7 +95,11 @@ final class ErrorLog {
 			return $this->section( 'unreadable', 0, 0, array() );
 		}
 
-		$parsed = ( new PhpErrorParser( $this->content_dir, $this->abspath ) )->parse( $tail['text'], $max_errors );
+		global $wpdb;
+		$db_name = defined( 'DB_NAME' ) ? (string) DB_NAME : '';
+		$prefix  = isset( $wpdb->prefix ) ? (string) $wpdb->prefix : '';
+
+		$parsed = ( new PhpErrorParser( $this->content_dir, $this->abspath, $db_name, $prefix ) )->parse( $tail['text'], $max_errors );
 
 		return $this->section( 'ok', $tail['scanned'], $parsed['skipped_lines'], $parsed['items'] );
 	}

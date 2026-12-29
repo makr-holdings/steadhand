@@ -51,6 +51,23 @@ final class RedactorTest extends TestCase {
 		);
 	}
 
+	/**
+	 * Userinfo with no colon, which is a bare token, is masked as a credential is, and the host is kept. A plain URL is not changed.
+	 */
+	public function test_bare_url_userinfo_is_masked_and_a_plain_url_is_not(): void {
+		$this->assertText( 'https://[redacted]@host.example/x', 'https://TOKENabc123@host.example/x' );
+		$this->assertText( 'https://example.com/page?id=5', 'https://example.com/page?id=5' );
+	}
+
+	/**
+	 * A query with an address in it is not read as userinfo: the address is masked as an email, and the URL is kept. A bare token
+	 * before the @ is still masked.
+	 */
+	public function test_an_address_in_a_query_is_not_userinfo(): void {
+		$this->assertText( 'https://example.com?email=[email]&x=1', 'https://example.com?email=bob@corp.com&x=1' );
+		$this->assertText( 'https://example.com/?email=[email]#top', 'https://example.com/?email=bob@corp.com#top' );
+	}
+
 	public function test_url_userinfo_is_masked_and_the_host_kept(): void {
 		$this->assertText(
 			'https://[redacted]@example.com/path',
@@ -1594,5 +1611,61 @@ final class RedactorTest extends TestCase {
 		$this->assertText( "Token:\n'Cache hit' for /x", "Token:\n'Cache hit' for /x" );
 		$this->assertText( "password:\n\"abc\" tail", "password:\n\"abc\" tail" );
 		$this->assertText( "password:\n\"abc\", \"def\"", "password:\n\"abc\", \"def\"" );
+	}
+
+	/**
+	 * Userinfo with an @ before the colon, or a ?, # or @ inside the password, is masked whole: the password never prints. The host
+	 * and the path are kept.
+	 *
+	 * @dataProvider userinfo_with_an_at_before_the_colon
+	 *
+	 * @param string $input    The text.
+	 * @param string $expected The text after masking.
+	 */
+	public function test_userinfo_with_an_at_before_the_colon_is_masked_whole( string $input, string $expected ): void {
+		$this->assertText( $expected, $input );
+	}
+
+	/**
+	 * Userinfo shapes with an @ before the colon, or a ?, # or @ in the password, with the text each one must become.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function userinfo_with_an_at_before_the_colon(): array {
+		return array(
+			'ftp with a bang'         => array( 'ftp://user@corp.com:S3cret!@localhost/x', 'ftp://[redacted]@localhost/x' ),
+			'ftp with a question'     => array( 'ftp://user@corp.com:S3cret?x@localhost/x', 'ftp://[redacted]@localhost/x' ),
+			'ftp with a hash'         => array( 'ftp://user@corp.com:S3cret#x@localhost/x', 'ftp://[redacted]@localhost/x' ),
+			'https with two ats'      => array( 'https://a@b:SECRET@host/', 'https://[redacted]@host/' ),
+			'mysql'                   => array( 'mysql://u@h:SECRET@db/x', 'mysql://[redacted]@db/x' ),
+			'bare token with two ats' => array( 'https://a@b@host/', 'https://[redacted]@host/' ),
+			'question mark in user'   => array( 'https://us?er:SECRET@host/', 'https://[redacted]@host/' ),
+		);
+	}
+
+	/**
+	 * An address in a query is still not userinfo, with the colon rule in place.
+	 */
+	public function test_an_address_in_a_query_stays_untouched_by_the_userinfo_rule(): void {
+		$this->assertText( 'https://example.com?email=[email]&x=1', 'https://example.com?email=bob@corp.com&x=1' );
+	}
+
+	/**
+	 * The userinfo rule stays fast on adversarial input of an @ and a colon in long runs.
+	 */
+	public function test_an_adversarial_userinfo_run_is_handled_quickly(): void {
+		$inputs = array(
+			'http://' . str_repeat( 'a@', 50000 ),
+			'http://' . str_repeat( 'a:', 50000 ) . '@',
+			'http://' . str_repeat( '@a', 50000 ) . ':',
+			'http://' . str_repeat( 'a@:', 33000 ),
+		);
+
+		foreach ( $inputs as $input ) {
+			$start = microtime( true );
+			Redactor::text( $input );
+
+			$this->assertLessThan( 1.0, microtime( true ) - $start );
+		}
 	}
 }

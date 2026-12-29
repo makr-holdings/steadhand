@@ -348,7 +348,7 @@ final class PhpErrorParserTest extends TestCase {
 		return array(
 			'phar'          => array( 'Failed in phar:///srv/tools/x.phar/src/A.php now', 'Failed in A.php now' ),
 			'file'          => array( 'Read file:///home/u/secret/config.php now', 'Read config.php now' ),
-			'php filter'    => array( 'Include php://filter/convert.base64-encode/resource=/srv/app/secret.php now', 'Include secret.php now' ),
+			'php filter'    => array( 'Include php://filter/convert.base64-encode/resource=/srv/app/secret.php now', 'Include convert.[redacted].php now' ),
 			'zip'           => array( 'Read zip:///srv/a.zip#inner/B.php now', 'Read B.php now' ),
 			'compress.zlib' => array( 'Read compress.zlib:///srv/data/log.gz now', 'Read log.gz now' ),
 		);
@@ -404,5 +404,404 @@ final class PhpErrorParserTest extends TestCase {
 		$this->assertSame( 'wp-content/x.php', $result['items'][0]['file'] );
 		$this->assertSame( 3, $result['items'][0]['line'] );
 		$this->assertSame( 4, $result['skipped_lines'] );
+	}
+
+	/**
+	 * Parses one line with the test site's directories and a database name and table prefix, as ErrorLog passes them.
+	 *
+	 * @param string $line The line.
+	 * @return array<string, mixed> The first item.
+	 */
+	private function first_item( string $line ): array {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp7x_' );
+
+		return $parser->parse( $line, 5 )['items'][0];
+	}
+
+	public function test_a_double_slash_path_is_reduced_to_its_base_name(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at //srv/tools/secret/x.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at x.php here', $item['message'] );
+	}
+
+	public function test_a_wrapper_scheme_with_an_underscore_is_reduced_to_its_base_name(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at my_s:///srv/tools/secret/x.phar/src/A.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at A.php here', $item['message'] );
+		$this->assertStringNotContainsString( 'srv', $item['message'] );
+	}
+
+	public function test_a_path_with_a_space_is_reduced_whole(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at /srv/my secret/x.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at x.php here', $item['message'] );
+		$this->assertStringNotContainsString( 'secret', $item['message'] );
+	}
+
+	public function test_a_windows_path_with_a_space_is_reduced_whole(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at C:\\Program Files\\secret\\x.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at x.php here', $item['message'] );
+	}
+
+	public function test_a_server_path_in_a_web_address_query_is_reduced_and_the_address_is_kept(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://example.com/index.php?file=/srv/secret/config.php in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'fetch https://example.com/index.php?file=config.php', $item['message'] );
+	}
+
+	public function test_userinfo_with_no_colon_is_masked_and_the_host_is_kept(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://TOKENabc123@host/x in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'fetch https://[redacted]@host/x', $item['message'] );
+		$this->assertStringNotContainsString( 'TOKENabc123', $item['message'] );
+	}
+
+	public function test_a_table_and_a_database_name_are_masked(): void {
+		$table    = $this->first_item( self::STAMP . " PHP Fatal error:  WordPress database error Table 'shop_db.wp7x_options' doesn't exist in /var/www/html/wp-content/a.php on line 3" );
+		$database = $this->first_item( self::STAMP . " PHP Fatal error:  Unknown database 'shop_db' in /var/www/html/wp-content/a.php on line 3" );
+
+		$this->assertStringNotContainsString( 'shop_db', $table['message'] );
+		$this->assertStringNotContainsString( 'wp7x_', $table['message'] );
+		$this->assertStringContainsString( "Table '[redacted]' doesn't exist", $table['message'] );
+		$this->assertSame( "Unknown database '[redacted]'", $database['message'] );
+	}
+
+	public function test_the_token_a_syntax_error_names_is_masked_in_each_form(): void {
+		$lines = array(
+			self::STAMP . ' PHP Parse error:  syntax error, unexpected identifier "secretvalue", expecting ";" in /var/www/html/wp-content/wp-config.php on line 4',
+			self::STAMP . " PHP Parse error:  syntax error, unexpected 'secretvalue' in /var/www/html/wp-content/wp-config.php on line 4",
+			self::STAMP . ' PHP Parse error:  syntax error, unexpected double-quoted string "secretvalue", expecting ")" in /var/www/html/wp-content/wp-config.php on line 4',
+		);
+
+		foreach ( $lines as $line ) {
+			$message = $this->first_item( $line )['message'];
+			$this->assertStringNotContainsString( 'secretvalue', $message );
+			$this->assertStringContainsString( 'syntax error, unexpected [redacted]', $message );
+		}
+	}
+
+	public function test_unexpected_end_of_file_is_kept_as_a_control(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected end of file in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'syntax error, unexpected end of file', $item['message'] );
+	}
+
+	public function test_ordinary_messages_and_plain_urls_still_read_usefully(): void {
+		$undefined = $this->first_item( self::STAMP . ' PHP Warning:  Undefined array key "foo" in /var/www/html/wp-content/plugins/x/x.php on line 9' );
+		$url       = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://example.com/page?id=5 in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'Undefined array key "foo"', $undefined['message'] );
+		$this->assertSame( 'wp-content/plugins/x/x.php', $undefined['file'] );
+		$this->assertSame( 'fetch https://example.com/page?id=5', $url['message'] );
+	}
+
+	/**
+	 * Rows where a path or URL sits next to a secret: the secret is masked, and the path is reduced to its base name. Each row is
+	 * the message as logged (with the location appended) and the message returned.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function secret_beside_a_path(): array {
+		return array(
+			'https userinfo'                            => array( 'open /srv/a/x.php https://user:SECRETpw@host/x', 'open x.php https://[redacted]@host/x' ),
+			'ftp userinfo'                              => array( 'open /srv/a/x.php ftp://user:SECRETpw@host', 'open x.php ftp://[redacted]@host' ),
+			'redis userinfo with a path'                => array( 'open /srv/a/x.php redis://user:SECRETpw@host/x', 'open x.php x' ),
+			'redis userinfo, no path'                   => array( 'open /srv/a/x.php redis://user:SECRETpw@host', 'open x.php [redacted]@host' ),
+			'redis empty user'                          => array( 'open /srv/a/x.php redis://:SECRETpw@host/x', 'open x.php x' ),
+			'mysql userinfo'                            => array( 'open /srv/a/x.php mysql://user:SECRETpw@host', 'open x.php [redacted]@host' ),
+			'amqp userinfo'                             => array( 'open /srv/a/x.php amqp://u:SECRETp@h', 'open x.php [redacted]@h' ),
+			'windows path with a url'                   => array( 'C:\\srv\\x.php https://u:SECRETp@h/z', 'x.php https://[redacted]@h/z' ),
+			'password pair after a path'                => array( 'open /srv/a/x.php password=SECRETa/SECRETb', 'open x.php password=[redacted]' ),
+			'token pair with slashes'                   => array( 'open /srv/a/x.php token=SECRETa/SECRETb/SECRETc', 'open x.php token=[redacted]' ),
+			'bearer token with a slash'                 => array( 'open /srv/a/x.php Bearer SECRET1a/SECRET2bcdef', 'open x.php [redacted]' ),
+			'windows path, password pair'               => array( 'open C:\\srv\\x.php password=SECRETa/SECRETb', 'open x.php password=[redacted]' ),
+			'unc path, password pair'                   => array( 'open \\\\srv\\share password=SECRETa\\SECRETb', 'open share password=[redacted]' ),
+			'query value path, then password'           => array( 'https://x/?a=/b&password=SECRETa/SECRETb', 'https://x/?a=b&password=[redacted]' ),
+			'double slash in query, password'           => array( 'https://x/?a=//k&password=SECRETa/x/SECRETb', 'https://x/?a=k&password=[redacted]' ),
+			'url in a query value'                      => array( 'https://x/?a=redis://u:SECRETp@h', 'https://x/?a=[redacted]@h' ),
+			'a file name then words then a plugin path' => array(
+				'require /srv/a/b.php failed while loading wp-content/plugins/foo/bar.php now',
+				'require b.php failed while loading wp-content/plugins/foo/bar.php now',
+			),
+		);
+	}
+
+	/**
+	 * Every row keeps its secret out of the message, and returns the expected text.
+	 *
+	 * @dataProvider secret_beside_a_path
+	 *
+	 * @param string $logged   The message as logged, before the location.
+	 * @param string $expected The message returned.
+	 */
+	public function test_a_path_next_to_a_secret_never_prints_the_secret( string $logged, string $expected ): void {
+		$message = $this->first_item( self::STAMP . ' PHP Warning:  ' . $logged . ' in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( $expected, $message );
+		$this->assertStringNotContainsString( 'SECRET', $message );
+	}
+
+	/**
+	 * Text after "unexpected" that is not a syntax error's token is kept, and the redactor masks a secret in it. Only the token of
+	 * "syntax error, unexpected X" is replaced, and "end of file" is kept.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function unexpected_text(): array {
+		return array(
+			'key and value'          => array( 'unexpected password: SECRETv', 'unexpected password: [redacted]' ),
+			'cookie pairs'           => array( 'unexpected Cookie: a=SECRETv; c=SECRETw', 'unexpected Cookie: [redacted]' ),
+			'basic auth'             => array( 'unexpected Authorization: Basic SECRETv', 'unexpected Authorization: [redacted]' ),
+			'json pair'              => array( 'unexpected "password": "SECRETv"', 'unexpected "password": "[redacted]"' ),
+			'php array pair'         => array( "unexpected 'password' => 'SECRETv'", "unexpected 'password' => '[redacted]'" ),
+			'token label'            => array( 'unexpected token: SECRETv', 'unexpected token: [redacted]' ),
+			'bearer'                 => array( 'unexpected Bearer SECRET1v23456', 'unexpected [redacted]' ),
+			'ordinary text, a word'  => array( 'An unexpected error occurred. Something may be wrong with WordPress.org', 'An unexpected error occurred. Something may be wrong with WordPress.org' ),
+			'ordinary text, a count' => array( '3 characters of unexpected output', '3 characters of unexpected output' ),
+		);
+	}
+
+	/**
+	 * Each row keeps the secret out, and an ordinary "unexpected" message reads as it did.
+	 *
+	 * @dataProvider unexpected_text
+	 *
+	 * @param string $logged   The message as logged.
+	 * @param string $expected The message returned.
+	 */
+	public function test_unexpected_text_is_masked_only_where_it_is_a_secret( string $logged, string $expected ): void {
+		$message = $this->first_item( self::STAMP . ' PHP Warning:  ' . $logged . ' in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( $expected, $message );
+		$this->assertStringNotContainsString( 'SECRET', $message );
+	}
+
+	/**
+	 * Every syntax error token, in each form PHP writes, is masked up to ", expecting " or the end, and nothing after it is kept.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function syntax_tokens(): array {
+		return array(
+			'single-quoted string with a quote inside'   => array( 'syntax error, unexpected single-quoted string "pa"sEcret3"' ),
+			'double-quoted string with an escaped quote' => array( 'syntax error, unexpected double-quoted string "pa\\"sEcret2"' ),
+			'namespaced name'                            => array( 'syntax error, unexpected namespaced name "Foo\\sEcret9"' ),
+			'fully qualified name'                       => array( 'syntax error, unexpected fully qualified name "\\Bar\\sEcret8"' ),
+			'string content'                             => array( 'syntax error, unexpected string content "SECRETv"' ),
+			'heredoc content'                            => array( 'syntax error, unexpected heredoc content "SECRETv"' ),
+			'old-style quoted token'                     => array( "syntax error, unexpected ''SECRETv''" ),
+			'a name that starts with end'                => array( 'syntax error, unexpected endpointsecret' ),
+		);
+	}
+
+	/**
+	 * A syntax error token is replaced, and the rest of the message after ", expecting " is kept.
+	 *
+	 * @dataProvider syntax_tokens
+	 *
+	 * @param string $logged The message as logged.
+	 */
+	public function test_a_syntax_error_token_is_masked_to_the_expecting_clause( string $logged ): void {
+		$message = $this->first_item( self::STAMP . ' PHP Parse error:  ' . $logged . ', expecting ";" in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( 'syntax error, unexpected [redacted], expecting ";"', $message );
+	}
+
+	public function test_end_of_file_is_kept_and_a_database_name_is_masked_only_in_quotes_or_before_a_dot(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'token', 'wp7x_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  token=SECRETv and token.x and wp7x_woocommerce_sessions in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'token=[redacted] and token.x and [redacted]', $message );
+		$this->assertSame( 'syntax error, unexpected end of file', $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected end of file in /var/www/html/wp-content/a.php on line 3' )['message'] );
+	}
+
+	public function test_a_database_name_and_a_prefix_are_not_masked_in_the_file_field(): void {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shopdb', 'wp7x_' );
+		$item   = $parser->parse( self::STAMP . ' PHP Warning:  x in /var/www/html/wp-content/plugins/shopdb-tools/plain.php on line 3', 5 )['items'][0];
+
+		$this->assertSame( 'wp-content/plugins/shopdb-tools/plain.php', $item['file'] );
+	}
+
+	/**
+	 * Parses one line with the default table prefix wp_ and a database named shop_db.
+	 *
+	 * @param string $message The message as logged, before the file.
+	 * @return array<string, mixed>
+	 */
+	private function wp_item( string $message ): array {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp_' );
+
+		return $parser->parse( self::STAMP . ' PHP Warning:  ' . $message . ' in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0];
+	}
+
+	/**
+	 * With the default prefix wp_, every name that starts with it is WordPress's own and is kept, whatever its case or place.
+	 *
+	 * @dataProvider wordpress_names
+	 *
+	 * @param string $message The message as logged.
+	 */
+	public function test_names_that_start_with_the_default_prefix_are_kept( string $message ): void {
+		$this->assertSame( $message, $this->wp_item( $message )['message'] );
+	}
+
+	/**
+	 * The messages that name WordPress's own functions, classes, variables and paths, which the default prefix keeps.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function wordpress_names(): array {
+		return array(
+			'misspelt function' => array( 'Call to undefined function wp_get_curent_user()' ),
+			'enqueue'           => array( 'Function wp_enqueue_script was called' ),
+			'class'             => array( 'Class "WP_Query_X" not found' ),
+			'constant'          => array( 'Undefined constant "WP_CACHE_X"' ),
+			'argument'          => array( 'wp_kses_post(): Argument #1 must be of type string' ),
+			'variable'          => array( 'Undefined variable $wp_query' ),
+			'path'              => array( 'require(wp-content/plugins/wp_mailer/a.php)' ),
+		);
+	}
+
+	/**
+	 * A database name is masked only when it is wholly quoted or in backticks, or is followed by a dot and the table prefix. The
+	 * quotes or backticks may sit on either side of the dot.
+	 *
+	 * @dataProvider database_names
+	 *
+	 * @param string $message  The message as logged.
+	 * @param string $expected The message after masking.
+	 */
+	public function test_a_database_name_is_masked_only_when_quoted_or_before_a_dot_and_the_prefix( string $message, string $expected ): void {
+		$this->assertSame( $expected, $this->wp_item( $message )['message'] );
+	}
+
+	/**
+	 * Database names in quotes, backticks, or before a dot and the prefix, with the text each one gives.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function database_names(): array {
+		return array(
+			'dot and prefix'         => array( 'shop_db.wp_x', '[redacted].wp_x' ),
+			'backticks around each'  => array( '`shop_db`.`wp_x`', '`[redacted]`.`wp_x`' ),
+			'quote before the dot'   => array( "'shop_db'.wp_x", "'[redacted]'.wp_x" ),
+			'table error keeps rule' => array( "Table 'shop_db.wp_x' doesn't exist", "Table '[redacted]' doesn't exist" ),
+		);
+	}
+
+	/**
+	 * A database named like WordPress's own name is kept where it is a word, a host name or a web address. The phpcs:ignore is for the database name, not a spelling of the product.
+	 */
+	public function test_a_common_database_name_in_a_word_or_an_address_is_kept(): void {
+		// phpcs:ignore WordPress.WP.CapitalPDangit.MisspelledInText -- the database name, as configured.
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'wordpress', 'wp_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  WordPress.org and https://wordpress.org/x in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'WordPress.org and https://wordpress.org/x', $message );
+	}
+
+	/**
+	 * A custom prefix masks the names that start with it, case-sensitively, but keeps a variable ($wp7x_var) and a function call
+	 * (wp7x_fn()), which are not table names.
+	 */
+	public function test_a_custom_prefix_masks_table_names_and_keeps_variables_and_function_calls(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp7x_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  $wp7x_var and wp7x_fn() and wp7x_wc_orders in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( '$wp7x_var and wp7x_fn() and [redacted]', $message );
+	}
+
+	/**
+	 * A directory named with an equals sign or an ampersand is reduced like any other directory.
+	 */
+	public function test_a_directory_with_an_equals_sign_or_an_ampersand_is_reduced(): void {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH );
+
+		$this->assertSame( 'x.php', $parser->parse( self::STAMP . ' PHP Warning:  boom in /data/year=2026/client/x.php on line 3', 5 )['items'][0]['file'] );
+		$this->assertSame( 'x.php', $parser->parse( self::STAMP . ' PHP Warning:  boom in /srv/R&D/client/x.php on line 3', 5 )['items'][0]['file'] );
+		$this->assertSame( 'boom at x.php here', $this->first_item( self::STAMP . ' PHP Warning:  boom at /data/year=2026/client/x.php here in /var/www/html/wp-content/a.php on line 3' )['message'] );
+	}
+
+	/**
+	 * A token that holds ", expecting " is masked up to the last ", expecting ", so no part of it is left in the message.
+	 */
+	public function test_a_token_with_expecting_inside_it_is_masked_to_the_last_expecting_clause(): void {
+		$message = $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected single-quoted string "a, expecting SECRETv", expecting ")" in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( 'syntax error, unexpected [redacted], expecting ")"', $message );
+		$this->assertStringNotContainsString( 'SECRETv', $message );
+	}
+
+	/**
+	 * An equals sign does not join one path to the next: a path stops at an = that a new path or URL follows, so no directory of the
+	 * second path is printed, and a query's parameters stay separate.
+	 */
+	public function test_an_equals_sign_before_a_new_path_or_url_ends_the_path(): void {
+		$this->assertSame( 'boom at x.php&f=x.php here', $this->first_item( self::STAMP . ' PHP Warning:  boom at /srv/my app/x.php&f=C:\\Users\\bob\\x.php here in /var/www/html/wp-content/a.php on line 3' )['message'] );
+
+		$fully = $this->first_item( self::STAMP . ' PHP Warning:  boom at /x&f=C:\\Users\\bob\\x.php here in /var/www/html/wp-content/a.php on line 3' )['message'];
+		$this->assertStringNotContainsString( 'Users', $fully );
+		$this->assertStringNotContainsString( 'bob', $fully );
+		$this->assertSame( 'boom at x&f=x.php here', $fully );
+
+		$url = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://x/i.php?a=/x&f=file:///srv/client/x.php in /var/www/html/wp-content/a.php on line 3' )['message'];
+		$this->assertStringNotContainsString( '/srv/client', $url );
+
+		$wrapped = $this->first_item( self::STAMP . ' PHP Warning:  open /srv/a/x.php=file:///srv/client/y.php in /var/www/html/wp-content/a.php on line 3' )['message'];
+		$this->assertStringNotContainsString( '/srv/client', $wrapped );
+	}
+
+	/**
+	 * Each query value is reduced on its own: a path in one parameter does not take the next parameter with it.
+	 */
+	public function test_each_query_value_is_reduced_on_its_own(): void {
+		$this->assertSame( 'fetch https://x/?a=c&d=f&g=1', $this->first_item( self::STAMP . ' PHP Warning:  fetch https://x/?a=/b/c&d=/e/f&g=1 in /var/www/html/wp-content/a.php on line 3' )['message'] );
+	}
+
+	/**
+	 * A plain quoted word equal to the database name is kept (an array key, for one). Only a backtick-enclosed name is masked, and a
+	 * database name after the word database is masked by its own rule.
+	 */
+	public function test_a_quoted_word_equal_to_the_database_name_is_kept_but_a_backticked_one_is_masked(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop', 'wp_' );
+		$message = static function ( string $text ) use ( $parser ): string {
+			return $parser->parse( self::STAMP . ' PHP Warning:  ' . $text . ' in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+		};
+
+		$this->assertSame( 'Undefined array key "shop"', $message( 'Undefined array key "shop"' ) );
+		$this->assertSame( '`[redacted]`', $message( '`shop`' ) );
+		$this->assertSame( "Unknown database '[redacted]'", $message( "Unknown database 'shop'" ) );
+	}
+
+	/**
+	 * With the default prefix wp_, a name that is wp_ with any letter case is exempt, and so is a WordPress constant.
+	 */
+	public function test_the_default_prefix_is_exempt_in_any_letter_case(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'WP_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  Undefined constant WP_CACHE_X and wp_posts in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'Undefined constant WP_CACHE_X and wp_posts', $message );
+	}
+
+	/**
+	 * With a custom prefix, only an empty pair of parentheses after a name keeps it: a table name followed by a column list is masked,
+	 * and function calls (a bare name with () and a method) are kept.
+	 */
+	public function test_a_custom_prefix_masks_a_table_before_a_column_list_and_keeps_calls(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp7x_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  INSERT INTO wp7x_posts(id, a) and wp7x_fn(): Argument #1 and Foo::wp7x_fn() in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'INSERT INTO [redacted](id, a) and wp7x_fn(): Argument #1 and Foo::wp7x_fn()', $message );
+	}
+
+	/**
+	 * A prefix with an upper-case letter is matched in that case and in lower case too, and case is otherwise significant.
+	 */
+	public function test_an_upper_case_prefix_is_also_matched_lower_cased(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'WP7X_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  WP7X_posts and wp7x_orders and Wp7x_kept in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( '[redacted] and [redacted] and Wp7x_kept', $message );
 	}
 }

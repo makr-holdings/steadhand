@@ -417,8 +417,11 @@ final class UploadMediaTest extends PostWriteTestCase {
 	 */
 	public function test_a_payload_of_exactly_five_megabytes_passes_the_size_rule(): void {
 		$this->act_as_agent( array( 'steadhand_media' => true ) );
-		$png    = $this->encode_image( 'png' );
-		$padded = $png . str_repeat( "\0", UploadMedia::MAX_BYTES - strlen( $png ) );
+		$png = $this->encode_image( 'png' );
+
+		// Padding goes in a tEXt chunk, so the container stays whole: bytes after IEND are refused.
+		$padded = $this->png_with_chunk( $png, 'tEXt', 'Comment' . "\0" . str_repeat( 'a', UploadMedia::MAX_BYTES - strlen( $png ) - 12 - 8 ) );
+		$this->assertSame( UploadMedia::MAX_BYTES, strlen( $padded ) );
 
 		$this->assertTrue( ( new UploadMedia() )->validate_input( $this->args( $padded, 'edge.png' ) ) );
 	}
@@ -636,13 +639,15 @@ final class UploadMediaTest extends PostWriteTestCase {
 	 */
 	public function test_a_jpeg_with_more_than_fifty_scans_is_refused(): void {
 		$this->act_as_agent( array( 'steadhand_media' => true ) );
-		$jpeg     = $this->encode_image( 'jpeg' );
-		$have     = substr_count( $jpeg, "\xFF\xDA" );
-		$fifty    = $jpeg . str_repeat( "\xFF\xDA", 50 - $have );
-		$fiftyone = $jpeg . str_repeat( "\xFF\xDA", 51 - $have );
+		$jpeg = $this->encode_image( 'jpeg' );
+		$have = substr_count( $jpeg, "\xFF\xDA" );
+
+		// The extra scan markers go before the end marker, so the file has no bytes after its end.
+		$fifty    = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\xDA", 50 - $have ) . "\xFF\xD9";
+		$fiftyone = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\xDA", 51 - $have ) . "\xFF\xD9";
 
 		$this->assertSame( 50, substr_count( $fifty, "\xFF\xDA" ) );
-		$this->assertTrue( ( new UploadMedia() )->validate_input( $this->args( $fifty, 'fifty.jpg' ) ), 'Exactly 50 scans is accepted.' );
+		$this->assertFalse( \Steadhand\Abilities\ImageFormat::jpeg_has_too_many_scans( $fifty ), 'Exactly 50 scans is within the count.' );
 
 		$result = $this->refused( $this->args( $fiftyone, 'fiftyone.jpg' ), 'steadhand_invalid_input' );
 		$this->assertStringContainsString( '50 scans', $result->get_error_message() );
@@ -659,6 +664,65 @@ final class UploadMediaTest extends PostWriteTestCase {
 		$this->refused( $this->args( substr( $png, 0, -12 ), 'cut.png' ), 'steadhand_invalid_input' );
 		$this->refused( $this->args( substr( $png, 0, 33 ) . pack( 'N', 0x80000000 ) . "IENDx\0\0\0\0", 'huge.png' ), 'steadhand_invalid_input' );
 		$this->refused( $this->args( substr( $png, 0, 33 ) . pack( 'N', 0xFFFFFFFF ) . "acTLx\0\0\0\0", 'huger.png' ), 'steadhand_invalid_input' );
+	}
+
+	/**
+	 * Bytes after a PNG's IEND, and after a JPEG's end marker, are refused as a malformed container, with nothing stored. A PNG with
+	 * text chunks, which the rule keeps, is still stored.
+	 */
+	public function test_bytes_after_the_end_of_a_png_or_jpeg_are_refused_and_a_png_with_text_is_stored(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$png  = $this->encode_image( 'png' );
+		$jpeg = $this->encode_image( 'jpeg' );
+
+		$this->refused( $this->args( $png . "\x00trailing", 'trail.png' ), 'steadhand_invalid_input' );
+		$this->refused( $this->args( $jpeg . 'trailing', 'trail.jpg' ), 'steadhand_invalid_input' );
+
+		$texted = $this->png_with_chunk( $png, 'tEXt', "Comment\0hello" );
+		$this->assertIsArray( $this->upload( $this->args( $texted, 'texted.png' ) ) );
+	}
+
+	/**
+	 * Ordinary files that have ancillary chunks (macOS iDOT, Photoshop caBX) are stored. An unknown critical chunk, a PNG chunk with a
+	 * bad checksum, data after a PNG or JPEG, and a JPEG with no end marker are each refused with their own text, and nothing is stored.
+	 */
+	public function test_ancillary_chunks_are_stored_and_each_container_fault_has_its_own_text(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$png  = $this->encode_image( 'png' );
+		$jpeg = $this->encode_image( 'jpeg' );
+
+		foreach ( array( 'iDOT', 'caBX' ) as $type ) {
+			$this->assertIsArray( $this->upload( $this->args( $this->png_with_chunk( $png, $type, 'data' ), "$type.png" ) ), $type );
+		}
+
+		$critical = $this->refused( $this->args( $this->png_with_chunk( $png, 'ABCD', 'x' ), 'critical.png' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'critical chunk', $critical->get_error_message() );
+
+		// The last byte is in IEND's CRC, so the dimensions are still read and only the checksum fails.
+		$checksum = $this->refused( $this->args( substr( $png, 0, -1 ) . chr( ord( $png[-1] ) ^ 1 ), 'checksum.png' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'checksum', $checksum->get_error_message() );
+
+		$trailing = $this->refused( $this->args( $png . 'x', 'trailing.png' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'data after the end of the picture', $trailing->get_error_message() );
+
+		$no_end = $this->refused( $this->args( substr( $jpeg, 0, -2 ), 'no-end.jpg' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'no end marker', $no_end->get_error_message() );
+	}
+
+	/**
+	 * A JPEG whose walk reaches its marker limit is refused as too complex, with its own text and not "no end marker", and nothing is
+	 * stored. A JPEG followed by carriage returns and line feeds is padding, and is stored.
+	 */
+	public function test_a_jpeg_over_the_marker_limit_is_refused_with_its_own_text_and_crlf_padding_is_stored(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$jpeg  = $this->encode_image( 'jpeg' );
+		$flood = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\x01", 4100 ) . "\xFF\xD9";
+
+		$refused = $this->refused( $this->args( $flood, 'flood.jpg' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'too complex', $refused->get_error_message() );
+		$this->assertStringNotContainsString( 'no end marker', $refused->get_error_message() );
+
+		$this->assertIsArray( $this->upload( $this->args( $jpeg . "\r\n", 'padded.jpg' ) ) );
 	}
 
 	/**
@@ -1358,5 +1422,21 @@ final class UploadMediaTest extends PostWriteTestCase {
 			$result->get_error_message(),
 			'The daily upload cap is the rule that refused.'
 		);
+	}
+
+	/**
+	 * A container state that the refusal helpers do not know is refused, never accepted. Only the still PNG and the whole JPEG are
+	 * accepted, and every refusal has its own text.
+	 */
+	public function test_an_unknown_container_state_is_refused_and_only_the_accepted_states_pass(): void {
+		$png  = new \ReflectionMethod( UploadMedia::class, 'png_container_refusal' );
+		$jpeg = new \ReflectionMethod( UploadMedia::class, 'jpeg_container_refusal' );
+		$png->setAccessible( true );
+		$jpeg->setAccessible( true );
+
+		$this->assertNotNull( $png->invoke( null, 'made_up_state' ) );
+		$this->assertNotNull( $jpeg->invoke( null, 'made_up_state' ) );
+		$this->assertNull( $png->invoke( null, \Steadhand\Abilities\ImageFormat::STILL ) );
+		$this->assertNull( $jpeg->invoke( null, \Steadhand\Abilities\ImageFormat::JPEG_OK ) );
 	}
 }
