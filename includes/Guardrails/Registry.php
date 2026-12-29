@@ -27,10 +27,20 @@ final class Registry {
 	private array $rules = array();
 
 	/**
+	 * Whether a rule threw while add() read it. Set for the rest of the request; read by the Engine only.
+	 *
+	 * @var bool
+	 */
+	private bool $failed = false;
+
+	/**
 	 * Adds a rule.
 	 *
 	 * Returns false, and adds nothing, when the rule's ID is malformed, starts with steadhand/ (reserved for built-in
-	 * rules), is already used, or cannot be read. Never throws.
+	 * rules), or is already used. Those rules are not added, and the calls still run. Never throws.
+	 *
+	 * A rule whose id() throws is not added either, and add() returns false. That throw is a failure of the registration:
+	 * the engine then refuses every agent write in the request, as it does for a listener that throws.
 	 *
 	 * @param Rule $rule The rule.
 	 * @return bool True if the rule was added.
@@ -39,6 +49,8 @@ final class Registry {
 		try {
 			$id = $rule->id();
 		} catch ( \Throwable ) {
+			$this->failed = true;
+
 			return false;
 		}
 
@@ -47,7 +59,14 @@ final class Registry {
 		}
 
 		foreach ( $this->rules as $existing ) {
-			if ( $this->id_of( $existing ) === $id ) {
+			$existing_id = $this->id_of( $existing );
+
+			// A rule already accepted whose ID cannot be read now: the duplicate check cannot be made, so the rule is not added.
+			if ( null === $existing_id ) {
+				return false;
+			}
+
+			if ( $existing_id === $id ) {
 				return false;
 			}
 		}
@@ -67,16 +86,28 @@ final class Registry {
 	}
 
 	/**
-	 * The ID of a rule that is already in the list.
+	 * Whether a rule threw while add() read it, in this request. Read by the Engine. Not for add-ons.
+	 *
+	 * @internal
+	 * @return bool
+	 */
+	public function failed_to_add(): bool {
+		return $this->failed;
+	}
+
+	/**
+	 * The ID of a rule that is already in the list, or null if it cannot be read now (which is a failure, as for add()).
 	 *
 	 * @param Rule $rule A rule that was accepted by add().
-	 * @return string
+	 * @return string|null
 	 */
-	private function id_of( Rule $rule ): string {
+	private function id_of( Rule $rule ): ?string {
 		try {
 			return $rule->id();
 		} catch ( \Throwable ) {
-			return '';
+			$this->failed = true;
+
+			return null;
 		}
 	}
 }

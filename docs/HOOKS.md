@@ -323,9 +323,12 @@ Lets a plugin add guardrail rules to the write path. Steadhand runs it once per 
 - **Since:** 0.2.0.
 - **Type:** action.
 - **Parameter:** `$registry` (`Steadhand\Guardrails\Registry`). Call `$registry->add( $rule )` for each rule. The rule interface and `Registry::add()` are described in the [Guardrail API](#guardrail-api) section.
-- **When it runs:** only for a write that reaches the guardrail step. It does not run for reads, for calls refused at the permission check, at boot, or when the Guardrails screen is shown. It runs at most once per request, so a listener must be attached before the first write, for example on `init`. A listener attached later in the same request is not called.
+- **When it runs:** only for a write that reaches the guardrail step. It does not run for reads, for calls refused at the permission check, at boot, or when the Guardrails screen is shown. It runs at most once per request, so a listener must be attached before the first write, for example on `init`. A listener attached later in the same request is not called. The administrator's Undo does not run the guardrail engine at all (see [docs/SPEC.md](SPEC.md) §7, Administrator undo), so none of these rules apply to it.
 - **Order:** rules run in the order they were added, after the built-in rules that run first and before the built-in rules that run last. See [Rules of engagement](#rules-of-engagement).
-- **If a listener throws:** the exception is caught. The rules added before the throw still apply, and the listeners on this action after the one that threw do not run for that request. The built-in rules are not affected, so a listener cannot turn them off.
+- **If a listener throws:** the exception is caught, and every agent write in that request is refused, including any later one. The refusal comes before any rule runs, so the rules added before the throw do not apply either. The refusal is a blocked write with the text "A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site's plugins.", logged as `blocked` with the note `steadhand/guardrail-registration: blocked`. The exception's message and class are never returned or logged, so Steadhand cannot say which listener threw. To find it, deactivate guardrail add-ons one at a time, or ask the add-on's author to catch and log the exception in the listener. The listeners after the one that threw do not run for that request. Reads are not affected. Add-on authors: if a failure in your listener should not stop writes, catch your own exceptions inside the listener.
+- **A call made from inside a listener:** an agent write made while this action is running is refused, whether or not any listener throws. It is refused with "A guardrail add-on made this call while the guardrails were loading, so it was refused.", and logged as `blocked` with the same note. Do not make a Steadhand write from inside a listener.
+- **A rule that cannot be added:** `Registry::add()` returns `false` for a rule whose `id()` throws, and that counts as a failed registration, as for a listener that throws: every agent write in the request is refused. For the other `false` cases (a malformed or reserved ID, or a duplicate ID) the rule is not added and the writes go on. See [`Registry`](#registry).
+- **Changed in the next release after 0.5.11:** before, a throw was ignored, the rules added before it still applied, and writes went on with fewer third-party rules. Now a throw refuses every agent write in the request, as described above. A rule whose `id()` throws while it is added refuses every agent write in the request in the same way. A write made from inside a listener is refused on its own; the other writes in the request go on. Listeners that do not throw, add no rule whose `id()` throws, and make no Steadhand write from inside themselves are not affected.
 - **What it does not do:** it cannot remove or reorder a built-in rule, and it cannot change a call. A rule changes a call only through its `Result`.
 - **Trust:** listeners are trusted code and run inside the agent's request. See [Hooks other code can use](#hooks-other-code-can-use-around-steadhands-abilities).
 
@@ -607,12 +610,13 @@ Each note is cut at 300 bytes, including the rule's ID and `: ` in front of it, 
 
 `add( Rule $rule ): bool` adds a rule and returns `true`. It returns `false`, and adds nothing, when:
 
-- `id()` throws;
 - the ID does not match the form described under [`Rule`](#rule);
 - the ID starts with `steadhand/`;
 - another rule already has that ID.
 
-It does not throw for these cases. Rules run in the order they were added.
+For these three cases the rule is not added, the writes go on with the rules that were added, and the call does not fail. Nothing is reported to the add-on.
+
+`add()` never throws when it is given a `Rule`. If `id()` throws, or returns a value that PHP cannot convert to a string (a `TypeError`), `add()` returns `false` and does not add the rule, but that is a failed registration, not one of the cases above: every agent write in the request is refused, as for a listener that throws (see [`steadhand_register_guardrails`](#steadhand_register_guardrails)). The same applies if the ID of a rule added earlier cannot be read again during the duplicate check. Rules run in the order they were added.
 
 ### Rules of engagement
 
@@ -629,6 +633,7 @@ These rules apply to every write. The order is fixed:
 - A fix passes the new input through the same checks as the original call: the schema, the ability's own input rule, and the object check. If any of them fails, the call is blocked with "A guardrail changed this call into one that is not allowed, so it was refused." A fix that changes `object_type` or `object_id` is blocked with "A guardrail changed which object this call is about, so it was refused." Otherwise the call continues with the new input, and the rules after it see that input.
 - The built-in rules that run last always judge the final input, after every fix.
 - A rule that throws, or that returns anything other than a `Result`, blocks the call with "A guardrail could not check this call, so it was refused."
+- If the third-party rules fail to register (a listener throws, or a rule's `id()` throws while it is added), every agent write in the request is refused before any rule runs. A write that an add-on makes while the action runs is refused too, on its own: the other writes in the request go on. See [`steadhand_register_guardrails`](#steadhand_register_guardrails).
 - The block note is always recorded, even when the list of notes is full.
 - Rules run only on the write path. Reads and calls refused before the guardrail step never reach them.
 

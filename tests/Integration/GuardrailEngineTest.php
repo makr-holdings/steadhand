@@ -273,7 +273,7 @@ final class GuardrailEngineTest extends TestCase {
 		$this->assertSame( array( 'steadhand/wrong-type: blocked' ), $verdict->notes );
 	}
 
-	public function test_a_listener_that_throws_keeps_the_rules_added_before_it(): void {
+	public function test_a_listener_that_throws_refuses_every_call_before_any_rule_runs(): void {
 		$ran = false;
 		add_action(
 			'steadhand_register_guardrails',
@@ -301,8 +301,90 @@ final class GuardrailEngineTest extends TestCase {
 
 		$verdict = $engine->evaluate( $this->context(), $this->accepting() );
 
-		$this->assertFalse( $verdict->blocked, 'A listener that throws does not break evaluation.' );
-		$this->assertTrue( $ran, 'The rule added before the throw still runs.' );
+		$this->assertTrue( $verdict->blocked, 'A listener that throws refuses the call (fail closed).' );
+		$this->assertSame(
+			"A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site's plugins.",
+			$verdict->message
+		);
+		$this->assertSame( array( 'steadhand/guardrail-registration: blocked' ), $verdict->notes );
+		$this->assertFalse( $ran, 'No rule runs once the registration has failed, not even one added before the throw.' );
+	}
+
+	public function test_a_call_made_from_inside_the_registration_is_refused_and_the_outer_call_is_not(): void {
+		$engine = new Engine( array(), array() );
+		$order  = array();
+		$inner  = null;
+
+		$listener = function () use ( $engine, &$inner ): void {
+			$inner = $engine->evaluate( $this->context(), $this->accepting() );
+		};
+
+		$rule_before = static function ( Registry $registry ) use ( &$order ): void {
+			$registry->add(
+				new FakeRule(
+					'vendor/before',
+					static function () use ( &$order ): Result {
+						$order[] = 'before';
+						return Result::allow();
+					}
+				)
+			);
+		};
+
+		$rule_after = static function ( Registry $registry ) use ( &$order ): void {
+			$registry->add(
+				new FakeRule(
+					'vendor/after',
+					static function () use ( &$order ): Result {
+						$order[] = 'after';
+						return Result::allow();
+					}
+				)
+			);
+		};
+		add_action( 'steadhand_register_guardrails', $rule_before, 10 );
+		add_action( 'steadhand_register_guardrails', $listener, 20 );
+		add_action( 'steadhand_register_guardrails', $rule_after, 30 );
+
+		$outer = $engine->evaluate( $this->context(), $this->accepting() );
+
+		remove_action( 'steadhand_register_guardrails', $rule_before, 10 );
+		remove_action( 'steadhand_register_guardrails', $listener, 20 );
+		remove_action( 'steadhand_register_guardrails', $rule_after, 30 );
+
+		$this->assertInstanceOf( Verdict::class, $inner );
+		$this->assertTrue( $inner->blocked, 'A write made while the third-party rules are being added is refused.' );
+		$this->assertSame( 'A guardrail add-on made this call while the guardrails were loading, so it was refused.', $inner->message );
+		$this->assertSame( array( 'steadhand/guardrail-registration: blocked' ), $inner->notes );
+		$this->assertFalse( $outer->blocked, 'The outer call runs once the listeners have returned normally.' );
+		$this->assertSame( array( 'before', 'after' ), $order, 'Rules added before and after the nested call both run for the outer call, in order.' );
+	}
+
+	public function test_a_nested_refusal_followed_by_a_throw_refuses_every_later_call(): void {
+		$engine = new Engine( array(), array() );
+		$inner  = null;
+
+		$nested = function () use ( $engine, &$inner ): void {
+			$inner = $engine->evaluate( $this->context(), $this->accepting() );
+		};
+
+		$thrower = static function (): void {
+			throw new \RuntimeException( 'Listener failed.' );
+		};
+		add_action( 'steadhand_register_guardrails', $nested, 10 );
+		add_action( 'steadhand_register_guardrails', $thrower, 20 );
+
+		$outer = $engine->evaluate( $this->context(), $this->accepting() );
+		$later = $engine->evaluate( $this->context(), $this->accepting() );
+
+		remove_action( 'steadhand_register_guardrails', $nested, 10 );
+		remove_action( 'steadhand_register_guardrails', $thrower, 20 );
+
+		$this->assertSame( 'A guardrail add-on made this call while the guardrails were loading, so it was refused.', $inner->message );
+		$this->assertTrue( $outer->blocked );
+		$this->assertSame( "A guardrail add-on failed to load, so this call was refused. Ask the site owner to check the site's plugins.", $outer->message );
+		$this->assertTrue( $later->blocked, 'Every later call is refused too.' );
+		$this->assertSame( $outer->message, $later->message );
 	}
 
 	public function test_third_party_rules_are_collected_once(): void {
