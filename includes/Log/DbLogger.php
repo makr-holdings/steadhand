@@ -45,6 +45,17 @@ final class DbLogger implements Logger {
 	/** Refused calls per user per minute that are stored. One marker row follows, then nothing more is stored. */
 	public const REFUSALS_PER_MINUTE = 60;
 
+	/**
+	 * Refused calls per user in a rolling 24 hours that are stored, per-minute marker rows included. The daily marker row comes after
+	 * them, so it is one row beyond this count. From this count on, a refused call is not
+	 * stored at all: it is counted in the day's marker row (see count_dropped_refusal()). Only the daily cap counts; a call dropped by
+	 * the per-minute limit is not counted.
+	 */
+	public const REFUSALS_PER_DAY = 1000;
+
+	/** Newest daily-marker candidates read when a refused call is counted past the daily cap. See count_dropped_refusal(). */
+	private const MARKER_CANDIDATES = 5;
+
 	/** Days an entry is kept, unless the steadhand_log_retention_days filter says otherwise. */
 	public const RETENTION_DAYS = 30;
 
@@ -98,14 +109,23 @@ final class DbLogger implements Logger {
 	private int $prune_max_batches;
 
 	/**
-	 * Constructor. The defaults are the production values; tests pass small numbers to reach the budget.
+	 * Refused calls per user per rolling day that are stored before the daily cap applies.
+	 *
+	 * @var int
+	 */
+	private int $refusals_per_day;
+
+	/**
+	 * Constructor. The defaults are the production values; tests pass small numbers to reach the budget and the daily cap.
 	 *
 	 * @param int $prune_batch       Rows one delete statement removes, at least 1.
 	 * @param int $prune_max_batches Delete statements one prune pass may run, at least 1.
+	 * @param int $refusals_per_day  Refused calls per user per rolling day that are stored, at least 1.
 	 */
-	public function __construct( int $prune_batch = self::PRUNE_BATCH, int $prune_max_batches = self::PRUNE_MAX_BATCHES ) {
+	public function __construct( int $prune_batch = self::PRUNE_BATCH, int $prune_max_batches = self::PRUNE_MAX_BATCHES, int $refusals_per_day = self::REFUSALS_PER_DAY ) {
 		$this->prune_batch       = max( 1, $prune_batch );
 		$this->prune_max_batches = max( 1, $prune_max_batches );
+		$this->refusals_per_day  = max( 1, $refusals_per_day );
 	}
 
 	/**
@@ -138,17 +158,22 @@ final class DbLogger implements Logger {
 
 		// Only refusals are throttled. An error is written after execute() ran, so it is always stored.
 		if ( Entry::RESULT_BLOCKED === $entry->result ) {
-			$recent = $this->recent_refusals( $entry->user_id );
+			$counts = $this->refusal_counts( $entry->user_id );
 
 			// A count that cannot be read (null) throttles nothing: the entry is stored below, so no refusal is lost.
-			if ( null !== $recent ) {
-				// Past the limit, nothing more is stored. True means the entry was handled, not that a row was written.
-				if ( $recent > self::REFUSALS_PER_MINUTE ) {
+			if ( null !== $counts ) {
+				// At the daily cap the refusal is not stored at all. It is counted in the day's marker row, and true means it was counted.
+				if ( $counts['day'] >= $this->refusals_per_day ) {
+					return $this->count_dropped_refusal( $entry );
+				}
+
+				// Past the per-minute limit, nothing more is stored. True means the entry was handled, not that a row was written.
+				if ( $counts['minute'] > self::REFUSALS_PER_MINUTE ) {
 					return true;
 				}
 
-				// At the limit, one marker row says that later refusals are not being logged.
-				if ( self::REFUSALS_PER_MINUTE === $recent ) {
+				// At the per-minute limit, one marker row says that later refusals are not being logged.
+				if ( self::REFUSALS_PER_MINUTE === $counts['minute'] ) {
 					$marker = new Entry(
 						$entry->user_id,
 						$entry->agent_label,
@@ -500,11 +525,23 @@ final class DbLogger implements Logger {
 	 * @return int|null
 	 */
 	private static function single_total( ?array $rows ): ?int {
-		if ( null === $rows || 1 !== count( $rows ) || ! array_key_exists( 'total', $rows[0] ) ) {
+		return self::count_column( $rows, 'total' );
+	}
+
+	/**
+	 * The count in one column of a checked read of one aggregate statement. Null unless the read has exactly one row and the column is a
+	 * string or int of digits only.
+	 *
+	 * @param array<int, array<string, mixed>>|null $rows   The rows from CheckedRead::rows(), or null when the read failed.
+	 * @param string                                $column The column that holds the count.
+	 * @return int|null
+	 */
+	private static function count_column( ?array $rows, string $column ): ?int {
+		if ( null === $rows || 1 !== count( $rows ) || ! array_key_exists( $column, $rows[0] ) ) {
 			return null;
 		}
 
-		$total = $rows[0]['total'];
+		$total = $rows[0][ $column ];
 		if ( is_int( $total ) ) {
 			$total = (string) $total;
 		}
@@ -739,26 +776,142 @@ final class DbLogger implements Logger {
 	}
 
 	/**
-	 * How many refused calls this user made in the last minute. Errors are not refusals, so they are not counted.
+	 * How many refused calls this user has in the last 24 hours (the daily cap) and in the last minute (the per-minute throttle).
+	 * Both counts include the marker rows and read only `blocked` rows; errors and successes are not counted. One statement reads both.
 	 *
-	 * Returns null when the count cannot be read. The caller then stores the refusal as usual, with no marker row, so an
-	 * unreadable count never makes a refusal disappear from the log.
+	 * Returns null when the read fails or a count is not a whole number. The caller then stores the refusal as usual, with no marker row, so
+	 * an unreadable count never makes a refusal disappear from the log.
 	 *
 	 * @param int $user_id Agent user ID.
-	 * @return int|null
+	 * @return array{day: int, minute: int}|null
 	 */
-	private function recent_refusals( int $user_id ): ?int {
+	private function refusal_counts( int $user_id ): ?array {
 		global $wpdb;
 
+		$now   = time();
 		$table = Schema::table();
-		$since = gmdate( 'Y-m-d H:i:s', time() - MINUTE_IN_SECONDS );
-		$sql   = "SELECT /* steadhand:log_refusals */ COUNT(*) AS total FROM {$table} WHERE user_id = %d AND result = %s AND created_at >= %s"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
+		$sql   = "SELECT /* steadhand:log_refusals */ COUNT(*) AS day_total, COUNT(CASE WHEN created_at >= %s THEN 1 END) AS minute_total FROM {$table} WHERE user_id = %d AND result = %s AND created_at >= %s"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is fixed; every value is bound by prepare().
 
-		return self::single_total(
-			CheckedRead::rows(
-				$wpdb->prepare( $sql, max( 0, $user_id ), Entry::RESULT_BLOCKED, $since ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
-			)
+		$rows = CheckedRead::rows(
+			$wpdb->prepare( $sql, gmdate( 'Y-m-d H:i:s', $now - MINUTE_IN_SECONDS ), max( 0, $user_id ), Entry::RESULT_BLOCKED, gmdate( 'Y-m-d H:i:s', $now - DAY_IN_SECONDS ) ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 		);
+
+		$day    = self::count_column( $rows, 'day_total' );
+		$minute = self::count_column( $rows, 'minute_total' );
+		if ( null === $day || null === $minute ) {
+			return null;
+		}
+
+		return array(
+			'day'    => $day,
+			'minute' => $minute,
+		);
+	}
+
+	/**
+	 * Counts a refused call that the daily cap drops. The call is not stored, and its input is not built or redacted.
+	 *
+	 * The count lives in one daily marker row per user: a refusal (`blocked`) with the daily message and an input of exactly {"dropped":N}.
+	 * Three statements. The window count and the candidate read each read the user's rows in the window; the UPDATE touches one row, by ID:
+	 *   1. a checked SELECT of the user's newest candidates in the last 24 hours (MARKER_CANDIDATES), by created_at then id, newest first;
+	 *   2. the first candidate that passes the PHP check (below) gets one more dropped call in one UPDATE, whose arithmetic is in SQL and is
+	 *      guarded by id, user, result, message and the input shape;
+	 *   3. when no candidate is confirmed, or the UPDATE changes no row, this call is the first one dropped in the window: it stores a marker
+	 *      with the count 1. So the first refusal past the cap is counted, not stored.
+	 *
+	 * The guard is the exact message AND the input shape, both checked in PHP. The SQL comparisons are only prefilters: the column's
+	 * collation ignores trailing spaces, so a refusal whose message is the daily sentence padded with spaces compares equal in SQL. An agent
+	 * can store such a row (a 2,000-byte cut can leave the padding), and PHP rejects it, because it compares the stored message byte for
+	 * byte, and the input against an anchored pattern. No refusal can store the daily sentence exactly: a refusal's message is a fixed text,
+	 * or a core validation message that ends in fixed words. A candidate that fails the check is passed over.
+	 *
+	 * Limit: only the MARKER_CANDIDATES newest candidates are read. Newer rows that pass the SQL prefilters (the daily message under the
+	 * collation, and the input shape) can hide the real marker, if there are that many. No agent call is known to produce such a row,
+	 * because it needs the exact input shape as well as a padded message. Even then the real marker is not seen and one new marker is
+	 * inserted; the next call finds that newer marker, so the number of markers stays bounded. The old one keeps its count.
+	 * A failed candidate read returns false and nothing is stored: the call is neither counted nor logged.
+	 *
+	 * Two requests that both find no marker can each insert one. The newer one then takes the counts; the older keeps its count.
+	 * The UPDATE uses only functions that MySQL 5.7+ and MariaDB both have (no JSON function).
+	 *
+	 * @param Entry $entry The refused call that the cap drops.
+	 * @return bool True when the call was counted, false when the count could not be written or read.
+	 */
+	private function count_dropped_refusal( Entry $entry ): bool {
+		global $wpdb;
+
+		$table   = Schema::table();
+		$user_id = max( 0, $entry->user_id );
+		$since   = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
+		$message = self::daily_message();
+
+		// The input's digits start at character 12, after {"dropped":. Every value is bound by prepare(); the table name is fixed.
+		$find = "SELECT /* steadhand:log_marker_read */ id, message, input FROM {$table} WHERE user_id = %d AND result = %s AND message = %s AND created_at >= %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$' ORDER BY created_at DESC, id DESC LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+		$rows = CheckedRead::rows(
+			$wpdb->prepare( $find, $user_id, Entry::RESULT_BLOCKED, $message, $since, self::MARKER_CANDIDATES ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
+		);
+		if ( null === $rows ) {
+			return false;
+		}
+
+		$update = "UPDATE /* steadhand:log_dropped */ {$table} SET input = CONCAT('{\"dropped\":', CAST(CAST(SUBSTRING(input, 12, CHAR_LENGTH(input) - 12) AS UNSIGNED) + 1 AS CHAR), '}') WHERE id = %d AND user_id = %d AND result = %s AND message = %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$'"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+
+		foreach ( $rows as $row ) {
+			$id    = (string) ( $row['id'] ?? '' );
+			$text  = $row['message'] ?? null;
+			$input = $row['input'] ?? null;
+
+			// The exact message, byte for byte, and the exact shape. Anything else is a decoy and is passed over.
+			if ( 1 !== preg_match( '/\A[1-9][0-9]*\z/', $id ) || $text !== $message || ! is_string( $input ) || 1 !== preg_match( '/\A\{"dropped":[0-9]+\}\z/', $input ) ) {
+				continue;
+			}
+
+			$changed = $this->quietly(
+				static fn(): mixed => $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One conditional update of one change-log row; the statement is prepared below.
+					$wpdb->prepare( $update, (int) $id, $user_id, Entry::RESULT_BLOCKED, $message ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
+				)
+			);
+
+			if ( false === $changed ) {
+				return false;
+			}
+			if ( 1 === (int) $changed ) {
+				return true;
+			}
+
+			// The confirmed row changed nothing (it went away between the two statements): the marker is started again below.
+			break;
+		}
+
+		$marker = new Entry(
+			$entry->user_id,
+			$entry->agent_label,
+			$entry->ability,
+			Entry::RESULT_BLOCKED,
+			self::daily_text()
+		);
+
+		return $this->store( $marker, '{"dropped":1}' );
+	}
+
+	/**
+	 * The text of the daily marker row, as the translators see it.
+	 *
+	 * @return string
+	 */
+	private static function daily_text(): string {
+		/* translators: Message stored in the change log for a user past the daily limit of logged refused calls. Further refused calls are counted, not logged. */
+		return __( 'This user reached the daily limit of logged refused calls. Further refused calls are counted here and not logged.', 'steadhand' );
+	}
+
+	/**
+	 * The daily message as it is stored: redacted and capped the way row() stores every message. The UPDATE in count_dropped_refusal()
+	 * compares against this value, so the two must stay the same.
+	 *
+	 * @return string
+	 */
+	private static function daily_message(): string {
+		return PostReader::cut_utf8( Redactor::text( self::daily_text() ), self::MAX_MESSAGE_BYTES );
 	}
 
 	/**
