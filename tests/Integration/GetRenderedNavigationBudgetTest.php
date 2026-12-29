@@ -459,4 +459,226 @@ final class GetRenderedNavigationBudgetTest extends ReadToolTestCase {
 		$this->assertStringNotContainsString( 'NO-MENU-CHILD-MARK', $html, 'A child of a navigation block with no menu prints nothing.' );
 		$this->assertStringContainsString( 'READABLE-MARK', $html, 'A readable navigation block prints.' );
 	}
+
+	/**
+	 * A navigation block that pre_render_block admits leaves no flag set after its callback runs. Otherwise the next navigation
+	 * block rendered directly, with no pre_render_block call, would be taken as admitted and would not count.
+	 */
+	public function test_a_flat_navigation_block_does_not_leave_the_next_direct_render_uncounted(): void {
+		$this->register_direct_container();
+
+		$html = $this->rendered(
+			$this->ref_nav( $this->menu( 'PENDING-TOP-MARK' ) )
+			. '<!-- wp:' . self::TEST_CONTAINER . ' -->' . "\n"
+			. $this->repeat( 12, fn( int $i ): string => $this->inner_nav( sprintf( 'DIRECT-%02d', $i ) ) )
+			. '<!-- /wp:' . self::TEST_CONTAINER . ' -->'
+		);
+
+		$this->assertStringContainsString( 'PENDING-TOP-MARK', $html, 'The flat block renders.' );
+		$this->assertStringContainsString( 'DIRECT-09', $html, 'The flat block takes one place, so nine directly rendered blocks fit.' );
+		$this->assertStringNotContainsString( 'DIRECT-10', $html, 'The tenth directly rendered block is past the budget of ten.' );
+	}
+
+	/**
+	 * The skip_inner_blocks flag of each forced type (the loop blocks and core/navigation) is what it was before the render, after
+	 * a successful render and after a nested render: set to the same value, or absent again when it was absent.
+	 */
+	public function test_the_forced_skip_flag_is_restored_after_a_render_and_after_a_nested_render(): void {
+		$names = $this->forced_type_names();
+		$saved = $this->clear_skip_flags( $names );
+
+		try {
+			$before = array_map( fn( string $name ): array => $this->skip_state( $name ), $names );
+
+			$this->rendered( $this->ref_nav( $this->menu( 'SKIP-RESTORE-MARK' ) ) );
+			$this->assertSame( $before, array_map( fn( string $name ): array => $this->skip_state( $name ), $names ), 'After a render.' );
+
+			$this->rendered( $this->nested_ref_nav( $this->menu( 'SKIP-NEST-MARK' ), 3 ) );
+			$this->assertSame( $before, array_map( fn( string $name ): array => $this->skip_state( $name ), $names ), 'After a nested render.' );
+		} finally {
+			$this->put_back_skip_flags( $names, $saved );
+		}
+	}
+
+	/**
+	 * The skip_inner_blocks flag is restored after a render that throws, for each forced type.
+	 */
+	public function test_the_forced_skip_flag_is_restored_after_a_render_that_throws(): void {
+		$names = $this->forced_type_names();
+		$saved = $this->clear_skip_flags( $names );
+
+		try {
+			$before = array_map( fn( string $name ): array => $this->skip_state( $name ), $names );
+			$page   = $this->admin_post(
+				array(
+					'post_type'    => 'page',
+					'post_title'   => 'Throwing render page',
+					'post_content' => $this->ref_nav( $this->menu( 'SKIP-THROW-MARK' ) ),
+				)
+			);
+
+			$throw = static function (): string {
+				throw new \RuntimeException( 'A filter that throws during the render.' );
+			};
+			add_filter( 'the_content', $throw, 0 );
+			try {
+				$result = $this->tool_result( self::TOOL_NAME, array( 'id' => $page ) );
+			} finally {
+				remove_filter( 'the_content', $throw, 0 );
+			}
+
+			$this->assertNotSame( array(), $result, 'The fixture: the call returned.' );
+			$this->assertSame( $before, array_map( fn( string $name ): array => $this->skip_state( $name ), $names ), 'After a render that threw.' );
+		} finally {
+			$this->put_back_skip_flags( $names, $saved );
+		}
+	}
+
+	/**
+	 * A skip_inner_blocks value that was set before the render (false here) comes back as it was set, not as absent.
+	 */
+	public function test_a_preset_skip_inner_blocks_value_comes_back_unchanged(): void {
+		$type = \WP_Block_Type_Registry::get_instance()->get_registered( 'core/navigation' );
+
+		$type->skip_inner_blocks = false; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- The test sets the registry object's own property, then removes it.
+
+		try {
+			$this->rendered( $this->ref_nav( $this->menu( 'PRESET-MARK' ) ) );
+
+			$this->assertSame( array( true, false ), $this->skip_state( 'core/navigation' ), 'A preset false stays false.' );
+		} finally {
+			unset( $type->skip_inner_blocks ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Removes the property the test added.
+		}
+	}
+
+	/**
+	 * A parent that is refused does not refuse a sibling parent that is allowed: each parent's verdict is its own.
+	 */
+	public function test_a_refused_parent_does_not_refuse_an_allowed_sibling_parent(): void {
+		$trashed   = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'trash',
+				'post_title'  => 'Trashed parent',
+			)
+		);
+		$published = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_title'  => 'Published parent',
+			)
+		);
+
+		$html = $this->rendered(
+			'<!-- wp:navigation -->'
+			. $this->submenu( $trashed, 'REFUSED-PARENT-MARK', 'REFUSED-CHILD-MARK' )
+			. $this->submenu( $published, 'ALLOWED-PARENT-MARK', 'ALLOWED-CHILD-MARK' )
+			. '<!-- /wp:navigation -->'
+		);
+
+		$this->assertStringNotContainsString( 'REFUSED-CHILD-MARK', $html, 'The children of a refused parent are absent.' );
+		$this->assertStringContainsString( 'ALLOWED-PARENT-MARK', $html, 'The allowed parent prints.' );
+		$this->assertStringContainsString( 'ALLOWED-CHILD-MARK', $html, 'The children of an allowed parent print, although a refused parent came first.' );
+	}
+
+	/**
+	 * A parent with a post ID costs the same for thirty children as for three hundred: its verdict is judged once, not for each child.
+	 */
+	public function test_a_parent_with_a_post_id_costs_the_same_for_thirty_and_three_hundred_children(): void {
+		$page = $this->admin_post(
+			array(
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+				'post_title'  => 'Submenu parent',
+			)
+		);
+
+		$thirty = $this->statements_of( '<!-- wp:navigation -->' . $this->submenu_with_children( $page, 30 ) . '<!-- /wp:navigation -->' );
+		$three  = $this->statements_of( '<!-- wp:navigation -->' . $this->submenu_with_children( $page, 300 ) . '<!-- /wp:navigation -->' );
+
+		$this->assertSame( $thirty, $three, 'Thirty children and three hundred children of a parent with a post ID cost the same statements.' );
+	}
+
+	/**
+	 * The names of the types whose skip_inner_blocks the plugin forces: core/navigation and the loop blocks that are registered.
+	 *
+	 * @return string[]
+	 */
+	private function forced_type_names(): array {
+		$names = array( 'core/navigation', 'core/post-template', 'core/latest-posts', 'core/term-template', 'core/comment-template' );
+
+		return array_values( array_filter( $names, fn( string $name ): bool => \WP_Block_Type_Registry::get_instance()->is_registered( $name ) ) );
+	}
+
+	/**
+	 * Removes the skip_inner_blocks property of each named type, the state core gives them, so a test starts from it whatever an
+	 * earlier test left. Returns the states to put back with put_back_skip_flags().
+	 *
+	 * @param string[] $names Block type names.
+	 * @return array<int, array{0: bool, 1: mixed}>
+	 */
+	private function clear_skip_flags( array $names ): array {
+		$saved = array_map( fn( string $name ): array => $this->skip_state( $name ), $names );
+		foreach ( $names as $name ) {
+			$type = \WP_Block_Type_Registry::get_instance()->get_registered( $name );
+			unset( $type->skip_inner_blocks ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property, put back by put_back_skip_flags().
+		}
+
+		return $saved;
+	}
+
+	/**
+	 * Puts back the states clear_skip_flags() returned.
+	 *
+	 * @param string[] $names Block type names.
+	 * @param array    $saved What clear_skip_flags() returned.
+	 */
+	private function put_back_skip_flags( array $names, array $saved ): void {
+		foreach ( $names as $i => $name ) {
+			$type = \WP_Block_Type_Registry::get_instance()->get_registered( $name );
+			if ( $saved[ $i ][0] ) {
+				$type->skip_inner_blocks = $saved[ $i ][1]; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property.
+			} else {
+				unset( $type->skip_inner_blocks ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property.
+			}
+		}
+	}
+
+	/**
+	 * Whether a block type has its own skip_inner_blocks property, and its value when it has one.
+	 *
+	 * @param string $name Block type name.
+	 * @return array{0: bool, 1: mixed}
+	 */
+	private function skip_state( string $name ): array {
+		$type = \WP_Block_Type_Registry::get_instance()->get_registered( $name );
+
+		return array( property_exists( $type, 'skip_inner_blocks' ), $type->skip_inner_blocks ?? null );
+	}
+
+	/**
+	 * A navigation-submenu that links to a post, with one child link.
+	 *
+	 * @param int    $post  Post ID the submenu names.
+	 * @param string $label Submenu label.
+	 * @param string $child Child link label.
+	 */
+	private function submenu( int $post, string $label, string $child ): string {
+		return '<!-- wp:navigation-submenu {"id":' . $post . ',"label":"' . $label . '","url":"https://example.org/p","kind":"post-type"} -->'
+			. '<!-- wp:navigation-link {"label":"' . $child . '","url":"https://example.org/c"} /-->'
+			. '<!-- /wp:navigation-submenu -->';
+	}
+
+	/**
+	 * A navigation-submenu that links to a post, with $count child links.
+	 *
+	 * @param int $post  Post ID the submenu names.
+	 * @param int $count Number of child links.
+	 */
+	private function submenu_with_children( int $post, int $count ): string {
+		return '<!-- wp:navigation-submenu {"id":' . $post . ',"label":"PARENT","url":"https://example.org/p","kind":"post-type"} -->'
+			. str_repeat( '<!-- wp:navigation-link {"label":"CHILD","url":"https://example.org/c"} /-->', $count )
+			. '<!-- /wp:navigation-submenu -->';
+	}
 }

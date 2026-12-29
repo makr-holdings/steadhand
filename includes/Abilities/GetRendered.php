@@ -270,8 +270,10 @@ final class GetRendered extends Ability implements RateLimitedRead {
 			return false;
 		}
 
-		// Judged once per enclosing block in this render. omit_block() reads only the block and the synced-pattern memo, and
-		// neither changes within a render, so the verdict is the one omit_block() gives each time.
+		// Judged once per enclosing block object in this render. The memo is sound because the verdict for a block does not depend on
+		// the loop depth or the navigation budget, which are the only render state the callers change. (omit_block() does read posts
+		// and applies allowlist filters, which do not change within one render.) The parent is also judged again, without the memo,
+		// by its own render callback's wrapper and by render_block, so a parent that is omitted never renders its children.
 		if ( ! isset( $verdicts[ $enclosing ] ) ) {
 			$verdicts[ $enclosing ] = self::omit_block( $enclosing->parsed_block, $patterns );
 		}
@@ -1117,11 +1119,10 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 * both, so the bound is this number, not twice it. A navigation block past the budget renders as '' before its menu is read,
 	 * and it costs no statement. A navigation block inside a loop renders as '' without a read and without counting.
 	 *
-	 * Measured with the whole call (the render limit's two statements included), in a warm process: a page of 300 navigation
-	 * blocks that each name one published menu ran 51 statements, the same as ten (main: 919 for the blocks alone, before the
-	 * render limit). A nest of 300 navigation blocks, each with a ref, ran 24 statements, the same as a nest of ten (main: 640
-	 * at depth 300, and the outer block was missing from the output from depth 11). One block with 300 inline children ran 24,
-	 * the same as with 30 (main: 324).
+	 * Measured on the whole call, including the render limit's two statements, in a warm process: a page of 300 navigation blocks
+	 * that each name one published menu ran 51 statements, as ten do (main: 919 for the blocks alone, before the limit). A nest of
+	 * 10, 11, 20 or 300 navigation blocks, each with a ref, ran 24 at every depth (main: 60, 62, 98 and 1,218). One block with 30
+	 * or 300 inline children ran 24 (main: 52 and 322).
 	 */
 	public const MAX_NAVIGATION_BLOCKS_PER_RENDER = 10;
 
