@@ -1423,4 +1423,20 @@ final class UploadMediaTest extends PostWriteTestCase {
 			'The daily upload cap is the rule that refused.'
 		);
 	}
+
+	/**
+	 * A container state that the refusal helpers do not know is refused, never accepted. Only the still PNG and the whole JPEG are
+	 * accepted, and every refusal has its own text.
+	 */
+	public function test_an_unknown_container_state_is_refused_and_only_the_accepted_states_pass(): void {
+		$png  = new \ReflectionMethod( UploadMedia::class, 'png_container_refusal' );
+		$jpeg = new \ReflectionMethod( UploadMedia::class, 'jpeg_container_refusal' );
+		$png->setAccessible( true );
+		$jpeg->setAccessible( true );
+
+		$this->assertNotNull( $png->invoke( null, 'made_up_state' ) );
+		$this->assertNotNull( $jpeg->invoke( null, 'made_up_state' ) );
+		$this->assertNull( $png->invoke( null, \Steadhand\Abilities\ImageFormat::STILL ) );
+		$this->assertNull( $jpeg->invoke( null, \Steadhand\Abilities\ImageFormat::JPEG_OK ) );
+	}
 }

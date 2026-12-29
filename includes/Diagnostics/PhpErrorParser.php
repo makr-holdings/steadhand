@@ -54,7 +54,8 @@ final class PhpErrorParser {
 	 * Absolute paths and URLs, as one alternation. Group 1 matches a URL of any scheme, and reduce_url() handles it. The other
 	 * alternatives are a POSIX path (one or more leading slashes), a Windows drive path and a UNC path.
 	 *
-	 * A path character excludes whitespace, quotes, brackets, the separators and punctuation including = & ? # and the colon.
+	 * A path character excludes whitespace, quotes, brackets, the separators and punctuation including ? # and the colon. An equals sign or
+	 * an ampersand may be part of a name, but an equals sign ends the path when a new path or URL follows it (see EQUALS).
 	 * A directory that is not the last segment may hold spaces, but not a dot, so the words that follow a file name in a message
 	 * ("x.php failed while loading") are not taken into the path. The last segment holds no space. Every run is possessive, so
 	 * each alternative is linear in the text it is given. The caller caps a line at MAX_LINE_BYTES: called directly on a much
@@ -70,12 +71,18 @@ final class PhpErrorParser {
 	/**
 	 * One path character: not whitespace, a quote, a bracket, a separator, or punctuation that ends a path in a message.
 	 */
-	private const PATH_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;?#]';
+	private const PATH_CHAR = '(?:[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;?#=]|' . self::EQUALS . ')';
+
+	/**
+	 * An equals sign inside a path (a directory such as year=2026). It ends the path when a new path or URL starts right after it
+	 * (/x&f=C:\...&a=/b, &f=file:///...), so one path does not run into the next, and parameters in a query stay separate.
+	 */
+	private const EQUALS = '=(?!\\/|[A-Za-z]:[\\\\\\/]|[A-Za-z][A-Za-z0-9+._\\-]{1,15}:\\/\\/)';
 
 	/**
 	 * A path character that is not a dot: the characters of a spaced directory name.
 	 */
-	private const DIR_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;?#.]';
+	private const DIR_CHAR = '(?:[^\\\\/\\s\\x27"<>()\\[\\]{}:|*,;?#.=]|' . self::EQUALS . ')';
 
 	/**
 	 * A directory name with at least one space, and no dot.
@@ -373,11 +380,11 @@ final class PhpErrorParser {
 	private function mask_database_names( string $text ): string {
 		$text = (string) preg_replace( '~\b(table|database|db)\s+(?:\x27[^\x27]*\x27|`[^`]*`|"[^"]*")~i', '$1 \'' . Redactor::MASK . '\'', $text );
 
-		// The configured database name: wholly quoted or in backticks, or followed by a dot and the table prefix (quotes allowed around
-		// the dot). A bare name in a word, such as WordPress.org, is never masked.
+		// The configured database name: wholly in backticks, or followed by a dot and the table prefix (quotes allowed around the dot).
+		// A plain quoted word equal to the name ("shop" in an array key) is kept, and so is a bare name in a word, such as WordPress.org.
 		if ( strlen( $this->db_name ) >= 3 ) {
 			$name = preg_quote( $this->db_name, '~' );
-			$text = (string) preg_replace( '~(?<=[\x27"`])' . $name . '(?=[\x27"`])~i', Redactor::MASK, $text );
+			$text = (string) preg_replace( '~(?<=`)' . $name . '(?=`)~i', Redactor::MASK, $text );
 			if ( '' !== $this->table_prefix ) {
 				$prefix = preg_quote( $this->table_prefix, '~' );
 				$text   = (string) preg_replace( '~(?<![A-Za-z0-9_])' . $name . '(?=[\x27"`]?\.[\x27"`]?' . $prefix . ')~i', Redactor::MASK, $text );
@@ -387,9 +394,10 @@ final class PhpErrorParser {
 		// The table prefix masks any name that starts with it, case-sensitively, when the prefix is at least 3 characters and is not
 		// the WordPress default wp_ (whose names are public, and which would mask WordPress's own function and class names). A name
 		// after $ (a variable) or before ( (a function call) is not a table name, so it is kept.
-		if ( strlen( $this->table_prefix ) >= 3 && 'wp_' !== $this->table_prefix ) {
-			$prefix = preg_quote( $this->table_prefix, '~' );
-			$text   = (string) preg_replace( '~(?<![A-Za-z0-9_$])' . $prefix . '[A-Za-z0-9_]*+(?!\()~', Redactor::MASK, $text );
+		if ( strlen( $this->table_prefix ) >= 3 && 'wp_' !== strtolower( $this->table_prefix ) ) {
+			$forms = array_unique( array( $this->table_prefix, strtolower( $this->table_prefix ) ) );
+			$alts  = implode( '|', array_map( static fn( string $form ): string => preg_quote( $form, '~' ), $forms ) );
+			$text  = (string) preg_replace( '~(?<![A-Za-z0-9_$])(?:' . $alts . ')[A-Za-z0-9_]*+(?!\(\))~', Redactor::MASK, $text );
 		}
 
 		return $text;

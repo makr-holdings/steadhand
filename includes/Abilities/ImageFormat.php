@@ -18,9 +18,9 @@ defined( 'ABSPATH' ) || exit;
  * walk stops after a fixed number of chunks or markers, and a container that cannot be walked to its end is never guessed at.
  *
  * A PNG is refused when a chunk's CRC does not match, when it has an unknown critical chunk (an uppercase first letter, and not
- * IHDR, PLTE, IDAT or IEND), when IEND is not empty, or when bytes that are not NUL follow IEND. Any well-formed ancillary chunk is
+ * IHDR, PLTE, IDAT or IEND), when IEND is not empty, or when bytes other than NUL, CR or LF follow IEND. Any well-formed ancillary chunk is
  * kept, as the upload rule stores metadata as sent. A JPEG is refused when no end marker can be reached, or when bytes that are
- * not NUL follow its end marker. The JPEG walk follows the decoder's resynchronisation: it skips to the next 0xFF, does not count
+ * other than NUL, CR or LF follow its end marker. The JPEG walk follows the decoder's resynchronisation: it skips to the next 0xFF, does not count
  * fill bytes, and treats a segment whose length is under 2 as a gap to skip.
  */
 final class ImageFormat {
@@ -34,7 +34,7 @@ final class ImageFormat {
 	/** The container cannot be walked to its end, or is damaged in a way that has no more specific reason. */
 	public const MALFORMED = 'malformed';
 
-	/** A PNG has bytes that are not NUL after IEND. */
+	/** A PNG has bytes other than NUL, CR or LF after IEND. */
 	public const TRAILING = 'trailing';
 
 	/** A PNG chunk's CRC does not match its type and data. */
@@ -43,10 +43,10 @@ final class ImageFormat {
 	/** A PNG has a critical chunk type that Steadhand does not know. */
 	public const UNKNOWN_CRITICAL = 'unknown_critical';
 
-	/** A JPEG walk reached its end marker, with nothing but NUL bytes after it (or nothing). */
+	/** A JPEG walk reached its end marker, with nothing but NUL, CR or LF bytes after it (or nothing). */
 	public const JPEG_OK = 'ok';
 
-	/** A JPEG has bytes that are not NUL after its end marker. */
+	/** A JPEG has bytes other than NUL, CR or LF after its end marker. */
 	public const JPEG_TRAILING = 'trailing';
 
 	/** A JPEG has no end marker that can be reached. */
@@ -77,7 +77,7 @@ final class ImageFormat {
 	 * Reads a PNG container, chunk by chunk, from the signature to the end of IEND. Each chunk's length is read as unsigned, and a
 	 * length that is negative (on a 32-bit build) or runs past the end of the file makes the container malformed, before the chunk's
 	 * type is looked at. A type must be four ASCII letters. An unknown critical chunk is refused. Each CRC must match its type and
-	 * data. IEND must be empty, and only NUL bytes may follow it. An acTL chunk makes the file animated. A file that ends before IEND
+	 * data. IEND must be empty, and only padding (NUL, CR or LF) may follow it. An acTL chunk makes the file animated. A file that ends before IEND
 	 * is malformed.
 	 *
 	 * @param string $bytes The file.
@@ -131,7 +131,7 @@ final class ImageFormat {
 					return self::MALFORMED;
 				}
 
-				// Only NUL bytes may follow IEND: some tools pad a file with them, and anything else is not part of the image.
+				// Only padding (NUL, CR, LF) may follow IEND: some tools pad a file with them, and anything else is not part of the image.
 				if ( '' !== trim( substr( $bytes, $offset ), self::PADDING ) ) {
 					return self::TRAILING;
 				}
@@ -148,7 +148,7 @@ final class ImageFormat {
 	 * not taken for the end, because the walk moves by segment length. Fill bytes (FF FF) do not count against the marker limit,
 	 * and a segment whose length is under 2 is skipped to the next FF, as a decoder does.
 	 *
-	 * Returns JPEG_OK when the end marker is reached and only NUL bytes (or nothing) follow it; JPEG_TRAILING when other bytes follow
+	 * Returns JPEG_OK when the end marker is reached and only padding (NUL, CR or LF bytes, or nothing) follows it; JPEG_TRAILING when other bytes follow
 	 * it; and JPEG_NO_END when no end marker can be reached, for example when the file is cut short or a segment runs past its end.
 	 *
 	 * @param string $bytes The file.

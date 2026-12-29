@@ -732,4 +732,76 @@ final class PhpErrorParserTest extends TestCase {
 		$this->assertSame( 'syntax error, unexpected [redacted], expecting ")"', $message );
 		$this->assertStringNotContainsString( 'SECRETv', $message );
 	}
+
+	/**
+	 * An equals sign does not join one path to the next: a path stops at an = that a new path or URL follows, so no directory of the
+	 * second path is printed, and a query's parameters stay separate.
+	 */
+	public function test_an_equals_sign_before_a_new_path_or_url_ends_the_path(): void {
+		$this->assertSame( 'boom at x.php&f=x.php here', $this->first_item( self::STAMP . ' PHP Warning:  boom at /srv/my app/x.php&f=C:\\Users\\bob\\x.php here in /var/www/html/wp-content/a.php on line 3' )['message'] );
+
+		$fully = $this->first_item( self::STAMP . ' PHP Warning:  boom at /x&f=C:\\Users\\bob\\x.php here in /var/www/html/wp-content/a.php on line 3' )['message'];
+		$this->assertStringNotContainsString( 'Users', $fully );
+		$this->assertStringNotContainsString( 'bob', $fully );
+		$this->assertSame( 'boom at x&f=x.php here', $fully );
+
+		$url = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://x/i.php?a=/x&f=file:///srv/client/x.php in /var/www/html/wp-content/a.php on line 3' )['message'];
+		$this->assertStringNotContainsString( '/srv/client', $url );
+
+		$wrapped = $this->first_item( self::STAMP . ' PHP Warning:  open /srv/a/x.php=file:///srv/client/y.php in /var/www/html/wp-content/a.php on line 3' )['message'];
+		$this->assertStringNotContainsString( '/srv/client', $wrapped );
+	}
+
+	/**
+	 * Each query value is reduced on its own: a path in one parameter does not take the next parameter with it.
+	 */
+	public function test_each_query_value_is_reduced_on_its_own(): void {
+		$this->assertSame( 'fetch https://x/?a=c&d=f&g=1', $this->first_item( self::STAMP . ' PHP Warning:  fetch https://x/?a=/b/c&d=/e/f&g=1 in /var/www/html/wp-content/a.php on line 3' )['message'] );
+	}
+
+	/**
+	 * A plain quoted word equal to the database name is kept (an array key, for one). Only a backtick-enclosed name is masked, and a
+	 * database name after the word database is masked by its own rule.
+	 */
+	public function test_a_quoted_word_equal_to_the_database_name_is_kept_but_a_backticked_one_is_masked(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop', 'wp_' );
+		$message = static function ( string $text ) use ( $parser ): string {
+			return $parser->parse( self::STAMP . ' PHP Warning:  ' . $text . ' in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+		};
+
+		$this->assertSame( 'Undefined array key "shop"', $message( 'Undefined array key "shop"' ) );
+		$this->assertSame( '`[redacted]`', $message( '`shop`' ) );
+		$this->assertSame( "Unknown database '[redacted]'", $message( "Unknown database 'shop'" ) );
+	}
+
+	/**
+	 * With the default prefix wp_, a name that is wp_ with any letter case is exempt, and so is a WordPress constant.
+	 */
+	public function test_the_default_prefix_is_exempt_in_any_letter_case(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'WP_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  Undefined constant WP_CACHE_X and wp_posts in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'Undefined constant WP_CACHE_X and wp_posts', $message );
+	}
+
+	/**
+	 * With a custom prefix, only an empty pair of parentheses after a name keeps it: a table name followed by a column list is masked,
+	 * and function calls (a bare name with () and a method) are kept.
+	 */
+	public function test_a_custom_prefix_masks_a_table_before_a_column_list_and_keeps_calls(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp7x_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  INSERT INTO wp7x_posts(id, a) and wp7x_fn(): Argument #1 and Foo::wp7x_fn() in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'INSERT INTO [redacted](id, a) and wp7x_fn(): Argument #1 and Foo::wp7x_fn()', $message );
+	}
+
+	/**
+	 * A prefix with an upper-case letter is matched in that case and in lower case too, and case is otherwise significant.
+	 */
+	public function test_an_upper_case_prefix_is_also_matched_lower_cased(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'WP7X_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  WP7X_posts and wp7x_orders and Wp7x_kept in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( '[redacted] and [redacted] and Wp7x_kept', $message );
+	}
 }

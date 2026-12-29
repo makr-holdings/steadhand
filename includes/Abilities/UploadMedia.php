@@ -329,11 +329,12 @@ final class UploadMedia extends Ability {
 				return __( 'A chunk in the PNG fails its checksum, so the image may be damaged and was refused. Re-save or export it as a plain PNG and try again.', 'steadhand' );
 			case ImageFormat::UNKNOWN_CRITICAL:
 				return __( 'The PNG has a critical chunk that Steadhand does not know, so the image was refused. Re-save or export it as a plain PNG and try again.', 'steadhand' );
-			case ImageFormat::MALFORMED:
-				return __( 'The image container is malformed, so it was refused. Re-save or export it as a plain JPEG or PNG and try again.', 'steadhand' );
+			case ImageFormat::STILL:
+				return null;
 		}
 
-		return null;
+		// Any other state is refused, so a new or unexpected state is never taken for an accepted image.
+		return __( 'The image container is malformed, so it was refused. Re-save or export it as a plain JPEG or PNG and try again.', 'steadhand' );
 	}
 
 	/**
@@ -350,9 +351,12 @@ final class UploadMedia extends Ability {
 				return __( 'The JPEG has no end marker, so it was refused. Re-save or export it as a plain JPEG and try again.', 'steadhand' );
 			case ImageFormat::JPEG_TOO_MANY:
 				return __( 'The JPEG is too complex to read, so it was refused. Re-save or export it as a plain JPEG and try again.', 'steadhand' );
+			case ImageFormat::JPEG_OK:
+				return null;
 		}
 
-		return null;
+		// Any other state is refused, so a new or unexpected state is never taken for an accepted image.
+		return __( 'The image container is malformed, so it was refused. Re-save or export it as a plain JPEG and try again.', 'steadhand' );
 	}
 
 	/**
