@@ -355,11 +355,36 @@ final class FreshPost {
 	 * Null when the post cannot be read fresh (the cache is suspended), does not exist, or does not match its row. Callers that
 	 * need the row's trash or type rules check those on the returned post.
 	 *
+	 * This fires clean_post_cache() for the post. It is for the write paths, after an access decision has allowed the call. A
+	 * read that takes part in an access decision uses read_for_check() instead, so a refused caller leaves nothing behind.
+	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Post|null
 	 */
 	public static function read( int $post_id ): ?\WP_Post {
 		if ( $post_id < 1 || ! self::refresh( array( $post_id ) ) ) {
+			return null;
+		}
+
+		return self::confirmed_post( $post_id, true );
+	}
+
+	/**
+	 * Reads a post for an access decision, from the database and confirmed against its stored row (every core column), without
+	 * firing clean_post_cache(). The cached object of the post is dropped first (forget()), so the object is read from the database
+	 * and the decision is made on the stored row. Nothing else changes: no action fires and the last-changed value is left alone.
+	 * Null when the cache invalidation is suspended, the post does not exist, or its row cannot be read or is not the post's.
+	 *
+	 * Used by the reads that run inside an object check (before the access decision), so that a call the check refuses does not
+	 * clean the cache of a post the caller may not reach. A write made after an allowed check still uses read() or refresh().
+	 *
+	 * @internal Steadhand's own access checks. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Post|null
+	 */
+	public static function read_for_check( int $post_id ): ?\WP_Post {
+		if ( $post_id < 1 || ! self::forget( array( $post_id ) ) ) {
 			return null;
 		}
 

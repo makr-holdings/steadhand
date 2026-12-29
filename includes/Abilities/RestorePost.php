@@ -200,7 +200,7 @@ final class RestorePost extends Ability {
 	 * @return \WP_Error|null
 	 */
 	private function live_children_refusal( array $input ): ?\WP_Error {
-		$post = FreshPost::read( (int) $input['id'] );
+		$post = FreshPost::read_for_check( (int) $input['id'] );
 
 		return $post instanceof \WP_Post ? PostWriter::live_children_refusal( $post, true, PostWriter::restore_locked_checked( $post ) ) : null;
 	}
@@ -218,7 +218,7 @@ final class RestorePost extends Ability {
 		}
 
 		$post_id = (int) $input['id'];
-		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+		if ( ! FreshPost::forget( array( $post_id ) ) ) {
 			return false;
 		}
 
@@ -258,7 +258,7 @@ final class RestorePost extends Ability {
 		// The reasons of MetaCaps::draft_publish_reason() (a stub, a menu link, or a post shown through its place in the site) need
 		// steadhand_publish, whatever the post's status is now (it is in the trash). A post with a live child is refused by the slug
 		// rule first (live_children_refusal()).
-		$post   = FreshPost::read( $post_id );
+		$post   = FreshPost::read_for_check( $post_id );
 		$reason = $post instanceof \WP_Post ? MetaCaps::draft_publish_reason( $post ) : null;
 		if ( null !== $reason ) {
 			if ( Capabilities::user_has( wp_get_current_user(), Capabilities::PUBLISH ) ) {

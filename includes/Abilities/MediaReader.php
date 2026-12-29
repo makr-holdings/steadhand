@@ -185,7 +185,7 @@ final class MediaReader {
 			return array();
 		}
 
-		$attachment = FreshPost::read( $attachment_id );
+		$attachment = FreshPost::read_for_check( $attachment_id );
 		if ( ! $attachment instanceof \WP_Post || (int) $attachment->post_parent < 1 ) {
 			return array();
 		}

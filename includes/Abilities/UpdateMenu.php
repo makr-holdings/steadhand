@@ -1558,9 +1558,10 @@ final class UpdateMenu extends Ability {
 			return false;
 		}
 
-		// PostReader::readable_post() reads the post through the cache and confirms it against its stored row (FreshPost::checked_post()),
-		// so the linked post is made fresh first. A failed refresh is not publishable.
-		if ( ! FreshPost::refresh( array( $object ) ) ) {
+		// This read decides whether the link passes, and a refused show must not clean the cache of a post the agent may not read, so
+		// the linked post's cached object is dropped (forget(), which fires no action) rather than refreshed. PostReader::readable_post()
+		// then reads the stored row through the cache and confirms it (FreshPost::checked_post()). A failed forget is not publishable.
+		if ( ! FreshPost::forget( array( $object ) ) ) {
 			return false;
 		}
 
