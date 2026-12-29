@@ -46,11 +46,15 @@ final class DbLogger implements Logger {
 	public const REFUSALS_PER_MINUTE = 60;
 
 	/**
-	 * Refused calls per user in a rolling 24 hours that are stored, marker rows included. From this count on, a refused call is not
+	 * Refused calls per user in a rolling 24 hours that are stored, per-minute marker rows included. The daily marker row comes after
+	 * them, so it is one row beyond this count. From this count on, a refused call is not
 	 * stored at all: it is counted in the day's marker row (see count_dropped_refusal()). Only the daily cap counts; a call dropped by
 	 * the per-minute limit is not counted.
 	 */
 	public const REFUSALS_PER_DAY = 1000;
+
+	/** Newest daily-marker candidates read when a refused call is counted past the daily cap. See count_dropped_refusal(). */
+	private const MARKER_CANDIDATES = 5;
 
 	/** Days an entry is kept, unless the steadhand_log_retention_days filter says otherwise. */
 	public const RETENTION_DAYS = 30;
@@ -807,40 +811,74 @@ final class DbLogger implements Logger {
 	/**
 	 * Counts a refused call that the daily cap drops. The call is not stored, and its input is not built or redacted.
 	 *
-	 * The count lives in one daily marker row per user: its input is exactly {"dropped":N}, and its message is the daily message. The
-	 * newest such row of the last 24 hours gets one more, in a single UPDATE: the new count is computed in SQL from the stored text, so
-	 * PHP never reads and writes it back. When no marker of the window exists, this call is the first one dropped, and it stores the
-	 * marker with a count of 1. So the first refusal past the cap is counted, not stored.
+	 * The count lives in one daily marker row per user: a refusal (`blocked`) with the daily message and an input of exactly {"dropped":N}.
+	 * Three statements, none of them a scan over the window's rows:
+	 *   1. a checked SELECT of the user's newest few candidates in the last 24 hours (MARKER_CANDIDATES), by id, newest first;
+	 *   2. the first candidate that passes the PHP check (below) gets one more dropped call in one UPDATE, whose arithmetic is in SQL and is
+	 *      guarded by id, user, result, message and the input shape;
+	 *   3. when no candidate is confirmed, or the UPDATE changes no row, this call is the first one dropped in the window: it stores a marker
+	 *      with the count 1. So the first refusal past the cap is counted, not stored.
 	 *
-	 * A row is taken for the marker only when it is a refusal, has the daily message and has an input of exactly that shape. A refused
-	 * call cannot have the daily message: its message is a fixed text, or a core validation message that ends with fixed words, and
-	 * the daily message ends with another sentence. The agent therefore cannot make its own row count. The UPDATE uses only
-	 * functions that MySQL 5.7+ and MariaDB both have (no JSON function). Two requests that both find no marker can each insert one.
-	 * The newer marker then takes the counts; the older one keeps the count it had. This is the one race this path allows.
+	 * The guard is the exact message AND the input shape, both checked in PHP. The SQL comparisons are only prefilters: the column's
+	 * collation ignores trailing spaces, so a refusal whose message is the daily sentence padded with spaces compares equal in SQL. An agent
+	 * can store such a row (a 2,000-byte cut can leave the padding), and PHP rejects it, because it compares the stored message byte for
+	 * byte, and the input against an anchored pattern. No refusal can store the daily sentence exactly: a refusal's message is a fixed text,
+	 * or a core validation message that ends in fixed words. A candidate that fails the check is passed over.
+	 *
+	 * Limit: only the MARKER_CANDIDATES newest candidates are read. If that many newer rows that look like a marker (padded or
+	 * exact-shape) come after the real marker, the real marker is not seen and a new marker is inserted; the old one keeps its count.
+	 * A failed candidate read returns false and nothing is stored: the call is neither counted nor logged.
+	 *
+	 * Two requests that both find no marker can each insert one. The newer one then takes the counts; the older keeps its count.
+	 * The UPDATE uses only functions that MySQL 5.7+ and MariaDB both have (no JSON function).
 	 *
 	 * @param Entry $entry The refused call that the cap drops.
-	 * @return bool True when the call was counted, false when the count could not be written.
+	 * @return bool True when the call was counted, false when the count could not be written or read.
 	 */
 	private function count_dropped_refusal( Entry $entry ): bool {
 		global $wpdb;
 
-		$table = Schema::table();
-		// The table name is fixed (see Schema::table()); every value is bound by prepare(). The input's digits start at character 12, after {"dropped":.
-		$sql = "UPDATE /* steadhand:log_dropped */ {$table} SET input = CONCAT('{\"dropped\":', CAST(CAST(SUBSTRING(input, 12, CHAR_LENGTH(input) - 12) AS UNSIGNED) + 1 AS CHAR), '}') WHERE user_id = %d AND result = %s AND message = %s AND created_at >= %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$' ORDER BY id DESC LIMIT 1"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
-
+		$table   = Schema::table();
 		$user_id = max( 0, $entry->user_id );
-		$changed = $this->quietly(
-			static fn(): mixed => $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One conditional update of one change-log row; the statement is prepared below.
-				$wpdb->prepare( $sql, $user_id, Entry::RESULT_BLOCKED, self::daily_message(), gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS ) ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
-			)
-		);
+		$since   = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
+		$message = self::daily_message();
 
-		// A failed statement is not counted. Zero rows changed means there is no marker in the window; one row changed means the count rose.
-		if ( false === $changed ) {
+		// The input's digits start at character 12, after {"dropped":. Every value is bound by prepare(); the table name is fixed.
+		$find = "SELECT /* steadhand:log_marker_read */ id, message, input FROM {$table} WHERE user_id = %d AND result = %s AND message = %s AND created_at >= %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$' ORDER BY id DESC LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+		$rows = CheckedRead::rows(
+			$wpdb->prepare( $find, $user_id, Entry::RESULT_BLOCKED, $message, $since, self::MARKER_CANDIDATES ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
+		);
+		if ( null === $rows ) {
 			return false;
 		}
-		if ( 1 === (int) $changed ) {
-			return true;
+
+		$update = "UPDATE /* steadhand:log_dropped */ {$table} SET input = CONCAT('{\"dropped\":', CAST(CAST(SUBSTRING(input, 12, CHAR_LENGTH(input) - 12) AS UNSIGNED) + 1 AS CHAR), '}') WHERE id = %d AND user_id = %d AND result = %s AND message = %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$'"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+
+		foreach ( $rows as $row ) {
+			$id    = (string) ( $row['id'] ?? '' );
+			$text  = $row['message'] ?? null;
+			$input = $row['input'] ?? null;
+
+			// The exact message, byte for byte, and the exact shape. Anything else is a decoy and is passed over.
+			if ( 1 !== preg_match( '/\A[1-9][0-9]*\z/', $id ) || $text !== $message || ! is_string( $input ) || 1 !== preg_match( '/\A\{"dropped":[0-9]+\}\z/', $input ) ) {
+				continue;
+			}
+
+			$changed = $this->quietly(
+				static fn(): mixed => $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One conditional update of one change-log row; the statement is prepared below.
+					$wpdb->prepare( $update, (int) $id, $user_id, Entry::RESULT_BLOCKED, $message ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
+				)
+			);
+
+			if ( false === $changed ) {
+				return false;
+			}
+			if ( 1 === (int) $changed ) {
+				return true;
+			}
+
+			// The confirmed row changed nothing (it went away between the two statements): the marker is started again below.
+			break;
 		}
 
 		$marker = new Entry(

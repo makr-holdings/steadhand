@@ -382,4 +382,231 @@ final class DailyRefusalCapTest extends PostWriteTestCase {
 			)
 		);
 	}
+
+	/**
+	 * The daily window is a day. Refusals from two to twenty-three hours ago are inside it, so they count and the next call is dropped.
+	 */
+	public function test_refusals_from_hours_ago_count_towards_the_daily_cap(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		for ( $i = 0; $i < self::CAP; $i++ ) {
+			$this->aged_row(
+				array(
+					'user_id' => $user,
+					'result'  => Entry::RESULT_BLOCKED,
+					'message' => 'earlier refusal',
+				),
+				2 + $i
+			);
+		}
+		$before = $this->count_rows( $user );
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'next' ) ) );
+
+		$this->assertSame( $before + 1, $this->count_rows( $user ), 'Only the marker is added: the refusal is counted, not stored.' );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $user )[0]['input'] );
+	}
+
+	/**
+	 * Each user has its own marker. A dropped call of one user raises only that user's marker.
+	 */
+	public function test_a_dropped_call_raises_only_its_own_users_marker(): void {
+		$first  = self::factory()->user->create();
+		$second = self::factory()->user->create();
+		$logger = $this->capped();
+		$this->refuse_with( $logger, $first, self::CAP + 1 );
+		$this->refuse_with( $logger, $second, self::CAP + 1 );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $first )[0]['input'] );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $second )[0]['input'] );
+
+		$this->refuse_with( $logger, $first, 2 );
+
+		$this->assertSame( '{"dropped":3}', $this->daily_markers( $first )[0]['input'], 'The caller\'s marker rises.' );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $second )[0]['input'], 'The other user\'s marker does not.' );
+		$this->assertCount( 1, $this->daily_markers( $first ) );
+	}
+
+	/**
+	 * A row with the exact daily message and an input of another shape is not the marker, and is not changed.
+	 */
+	public function test_a_row_with_the_daily_message_and_another_input_is_not_changed(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$decoy  = $this->insert_row(
+			array(
+				'user_id' => $user,
+				'result'  => Entry::RESULT_BLOCKED,
+				'message' => self::DAILY,
+				'input'   => '{"x":1}',
+			)
+		);
+		$this->refuse_with( $logger, $user, self::CAP - 1 );
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( '{"x":1}', $this->stored( $decoy )['input'], 'The row of another input shape is not changed.' );
+		$markers = $this->daily_markers( $user );
+		$this->assertCount( 2, $markers, 'A new marker is started instead.' );
+		$this->assertSame( '{"dropped":1}', $markers[1]['input'] );
+	}
+
+	/**
+	 * A row whose message is the daily sentence padded with trailing spaces (the form a 2,000-byte cut can leave) compares equal in SQL, under
+	 * the column's collation. It is not the marker: PHP compares the message exactly, so the padded row is not changed.
+	 */
+	public function test_a_padded_decoy_message_is_not_taken_for_the_marker(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$decoy  = $this->insert_row(
+			array(
+				'user_id' => $user,
+				'result'  => Entry::RESULT_BLOCKED,
+				'message' => self::DAILY . str_repeat( ' ', 40 ),
+				'input'   => '{"dropped":9}',
+			)
+		);
+		$this->refuse_with( $logger, $user, self::CAP - 1 );
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( '{"dropped":9}', $this->stored( $decoy )['input'], 'The padded decoy keeps its count.' );
+		$this->assertSame( self::DAILY . str_repeat( ' ', 40 ), $this->stored( $decoy )['message'] );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $user )[ count( $this->daily_markers( $user ) ) - 1 ]['input'], 'A new marker starts at 1.' );
+	}
+
+	/**
+	 * With two markers in the window, the newer one is the one that rises.
+	 */
+	public function test_the_newer_of_two_markers_is_the_one_that_rises(): void {
+		$user = self::factory()->user->create();
+		$this->insert_row(
+			array(
+				'user_id' => $user,
+				'result'  => Entry::RESULT_BLOCKED,
+				'message' => self::DAILY,
+				'input'   => '{"dropped":1}',
+			)
+		);
+		$newer = $this->insert_row(
+			array(
+				'user_id' => $user,
+				'result'  => Entry::RESULT_BLOCKED,
+				'message' => self::DAILY,
+				'input'   => '{"dropped":4}',
+			)
+		);
+		for ( $i = 0; $i < 3; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id' => $user,
+					'result'  => Entry::RESULT_BLOCKED,
+					'message' => 'filler',
+				)
+			);
+		}
+
+		$this->assertTrue( $this->capped()->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( '{"dropped":5}', $this->stored( $newer )['input'], 'The newer marker rises.' );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $user )[0]['input'], 'The older marker keeps its count.' );
+	}
+
+	/**
+	 * The candidate limit is MARKER_CANDIDATES (5). With four newer padded decoys, the real marker is still among the candidates and rises.
+	 */
+	public function test_four_newer_decoys_do_not_hide_the_real_marker(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$this->refuse_with( $logger, $user, self::CAP + 1 );
+		$marker = (int) $this->daily_markers( $user )[0]['id'];
+		for ( $i = 0; $i < 4; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id' => $user,
+					'result'  => Entry::RESULT_BLOCKED,
+					'message' => self::DAILY . str_repeat( ' ', 40 ),
+					'input'   => '{"dropped":9}',
+				)
+			);
+		}
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( '{"dropped":2}', $this->stored( $marker )['input'], 'The real marker is the fifth candidate and rises.' );
+		$this->assertCount( 1, array_filter( $this->daily_markers( $user ), static fn( array $r ): bool => '{"dropped":2}' === $r['input'] ) );
+	}
+
+	/**
+	 * The candidate limit: with five newer padded decoys, the real marker is not among the candidates, so a new marker is started. The old
+	 * one keeps its count. This is the documented limit.
+	 */
+	public function test_five_newer_decoys_are_the_candidate_limit(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$this->refuse_with( $logger, $user, self::CAP + 1 );
+		$marker = (int) $this->daily_markers( $user )[0]['id'];
+		for ( $i = 0; $i < 5; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id' => $user,
+					'result'  => Entry::RESULT_BLOCKED,
+					'message' => self::DAILY . str_repeat( ' ', 40 ),
+					'input'   => '{"dropped":9}',
+				)
+			);
+		}
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( '{"dropped":1}', $this->stored( $marker )['input'], 'The real marker is beyond the candidate limit and keeps its count.' );
+		$this->assertSame( '{"dropped":1}', $this->daily_markers( $user )[ count( $this->daily_markers( $user ) ) - 1 ]['input'], 'A new marker is started.' );
+	}
+
+	/**
+	 * When the confirmed row changes nothing (it went away between the two statements), a new marker is started with a count of 1.
+	 */
+	public function test_when_the_update_changes_no_row_a_new_marker_is_started(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$this->refuse_with( $logger, $user, self::CAP + 1 );
+		$marker = (int) $this->daily_markers( $user )[0]['id'];
+
+		$this->rewrite_marked_reads(
+			'steadhand:log_dropped',
+			1,
+			null,
+			static fn( string $query ): string => str_replace( ' AND input REGEXP', ' AND 1 = 0 AND input REGEXP', $query )
+		);
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$markers = $this->daily_markers( $user );
+		$this->assertCount( 2, $markers, 'A second marker is started.' );
+		$this->assertSame( '{"dropped":1}', $this->stored( $marker )['input'], 'The confirmed row is unchanged.' );
+		$this->assertSame( '{"dropped":1}', $markers[1]['input'] );
+	}
+
+	/**
+	 * A dropped call past the cap, with a marker in the window, runs three statements, all tagged: the count of the window, the candidate
+	 * read and the UPDATE.
+	 */
+	public function test_a_dropped_call_past_the_cap_runs_three_statements(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$this->refuse_with( $logger, $user, self::CAP + 1 );
+
+		$seen = array();
+		$hook = static function ( $query ) use ( &$seen ) {
+			if ( str_contains( (string) $query, 'steadhand:' ) ) {
+				$seen[] = (string) $query;
+			}
+			return $query;
+		};
+		add_filter( 'query', $hook );
+		$this->query_filters[] = $hook;
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertCount( 3, $seen, 'Three tagged statements: the count, the candidate read and the UPDATE.' );
+	}
 }
