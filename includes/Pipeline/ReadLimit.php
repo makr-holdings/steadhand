@@ -17,18 +17,22 @@ defined( 'ABSPATH' ) || exit;
  * Counts an agent's calls of one read ability in a fixed one-minute window, in one row of the options table.
  *
  * The row is steadhand_<key>_count_<user ID>, stored with autoload off, and its value is <window>:<count>, where the window is
- * floor( time() / 60 ). One statement (INSERT ... ON DUPLICATE KEY UPDATE) either creates the row, moves its count on by one when
- * its window is the current one, or starts the count again at 1 when the window is older. The count is then read back with a
- * checked read, straight from the table, so the options cache is never used. A call is allowed only when the count it reads back
- * is at most the limit, and the window is the current one. Two calls that run at the same moment cannot both pass when the limit
+ * floor( time() / 60 ). One statement (INSERT ... ON DUPLICATE KEY UPDATE) either creates the row, or moves its count on by one
+ * when its window is the current one or a later one, or starts the count again at 1 when the stored window is older. A stored
+ * window that is later than the current one is kept as it is, so a server whose clock runs behind another's never moves the row
+ * back, and two servers with skewed clocks cannot reset each other. The count is then read back with a checked read, straight
+ * from the table, so the options cache is never used. A call is allowed only when the count it reads back is at most the limit.
+ *
+ * Consequence of the rule: after a clock is set backwards, an agent stays at the count of the later window until the clock
+ * catches up with it. That fails closed, and it ends by itself. Two calls that run at the same moment cannot both pass when the limit
  * is already reached, because each call's own increment happens before its read.
  *
  * Fail closed. The call is refused when the write fails, when the read fails, when the stored value does not have the shape
  * <digits>:<digits> (a value someone edited is left as it is by the statement, so the read refuses it too), and when the window
- * read back is not the current one. A refused call is still counted, because the increment is in the same statement as the
+ * read back is older than the current one (which the statement never leaves). A refused call is still counted, because the increment is in the same statement as the
  * window check.
  *
- * The limit is set by the steadhand_<key>_limit_per_minute filter, with the same rules as the write rate limit: a whole number
+ * The limit is set by the filter the ability names (read_limit_filter()), with the same rules as the write rate limit: a whole number
  * from 1 to 600 (a digit string is accepted), otherwise the ability's default; a filter that throws gives the default.
  *
  * Known limit: the window is fixed, so an agent may make up to twice the limit in a short span across a window boundary (the
@@ -44,9 +48,6 @@ final class ReadLimit {
 
 	/** The shape of a stored value: a window, a colon and a count, both digits. */
 	private const SHAPE = '/^(\d+):(\d+)\z/';
-
-	/** Tag on every statement this class runs, so the tests can count them. */
-	private const TAG = 'steadhand:read_limit';
 
 	/**
 	 * Admits one call of an ability, or refuses it. Counts the call in the same statement that checks the window.
@@ -80,12 +81,14 @@ final class ReadLimit {
 		$name   = self::option_name( $ability, $user_id );
 		$table  = $wpdb->options;
 
-		// One statement. The values are bound again in the update clause, because VALUES() is deprecated from MySQL 8.0.20.
-		// The stored value is not touched when it does not have the expected shape, so the read below refuses it.
+		// One statement. The update keeps a later stored window and adds one to its count, starts an older window again at 1, and leaves a
+		// value of another shape as it is, so the read below refuses it. The values are bound again in the update clause, because
+		// VALUES() is deprecated from MySQL 8.0.20.
 		$sql = $wpdb->prepare(
 			'INSERT /* steadhand:read_limit */ INTO %i (option_name, option_value, autoload) VALUES (%s, %s, %s) '
 			. 'ON DUPLICATE KEY UPDATE option_value = IF( option_value REGEXP %s, '
-			. 'IF( SUBSTRING_INDEX( option_value, %s, 1 ) = %s, CONCAT( %s, CAST( CAST( SUBSTRING_INDEX( option_value, %s, -1 ) AS UNSIGNED ) + 1 AS CHAR ) ), %s ), '
+			. 'IF( CAST( SUBSTRING_INDEX( option_value, %s, 1 ) AS UNSIGNED ) >= %d, '
+			. 'CONCAT( SUBSTRING_INDEX( option_value, %s, 1 ), %s, CAST( CAST( SUBSTRING_INDEX( option_value, %s, -1 ) AS UNSIGNED ) + 1 AS CHAR ) ), %s ), '
 			. 'option_value )',
 			$table,
 			$name,
@@ -93,8 +96,9 @@ final class ReadLimit {
 			'no',
 			'^[0-9]+:[0-9]+$',
 			':',
-			(string) $window,
-			$window . ':',
+			$window,
+			':',
+			':',
 			':',
 			$window . ':1'
 		);
@@ -121,7 +125,7 @@ final class ReadLimit {
 		}
 
 		$value = (string) ( $rows[0]['option_value'] ?? '' );
-		if ( 1 !== preg_match( self::SHAPE, $value, $parts ) || (int) $parts[1] !== $window ) {
+		if ( 1 !== preg_match( self::SHAPE, $value, $parts ) || (int) $parts[1] < $window ) {
 			return self::unavailable();
 		}
 
@@ -172,7 +176,7 @@ final class ReadLimit {
 		$default = $ability->default_read_limit();
 
 		try {
-			$limit = apply_filters( 'steadhand_' . $ability->read_limit_key() . '_limit_per_minute', $default, $user_id ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.NotLowercase,WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- The name is built from the ability's key; the names are listed in docs/HOOKS.md.
+			$limit = apply_filters( $ability->read_limit_filter(), $default, $user_id ); // phpcs:ignore WordPress.NamingConventions.ValidHookName.NotLowercase,WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound,WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- The name comes from the ability (read_limit_filter()), a literal listed in docs/HOOKS.md.
 		} catch ( \Throwable ) {
 			return $default;
 		}

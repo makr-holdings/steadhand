@@ -309,10 +309,10 @@ final class GetRenderedNavigationBudgetTest extends ReadToolTestCase {
 	}
 
 	/**
-	 * A block whose callback renders its children itself, with WP_Block::render() and no pre_render_block call. The wrapper counts
-	 * those, so twelve navigation blocks inside it render ten.
+	 * Registers the test container: a block whose callback renders its children itself, with WP_Block::render() and no
+	 * pre_render_block call.
 	 */
-	public function test_navigation_blocks_a_callback_renders_directly_share_the_budget(): void {
+	private function register_direct_container(): void {
 		register_block_type(
 			self::TEST_CONTAINER,
 			array(
@@ -328,6 +328,27 @@ final class GetRenderedNavigationBudgetTest extends ReadToolTestCase {
 				},
 			)
 		);
+	}
+
+	/**
+	 * Navigation blocks that a callback renders directly and that are past the budget cost no statement: their menus are not read.
+	 */
+	public function test_navigation_blocks_a_callback_renders_directly_past_the_budget_cost_no_statement(): void {
+		$this->register_direct_container();
+		$menu = $this->menu( 'DIRECT-COST-MARK' );
+
+		$eleven  = $this->statements_of( '<!-- wp:' . self::TEST_CONTAINER . ' -->' . $this->repeat( 11, fn(): string => $this->ref_nav( $menu ) ) . '<!-- /wp:' . self::TEST_CONTAINER . ' -->' );
+		$hundred = $this->statements_of( '<!-- wp:' . self::TEST_CONTAINER . ' -->' . $this->repeat( 300, fn(): string => $this->ref_nav( $menu ) ) . '<!-- /wp:' . self::TEST_CONTAINER . ' -->' );
+
+		$this->assertSame( $eleven, $hundred, 'Three hundred directly rendered navigation blocks cost what eleven cost.' );
+	}
+
+	/**
+	 * A block whose callback renders its children itself, with WP_Block::render() and no pre_render_block call. The wrapper counts
+	 * those, so twelve navigation blocks inside it render ten.
+	 */
+	public function test_navigation_blocks_a_callback_renders_directly_share_the_budget(): void {
+		$this->register_direct_container();
 
 		$html = $this->rendered(
 			'<!-- wp:' . self::TEST_CONTAINER . ' -->' . "\n"
@@ -352,5 +373,90 @@ final class GetRenderedNavigationBudgetTest extends ReadToolTestCase {
 		$this->assertGreaterThan( 0, $ten, 'The fixture: the menu renders.' );
 		$this->assertSame( $ten, $first, 'The first render of eleven gets the ten-block budget.' );
 		$this->assertSame( $ten, $second, 'The second render starts with a fresh budget.' );
+	}
+
+	/**
+	 * A nest of $depth navigation blocks, each naming the same published menu by ref and each inside the one before it. The
+	 * outermost block prints the menu's link; the inner blocks are its children, which core walks before it decides.
+	 *
+	 * @param int $menu  Menu ID.
+	 * @param int $depth Number of nested navigation blocks.
+	 */
+	private function nested_ref_nav( int $menu, int $depth ): string {
+		return str_repeat( '<!-- wp:navigation {"ref":' . $menu . '} -->', $depth ) . str_repeat( '<!-- /wp:navigation -->', $depth );
+	}
+
+	/**
+	 * A navigation block that names a menu by ref and has $count links inside it, which core walks as its children.
+	 *
+	 * @param int $menu  Menu ID.
+	 * @param int $count Number of links.
+	 */
+	private function ref_nav_with_children( int $menu, int $count ): string {
+		return '<!-- wp:navigation {"ref":' . $menu . '} -->' . str_repeat( '<!-- wp:navigation-link {"label":"CHILD","url":"https://example.org/child"} /-->', $count ) . '<!-- /wp:navigation -->';
+	}
+
+	/**
+	 * Past the budget a nest costs the same at every depth: the blocks past the tenth render as nothing before their menus are
+	 * read, so a nest of 300 costs what a nest of 11 costs.
+	 */
+	public function test_a_nest_costs_the_same_past_the_budget(): void {
+		$menu = $this->menu( 'NEST-MARK' );
+
+		$at_11  = $this->statements_of( $this->nested_ref_nav( $menu, 11 ) );
+		$at_20  = $this->statements_of( $this->nested_ref_nav( $menu, 20 ) );
+		$at_300 = $this->statements_of( $this->nested_ref_nav( $menu, 300 ) );
+
+		$this->assertSame( $at_11, $at_20, 'A nest of 20 costs what a nest of 11 costs.' );
+		$this->assertSame( $at_11, $at_300, 'A nest of 300 costs what a nest of 11 costs.' );
+	}
+
+	/**
+	 * The outermost block prints its menu at any depth, and a readable block after a deep nest still prints, because the nest
+	 * spends one place in the budget, not one for each level.
+	 */
+	public function test_the_outermost_block_prints_at_any_depth_and_a_sibling_after_a_deep_nest_still_prints(): void {
+		$menu    = $this->menu( 'NEST-OUTER-MARK' );
+		$sibling = $this->menu( 'NEST-SIBLING-MARK' );
+
+		foreach ( array( 11, 300 ) as $depth ) {
+			$html = $this->rendered( $this->nested_ref_nav( $menu, $depth ) . $this->ref_nav( $sibling ) );
+
+			$this->assertStringContainsString( 'NEST-OUTER-MARK', $html, "The outermost block prints at depth $depth." );
+			$this->assertStringContainsString( 'NEST-SIBLING-MARK', $html, "A readable block after a nest of $depth still prints." );
+		}
+	}
+
+	/**
+	 * One navigation block with 30 children costs the same as one with 300: the children are not checked against their parent
+	 * one by one.
+	 */
+	public function test_one_navigation_block_costs_the_same_for_thirty_and_three_hundred_children(): void {
+		$menu = $this->menu( 'CHILDREN-MARK' );
+
+		$thirty = $this->statements_of( $this->ref_nav_with_children( $menu, 30 ) );
+		$three  = $this->statements_of( $this->ref_nav_with_children( $menu, 300 ) );
+
+		$this->assertSame( $thirty, $three, 'Thirty children and three hundred children cost the same statements.' );
+	}
+
+	/**
+	 * An unreadable parent prints nothing, its children included, and a readable navigation block beside it still prints.
+	 */
+	public function test_an_unreadable_parent_omits_its_children_and_a_readable_sibling_still_prints(): void {
+		$draft   = $this->menu( 'DRAFT-PARENT-MARK', 'draft' );
+		$private = $this->menu( 'PRIVATE-PARENT-MARK', 'private' );
+		$html    = $this->rendered(
+			$this->ref_nav( $draft )
+			. $this->ref_nav( $private )
+			. '<!-- wp:navigation {"ref":999999} --><!-- wp:navigation-link {"label":"NO-MENU-CHILD-MARK","url":"https://example.org/x"} /--><!-- /wp:navigation -->'
+			. "\n"
+			. $this->ref_nav( $this->menu( 'READABLE-MARK' ) )
+		);
+
+		$this->assertStringNotContainsString( 'DRAFT-PARENT-MARK', $html, 'A draft menu prints nothing.' );
+		$this->assertStringNotContainsString( 'PRIVATE-PARENT-MARK', $html, 'A private menu prints nothing.' );
+		$this->assertStringNotContainsString( 'NO-MENU-CHILD-MARK', $html, 'A child of a navigation block with no menu prints nothing.' );
+		$this->assertStringContainsString( 'READABLE-MARK', $html, 'A readable navigation block prints.' );
 	}
 }

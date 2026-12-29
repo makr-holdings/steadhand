@@ -95,6 +95,14 @@ final class ReadLimitTest extends ReadToolTestCase {
 	}
 
 	/**
+	 * The window one minute after the current one. A row stored in it counts as the current window, because a later stored window is
+	 * kept (ReadLimit), so a test that seeds it does not depend on the minute turning over while it runs.
+	 */
+	private function later(): int {
+		return $this->window() + 1;
+	}
+
+	/**
 	 * Writes an agent's counter row directly. Used to set the state a test starts from.
 	 *
 	 * @param int    $agent Agent user ID.
@@ -145,7 +153,8 @@ final class ReadLimitTest extends ReadToolTestCase {
 	 */
 	public function test_the_thirtieth_call_is_allowed_and_the_thirty_first_is_refused(): void {
 		$agent = get_current_user_id();
-		$this->set_counter( $agent, $this->window() . ':29' );
+		$later = $this->later();
+		$this->set_counter( $agent, $later . ':29' );
 
 		$thirtieth = $this->render();
 		$this->assertFalse( $thirtieth['isError'], 'The thirtieth call in the minute is within the default limit.' );
@@ -155,7 +164,7 @@ final class ReadLimitTest extends ReadToolTestCase {
 		$this->assertSame( self::REFUSAL, $this->refusal_text( $thirty_first ) );
 		$this->assertSame( 'steadhand_guardrail_blocked', $this->refusal_code( $thirty_first ) );
 
-		$this->assertSame( (string) ( $this->window() . ':31' ), $this->counter_row( $agent )['option_value'], 'The refused call is counted too.' );
+		$this->assertSame( $later . ':31', $this->counter_row( $agent )['option_value'], 'The refused call is counted too.' );
 
 		$log = $this->latest_row( $agent );
 		$this->assertSame( 'steadhand/get-rendered', $log['ability'] );
@@ -181,7 +190,7 @@ final class ReadLimitTest extends ReadToolTestCase {
 	public function test_another_agent_is_not_affected(): void {
 		$first  = get_current_user_id();
 		$second = $this->make_agent();
-		$this->set_counter( $first, $this->window() . ':30' );
+		$this->set_counter( $first, $this->later() . ':30' );
 
 		$this->assertTrue( $this->render()['isError'], 'The first agent is at its limit.' );
 
@@ -208,7 +217,7 @@ final class ReadLimitTest extends ReadToolTestCase {
 	public function test_the_filter_sets_the_limit(): void {
 		$agent = get_current_user_id();
 		$this->filter( self::FILTER, static fn(): string => '5' );
-		$this->set_counter( $agent, $this->window() . ':5' );
+		$this->set_counter( $agent, $this->later() . ':5' );
 
 		$this->assertTrue( $this->render()['isError'], 'The digit string 5 is the limit, so the sixth call is refused.' );
 	}
@@ -219,7 +228,7 @@ final class ReadLimitTest extends ReadToolTestCase {
 	public function test_a_whole_number_from_the_filter_is_the_limit(): void {
 		$agent = get_current_user_id();
 		$this->filter( self::FILTER, static fn(): int => 10 );
-		$this->set_counter( $agent, $this->window() . ':9' );
+		$this->set_counter( $agent, $this->later() . ':9' );
 
 		$this->assertFalse( $this->render()['isError'], 'The tenth call is within a limit of 10.' );
 		$this->assertTrue( $this->render()['isError'], 'The eleventh call is refused.' );
@@ -229,34 +238,39 @@ final class ReadLimitTest extends ReadToolTestCase {
 	 * A filter value that is not a whole number from 1 to 600 gives the default of 30, and so does a filter that throws. Each value
 	 * is tried from a count of 5, which would be refused under a limit of 5 and allowed under the default.
 	 *
-	 * @return array<string, array{0: callable}>
+	 * Each case is the filter, the stored count the call starts from, and whether the call is refused under the default. The 601 case
+	 * starts at 40: a valid 600 would allow it, so the refusal shows the default was used.
+	 *
+	 * @return array<string, array{0: callable, 1: int, 2: bool}>
 	 * @throws \RuntimeException Not thrown: one filter value throws it, and the test gives the default.
 	 */
 	public static function invalid_filter_values(): array {
 		return array(
-			'zero'          => array( static fn(): int => 0 ),
-			'negative'      => array( static fn(): int => -3 ),
-			'above the cap' => array( static fn(): int => 601 ),
-			'a float'       => array( static fn(): float => 2.0 ),
-			'a word'        => array( static fn(): string => 'abc' ),
-			'a null'        => array( static fn(): mixed => null ),
-			'a boolean'     => array( static fn(): bool => true ),
-			'a throw'       => array( static fn(): int => throw new \RuntimeException( 'A filter that throws.' ) ),
+			'zero'          => array( static fn(): int => 0, 5, false ),
+			'negative'      => array( static fn(): int => -3, 5, false ),
+			'above the cap' => array( static fn(): int => 601, 40, true ),
+			'a float'       => array( static fn(): float => 2.0, 5, false ),
+			'a word'        => array( static fn(): string => 'abc', 5, false ),
+			'a null'        => array( static fn(): mixed => null, 5, false ),
+			'a boolean'     => array( static fn(): bool => true, 5, false ),
+			'a throw'       => array( static fn(): int => throw new \RuntimeException( 'A filter that throws.' ), 5, false ),
 		);
 	}
 
 	/**
-	 * Each invalid value gives the default limit: the call from a count of 5 is allowed.
+	 * Each invalid value gives the default limit of 30.
 	 *
 	 * @dataProvider invalid_filter_values
-	 * @param callable $value The filter callback.
+	 * @param callable $value   The filter callback.
+	 * @param int      $count   The stored count the call starts from.
+	 * @param bool     $refused Whether the default refuses the call from that count.
 	 */
-	public function test_an_invalid_filter_value_gives_the_default( callable $value ): void {
+	public function test_an_invalid_filter_value_gives_the_default( callable $value, int $count, bool $refused ): void {
 		$agent = get_current_user_id();
 		$this->filter( self::FILTER, $value );
-		$this->set_counter( $agent, $this->window() . ':5' );
+		$this->set_counter( $agent, $this->later() . ':' . $count );
 
-		$this->assertFalse( $this->render()['isError'], 'The default limit of 30 applies, so the call from a count of 5 is allowed.' );
+		$this->assertSame( $refused, $this->render()['isError'], 'The default limit of 30 applies.' );
 	}
 
 	/**
@@ -265,7 +279,7 @@ final class ReadLimitTest extends ReadToolTestCase {
 	public function test_the_largest_valid_limit_is_accepted(): void {
 		$agent = get_current_user_id();
 		$this->filter( self::FILTER, static fn(): int => 600 );
-		$this->set_counter( $agent, $this->window() . ':599' );
+		$this->set_counter( $agent, $this->later() . ':599' );
 
 		$this->assertFalse( $this->render()['isError'], 'The 600th call is within the limit.' );
 		$this->assertTrue( $this->render()['isError'], 'The 601st call is refused.' );
@@ -275,14 +289,67 @@ final class ReadLimitTest extends ReadToolTestCase {
 	 * A counter write that fails refuses the call, with the text of a guard that could not check.
 	 */
 	public function test_a_counter_write_that_fails_refuses_the_call(): void {
+		$agent = get_current_user_id();
+		$later = $this->later();
+		$this->set_counter( $agent, $later . ':3' );
 		$this->fail_statements( 'INSERT' );
 
 		$result = $this->render();
 
-		$this->assertTrue( $result['isError'], 'The call is refused when the count cannot be written.' );
+		$this->assertTrue( $result['isError'], 'The call is refused when the count cannot be written, although the row is under the limit.' );
 		$this->assertSame( self::UNAVAILABLE, $this->refusal_text( $result ) );
 		$this->assertSame( 'steadhand_guardrail_blocked', $this->refusal_code( $result ) );
-		$this->assertSame( 'blocked', $this->latest_row( get_current_user_id() )['result'], 'The refusal is logged as blocked.' );
+		$this->assertSame( $later . ':3', $this->counter_row( $agent )['option_value'], 'The failed write leaves the row as it was.' );
+		$this->assertSame( 'blocked', $this->latest_row( $agent )['result'], 'The refusal is logged as blocked.' );
+	}
+
+	/**
+	 * A throw inside the count (here, from the query filter, on the write) refuses the call: admit() fails closed.
+	 */
+	public function test_a_throw_while_counting_refuses_the_call(): void {
+		$agent = get_current_user_id();
+		$later = $this->later();
+		$this->set_counter( $agent, $later . ':3' );
+		$this->filter(
+			'query',
+			static function ( mixed $query ): mixed {
+				if ( is_string( $query ) && str_contains( $query, self::TAG ) && str_contains( $query, 'INSERT' ) ) {
+					throw new \RuntimeException( 'A throw while counting.' );
+				}
+
+				return $query;
+			}
+		);
+
+		$result = $this->render();
+
+		$this->assertTrue( $result['isError'], 'A throw while counting refuses the call.' );
+		$this->assertSame( self::UNAVAILABLE, $this->refusal_text( $result ) );
+		$this->assertSame( $later . ':3', $this->counter_row( $agent )['option_value'], 'Nothing was written.' );
+	}
+
+	/**
+	 * A read-back that shows an older window than the current one refuses the call, although the stored row is fine.
+	 */
+	public function test_a_read_back_of_an_older_window_refuses_the_call(): void {
+		$agent = get_current_user_id();
+		$this->set_counter( $agent, $this->later() . ':3' );
+		$older = $this->window() - 5;
+		$this->filter(
+			'query',
+			static function ( mixed $query ) use ( $older ): mixed {
+				if ( is_string( $query ) && str_contains( $query, 'SELECT /* ' . self::TAG ) ) {
+					return "SELECT '" . $older . ":1' AS option_value";
+				}
+
+				return $query;
+			}
+		);
+
+		$result = $this->render();
+
+		$this->assertTrue( $result['isError'], 'A read back of an older window refuses the call.' );
+		$this->assertSame( self::UNAVAILABLE, $this->refusal_text( $result ) );
 	}
 
 	/**
@@ -290,14 +357,15 @@ final class ReadLimitTest extends ReadToolTestCase {
 	 */
 	public function test_a_read_back_that_fails_refuses_the_call(): void {
 		$agent = get_current_user_id();
-		$this->set_counter( $agent, $this->window() . ':3' );
+		$later = $this->later();
+		$this->set_counter( $agent, $later . ':3' );
 		$this->fail_statements( 'SELECT' );
 
 		$result = $this->render();
 
 		$this->assertTrue( $result['isError'], 'The call is refused when the count cannot be read back.' );
 		$this->assertSame( self::UNAVAILABLE, $this->refusal_text( $result ) );
-		$this->assertSame( $this->window() . ':4', $this->counter_row( $agent )['option_value'], 'The write before the failed read went through.' );
+		$this->assertSame( $later . ':4', $this->counter_row( $agent )['option_value'], 'The write before the failed read went through.' );
 	}
 
 	/**
@@ -336,30 +404,38 @@ final class ReadLimitTest extends ReadToolTestCase {
 	}
 
 	/**
-	 * A row for another window, of the right shape, is reset to 1 in the current window. An earlier window is the normal new minute;
-	 * a later one (a clock that was ahead) is reset the same way, so it gives the same one-window count and no more.
-	 *
-	 * @return array<string, array{0: int}>
+	 * A row for an earlier window is started again at 1 in the current window: the normal new minute, and a clock that was behind.
 	 */
-	public static function other_windows(): array {
-		return array(
-			'an earlier window' => array( -5 ),
-			'a later window'    => array( 1 ),
-		);
+	public function test_an_earlier_window_is_reset_to_one(): void {
+		$agent = get_current_user_id();
+		$this->set_counter( $agent, ( $this->window() - 5 ) . ':99' );
+
+		$this->assertFalse( $this->render()['isError'], 'A count from an earlier window does not carry over.' );
+		$this->assertSame( $this->window() . ':1', $this->counter_row( $agent )['option_value'] );
 	}
 
 	/**
-	 * Another window's row is reset to 1 in the current window, and the call is allowed.
-	 *
-	 * @dataProvider other_windows
-	 * @param int $offset The stored window, relative to the current one.
+	 * A later stored window (a clock that was ahead) is kept, and its count goes on by one: it under the limit is allowed.
 	 */
-	public function test_a_row_for_another_window_is_reset( int $offset ): void {
+	public function test_a_later_window_under_the_limit_is_allowed_and_counted_in_place(): void {
 		$agent = get_current_user_id();
-		$this->set_counter( $agent, ( $this->window() + $offset ) . ':99' );
+		$later = $this->later();
+		$this->set_counter( $agent, $later . ':5' );
 
-		$this->assertFalse( $this->render()['isError'], 'A count from another window does not carry over.' );
-		$this->assertSame( $this->window() . ':1', $this->counter_row( $agent )['option_value'] );
+		$this->assertFalse( $this->render()['isError'], 'A later window under the limit is allowed.' );
+		$this->assertSame( $later . ':6', $this->counter_row( $agent )['option_value'], 'The later window is kept and counted in place.' );
+	}
+
+	/**
+	 * A later stored window at the limit refuses the call and is not reset, so a server with a clock behind cannot reset the count.
+	 */
+	public function test_a_later_window_at_the_limit_is_refused_and_not_reset(): void {
+		$agent = get_current_user_id();
+		$later = $this->later();
+		$this->set_counter( $agent, $later . ':30' );
+
+		$this->assertTrue( $this->render()['isError'], 'A later window at the limit refuses the call.' );
+		$this->assertSame( $later . ':31', $this->counter_row( $agent )['option_value'], 'The later window is kept, not reset to 1.' );
 	}
 
 	/**

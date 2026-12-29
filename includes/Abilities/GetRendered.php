@@ -139,7 +139,16 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	}
 
 	/**
-	 * Returns the calls per agent per minute when the site sets no valid limit.
+	 * Returns the name of the filter that sets this ability's limit. The name is a literal here, so a search for it finds this file.
+	 *
+	 * @return string
+	 */
+	public function read_limit_filter(): string {
+		return 'steadhand_render_limit_per_minute';
+	}
+
+	/**
+	 * Returns the calls per minute an agent may make when the filter does not set a valid limit.
 	 *
 	 * @return int
 	 */
@@ -202,21 +211,23 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	private function render( \WP_Post $target ): string|\WP_Error {
 		global $post;
 
-		$previous        = $post;
-		$level           = ob_get_level();
-		$attached        = array();
-		$wrapped         = array();
-		$loop_depth      = 0;
-		$navigation_runs = 0;
-		$patterns        = array();
+		$previous           = $post;
+		$level              = ob_get_level();
+		$attached           = array();
+		$wrapped            = array();
+		$loop_depth         = 0;
+		$navigation_runs    = 0;
+		$navigation_pending = 0;
+		$patterns           = array();
+		$verdicts           = new \WeakMap();
 
 		ob_start();
 		try {
-			foreach ( self::render_guards( (int) $target->ID, $patterns, $loop_depth, $navigation_runs ) as $guard ) {
+			foreach ( self::render_guards( (int) $target->ID, $patterns, $loop_depth, $navigation_runs, $navigation_pending, $verdicts ) as $guard ) {
 				add_filter( $guard[0], $guard[1], $guard[2], $guard[3] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core filters, attached for this render only.
 				$attached[] = $guard;
 			}
-			self::wrap_render_callbacks( $wrapped, $loop_depth, $patterns, $navigation_runs );
+			self::wrap_render_callbacks( $wrapped, $loop_depth, $patterns, $navigation_runs, $navigation_pending );
 
 			// setup_postdata() alone does not set the global $post when the main query exists (WP_Query::setup_postdata
 			// sets the template globals only), so the global is set here. Filters read it through get_the_ID() and friends.
@@ -252,9 +263,20 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 *
 	 * @param mixed            $enclosing Parent block passed to pre_render_block, or null for a top-level block.
 	 * @param array<int, bool> &$patterns Synced-pattern verdicts of this render (synced_pattern_is_readable()).
+	 * @param \WeakMap         $verdicts  Verdicts already given to enclosing blocks in this render, keyed by the block.
 	 */
-	private static function parent_is_omitted( mixed $enclosing, array &$patterns ): bool {
-		return $enclosing instanceof \WP_Block && is_array( $enclosing->parsed_block ) && self::omit_block( $enclosing->parsed_block, $patterns );
+	private static function parent_is_omitted( mixed $enclosing, array &$patterns, \WeakMap $verdicts ): bool {
+		if ( ! $enclosing instanceof \WP_Block || ! is_array( $enclosing->parsed_block ) ) {
+			return false;
+		}
+
+		// Judged once per enclosing block in this render. omit_block() reads only the block and the synced-pattern memo, and
+		// neither changes within a render, so the verdict is the one omit_block() gives each time.
+		if ( ! isset( $verdicts[ $enclosing ] ) ) {
+			$verdicts[ $enclosing ] = self::omit_block( $enclosing->parsed_block, $patterns );
+		}
+
+		return $verdicts[ $enclosing ];
 	}
 
 	/**
@@ -291,8 +313,8 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 *
 	 * Core's term template and latest posts blocks do not set skip_inner_blocks, so WP_Block::render() would render their
 	 * inner blocks once before the callback runs, outside the count. Their callbacks discard that output. So while a render
-	 * runs, the four LOOP_BLOCKS types have skip_inner_blocks set to true, and only their callbacks render their inner
-	 * blocks. Only those four types are touched. For each one, the wrapper records whether the property existed and its
+	 * runs, the four LOOP_BLOCKS types and core/navigation have skip_inner_blocks set to true, and only their callbacks render
+	 * their inner blocks. Only those five types are touched. For each one, the wrapper records whether the property existed and its
 	 * value. restore_render_callbacks() puts the value back, or removes the property if it did not exist before (the
 	 * class has no declared property for it, and reads return null through __get()).
 	 *
@@ -301,11 +323,15 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 * callback takes one place in MAX_LISTING_BLOCKS_PER_RENDER, and one past the budget renders as ''. The count is a local of
 	 * this function too, so it is per render. Inside a loop these blocks are refused before they are counted.
 	 *
-	 * The navigation budget (MAX_NAVIGATION_BLOCKS_PER_RENDER) has its own count, $navigation_runs, shared with pre_render_block. Each
-	 * core/navigation block is counted once: pre_render_block counts the ones it refuses (the callback never runs for those), and
-	 * this wrapper counts the ones it passes, and also the ones a callback renders with WP_Block::render() directly, which never
-	 * reach pre_render_block. Past the budget the wrapper returns '' before omit_block() reads the menu. A navigation block in a
-	 * loop is refused before it is counted, as above.
+	 * The navigation budget (MAX_NAVIGATION_BLOCKS_PER_RENDER) has one count, $navigation_runs, shared with pre_render_block. A
+	 * core/navigation block is counted once. pre_render_block admits it before its menu is read (counting it, whether or not it
+	 * is then omitted) and sets $navigation_pending, so this wrapper, which runs next for that block, does not count it again.
+	 * A navigation block that reaches this wrapper without that (a callback calling WP_Block::render() directly) is counted here.
+	 * Past the budget the wrapper returns '' before omit_block() reads the menu. core/navigation also has skip_inner_blocks
+	 * forced while a render runs, so nothing renders between its admission and this wrapper, and its children are rendered only
+	 * by its own callback. Without that, WP_Block::render() would render each child once in its loop and again in the callback,
+	 * and each child would be read again.
+	 * A navigation block in a loop is refused before it is counted, as above.
 	 *
 	 * The limits: a loop or refused block from another plugin is not on either list, so it is not limited. A block type
 	 * registered during the render is not wrapped. A nested loop is refused before it takes a place in the loop budget. The
@@ -315,8 +341,9 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 * @param int                                                                                                                   $loop_depth Count of loop blocks running in this render, updated by the wrappers.
 	 * @param array<int, bool>                                                                                                      &$patterns  Synced-pattern verdicts of this render, shared with the render guards.
 	 * @param int                                                                                                                   &$navigation_runs Navigation blocks counted in this render (see below).
+	 * @param int                                                                                                                   &$navigation_pending 1 when pre_render_block admitted a navigation block whose callback runs next.
 	 */
-	private static function wrap_render_callbacks( array &$wrapped, int &$loop_depth, array &$patterns, int &$navigation_runs ): void {
+	private static function wrap_render_callbacks( array &$wrapped, int &$loop_depth, array &$patterns, int &$navigation_runs, int &$navigation_pending ): void {
 		// The loop budget of this render (MAX_LOOPS_PER_RENDER) and the listing budget (MAX_LISTING_BLOCKS_PER_RENDER).
 		// Every wrapper of the render shares them.
 		$loop_runs    = 0;
@@ -327,10 +354,18 @@ final class GetRendered extends Ability implements RateLimitedRead {
 				continue;
 			}
 
-			$original = $type->render_callback;
-			$is_loop  = in_array( $type->name, self::LOOP_BLOCKS, true );
-			$wrapper  = static function ( mixed ...$args ) use ( $original, &$loop_depth, &$loop_runs, &$listing_runs, &$navigation_runs, &$patterns ): mixed {
+			$original    = $type->render_callback;
+			$is_loop     = in_array( $type->name, self::LOOP_BLOCKS, true );
+			$forces_skip = $is_loop || 'core/navigation' === $type->name;
+			$wrapper     = static function ( mixed ...$args ) use ( $original, &$loop_depth, &$loop_runs, &$listing_runs, &$navigation_runs, &$navigation_pending, &$patterns ): mixed {
 				$block = $args[2] ?? null;
+
+				// A navigation block that pre_render_block admitted was counted there. The flag is read first, so every path below leaves it clear.
+				$navigation = $block instanceof \WP_Block && 'core/navigation' === $block->name;
+				$admitted   = $navigation && $navigation_pending > 0;
+				if ( $navigation ) {
+					$navigation_pending = 0;
+				}
 
 				// Both checks return '' the same way. The loop check runs first, so a block refused inside a loop is refused
 				// before the wrapper calls omit_block(). Core's pre_render_block and render_block layers still run for it, and
@@ -339,10 +374,10 @@ final class GetRendered extends Ability implements RateLimitedRead {
 					return '';
 				}
 
-				// The navigation budget. A navigation block that pre_render_block passed was not counted there, so it is counted
-				// here, once. Past the budget it renders as '' before omit_block() reads its menu. A navigation block rendered
-				// by a callback (WP_Block::render() called directly) never reaches pre_render_block, and is counted here alone.
-				if ( $block instanceof \WP_Block && 'core/navigation' === $block->name ) {
+				// The navigation budget. A navigation block that pre_render_block admitted is already counted. One that reaches this wrapper
+				// without that (a callback calling render() directly) is counted here, against the same count. Past the budget it renders as ''
+				// before omit_block() reads its menu.
+				if ( $navigation && ! $admitted ) {
 					if ( $navigation_runs >= self::MAX_NAVIGATION_BLOCKS_PER_RENDER ) {
 						return '';
 					}
@@ -393,7 +428,7 @@ final class GetRendered extends Ability implements RateLimitedRead {
 				'original' => $original,
 				'wrapper'  => $wrapper,
 			);
-			if ( $is_loop ) {
+			if ( $forces_skip ) {
 				$entry['skip'] = array(
 					'set'   => property_exists( $type, 'skip_inner_blocks' ),
 					'value' => property_exists( $type, 'skip_inner_blocks' ) ? $type->skip_inner_blocks : null,
@@ -402,7 +437,7 @@ final class GetRendered extends Ability implements RateLimitedRead {
 
 			$wrapped[]             = $entry;
 			$type->render_callback = $wrapper; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in finally.
-			if ( $is_loop ) {
+			if ( $forces_skip ) {
 				$type->skip_inner_blocks = true; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- A registry object's own property; restored in restore_render_callbacks().
 			}
 		}
@@ -466,7 +501,8 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 *   would read its row once per child.
 	 * - pre_render_block (PHP_INT_MAX), layer 2: blocks whose output is site data the agent could not read directly are
 	 *   omitted before they render (see omit_block()). A core/navigation block inside a loop, or past the navigation budget,
-	 *   renders as '' before its menu is read, and a navigation block refused here is counted (MAX_NAVIGATION_BLOCKS_PER_RENDER). It covers top-level blocks, and inner blocks that a parent renders
+	 *   renders as '' before its menu is read. An admitted navigation block is counted here (MAX_NAVIGATION_BLOCKS_PER_RENDER)
+	 *   before its menu is read, and the wrapper does not count it again. It covers top-level blocks, and inner blocks that a parent renders
 	 *   through WP_Block::render(). It also omits every child of an omitted block (parent_is_omitted()), because
 	 *   WP_Block::render() renders children before the parent's render_callback, where layer 1 acts.
 	 * - render_block (PHP_INT_MAX), layer 3: the same rule applied to the rendered output. WP_Block::render() applies
@@ -543,13 +579,15 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	 * The avatar filters run at PHP_INT_MAX, so a callback added by another plugin at a lower priority runs first and
 	 * cannot put a URL or markup back.
 	 *
-	 * @param int              $target_id       ID of the post being rendered.
-	 * @param array<int, bool> &$patterns       Synced-pattern verdicts of this render, shared with the guards that read them.
-	 * @param int              &$loop_depth     Loop blocks running in this render, updated by the wrappers (wrap_render_callbacks()).
-	 * @param int              &$navigation_runs Navigation blocks this render has counted against MAX_NAVIGATION_BLOCKS_PER_RENDER.
+	 * @param int              $target_id           ID of the post being rendered.
+	 * @param array<int, bool> &$patterns           Synced-pattern verdicts of this render, shared with the guards that read them.
+	 * @param int              &$loop_depth         Loop blocks running in this render, updated by the wrappers (wrap_render_callbacks()).
+	 * @param int              &$navigation_runs    Navigation blocks this render has counted against MAX_NAVIGATION_BLOCKS_PER_RENDER.
+	 * @param int              &$navigation_pending 1 when pre_render_block admitted a navigation block whose render callback runs next.
+	 * @param \WeakMap         $verdicts            Omission verdicts of the enclosing blocks in this render (parent_is_omitted()).
 	 * @return array<int, array{0: string, 1: callable, 2: int, 3: int}>
 	 */
-	private static function render_guards( int $target_id, array &$patterns, int &$loop_depth, int &$navigation_runs ): array {
+	private static function render_guards( int $target_id, array &$patterns, int &$loop_depth, int &$navigation_runs, int &$navigation_pending, \WeakMap $verdicts ): array {
 		return array(
 			array(
 				'pre_http_request',
@@ -577,25 +615,35 @@ final class GetRendered extends Ability implements RateLimitedRead {
 			),
 			array(
 				'pre_render_block',
-				static function ( mixed $pre, mixed $block, mixed $enclosing = null ) use ( &$patterns, &$loop_depth, &$navigation_runs ): mixed {
+				static function ( mixed $pre, mixed $block, mixed $enclosing = null ) use ( &$patterns, &$loop_depth, &$navigation_runs, &$navigation_pending, $verdicts ): mixed {
 					if ( ! is_array( $block ) ) {
 						return $pre;
 					}
 
 					$navigation = 'core/navigation' === ( $block['blockName'] ?? null );
 
-					// Refused before any menu is read: inside a loop (the wrapper refuses it there too), or past the budget. A
-					// navigation block refused here is counted, because the render callback never runs for it.
-					if ( $navigation && ( $loop_depth > 0 || $navigation_runs >= self::MAX_NAVIGATION_BLOCKS_PER_RENDER ) ) {
-						return '';
-					}
+					// Admitted here, before any menu is read, and counted in the budget the render callback's wrapper shares. Refused here
+					// inside a loop (the wrapper refuses it there too), or past the budget. Parents reach this filter before their children,
+					// so the outer blocks of a nest are admitted first.
+					if ( $navigation ) {
+						if ( $loop_depth > 0 || $navigation_runs >= self::MAX_NAVIGATION_BLOCKS_PER_RENDER ) {
+							return '';
+						}
 
-					$omitted = self::omit_block( $block, $patterns ) || self::parent_is_omitted( $enclosing, $patterns );
-					if ( $omitted && $navigation ) {
 						++$navigation_runs;
 					}
 
-					return $omitted ? '' : $pre;
+					if ( self::omit_block( $block, $patterns ) || self::parent_is_omitted( $enclosing, $patterns, $verdicts ) ) {
+						return '';
+					}
+
+					// An admitted navigation block whose callback runs next is flagged for the wrapper. Nothing renders between this filter
+					// and that callback, because core/navigation skips its inner-block loop (wrap_render_callbacks()).
+					if ( $navigation && null === $pre ) {
+						$navigation_pending = 1;
+					}
+
+					return $pre;
 				},
 				PHP_INT_MAX,
 				3,
@@ -1064,11 +1112,16 @@ final class GetRendered extends Ability implements RateLimitedRead {
 	public const MAX_LISTING_BLOCKS_PER_RENDER = 60;
 
 	/**
-	 * The most core/navigation blocks one render reads menus for. Each block that is read costs a menu read (and, for a block
-	 * with no ref, the fallback lookup), so a page of many navigation blocks is expensive: measured on 300 blocks, 919 statements
-	 * for blocks with a ref and 2,119 for blocks with none. A navigation block past the budget renders as '' before its menu is
-	 * read, and it costs no statement. Each navigation block counts once per render, whatever the layer that refuses it, and a
-	 * navigation block inside a loop renders as '' without a read and without counting (see wrap_render_callbacks()).
+	 * The most core/navigation blocks one render admits, and so the most menus it reads for navigation. A block is admitted when
+	 * pre_render_block passes it, or when its wrapper does for a block a callback renders directly. The count is one count for
+	 * both, so the bound is this number, not twice it. A navigation block past the budget renders as '' before its menu is read,
+	 * and it costs no statement. A navigation block inside a loop renders as '' without a read and without counting.
+	 *
+	 * Measured with the whole call (the render limit's two statements included), in a warm process: a page of 300 navigation
+	 * blocks that each name one published menu ran 51 statements, the same as ten (main: 919 for the blocks alone, before the
+	 * render limit). A nest of 300 navigation blocks, each with a ref, ran 24 statements, the same as a nest of ten (main: 640
+	 * at depth 300, and the outer block was missing from the output from depth 11). One block with 300 inline children ran 24,
+	 * the same as with 30 (main: 324).
 	 */
 	public const MAX_NAVIGATION_BLOCKS_PER_RENDER = 10;
 
