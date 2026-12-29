@@ -482,8 +482,11 @@ final class MenuFreshTest extends MenuWriteTestCase {
 		$this->assertSame( 'publish', $this->raw_row( $parent )->post_status, 'The parent must stay visible.' );
 	}
 
-	/** The most queries a hide of a parent with 20 draft children may run. Measured before and after the change; see the report. */
-	private const HIDE_QUERY_BOUND = 100;
+	/**
+	 * The most queries a hide of a parent with 20 draft children may run. Raised from 100 to 125 when the menu membership read became
+	 * uncached (about 15 reads in this call). The bound is there to catch a state read per child.
+	 */
+	private const HIDE_QUERY_BOUND = 125;
 
 	/**
 	 * Hide of a parent with 20 draft children: the children are not visible, so none needs its own state read. The call's queries are

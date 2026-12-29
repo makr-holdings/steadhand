@@ -592,7 +592,7 @@ final class SetPostTerms extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]
@@ -629,7 +629,7 @@ final class SetPostTerms extends Ability {
 		$before_error   = $this->before_error;
 		$before_warning = $this->before_warning;
 
-		// The post is made fresh before the first check, so the check reads the post as it is now.
+		// The post is made fresh before the first check in execute(), so the check reads the post as it is now.
 		if ( ! FreshPost::refresh( array( (int) $input['id'] ) ) ) {
 			return PostReader::not_found();
 		}

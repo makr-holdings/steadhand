@@ -385,7 +385,7 @@ final class UpdateMenu extends Ability {
 	 */
 	public function authorize_object( array $input ): bool {
 		// While the cache invalidation is suspended every operation is refused here, so the call is logged as blocked and no guardrail
-		// or write limit counts it. A custom-link add names no post, so the fresh-post refresh above does not catch it.
+		// or write limit counts it. A custom-link add names no post, so the fresh-post drop above does not catch it.
 		if ( FreshPost::suspended() ) {
 			return false;
 		}
@@ -464,7 +464,7 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]

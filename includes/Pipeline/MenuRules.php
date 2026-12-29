@@ -414,8 +414,13 @@ final class MenuRules {
 	}
 
 	/**
-	 * The one classic menu an item belongs to, or null. Null when the post is not a nav_menu_item, when it belongs to no menu, and
-	 * when it belongs to more than one.
+	 * The one classic menu an item belongs to, or null. Null when the post is not a nav_menu_item, when it belongs to no menu, when it
+	 * belongs to more than one, and when the read fails (a failed read is never taken for a menu).
+	 *
+	 * The read is core's wp_get_object_terms() with cache_results off. Core keeps the answer in the term-queries cache, keyed on the
+	 * terms last-changed value, and forget() does not clear it, so a cached answer could allow or refuse on a menu the stored rows no
+	 * longer name. Without the cache the query reads the term rows as they are now. Filters on the term read still run, as they do
+	 * for every core read.
 	 *
 	 * @param \WP_Post $item The item.
 	 */
@@ -424,7 +429,14 @@ final class MenuRules {
 			return null;
 		}
 
-		$terms = wp_get_object_terms( (int) $item->ID, 'nav_menu', array( 'update_term_meta_cache' => false ) );
+		$terms = wp_get_object_terms(
+			(int) $item->ID,
+			'nav_menu',
+			array(
+				'update_term_meta_cache' => false,
+				'cache_results'          => false,
+			)
+		);
 		if ( is_wp_error( $terms ) || 1 !== count( $terms ) ) {
 			return null;
 		}

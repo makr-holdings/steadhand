@@ -154,10 +154,10 @@ final class GetRenderedGalleryStoredRowTest extends MediaToolTestCase {
 	}
 
 	/**
-	 * The gallery check forgets the images without firing clean_post_cache() for them: the only post cleaned is the gallery's own, by the
-	 * refresh that dynamic_gallery_refused() makes before the check. Two images are listed, so a per-image clean would show.
+	 * The gallery check drops the gallery's own post and its images from the cache with forget(), which fires no clean_post_cache(), so
+	 * a read of a gallery fires none for any post. Two images are listed, so a per-image clean would show.
 	 */
-	public function test_the_gallery_check_fires_clean_post_cache_only_for_the_gallery_post(): void {
+	public function test_the_gallery_check_fires_no_clean_post_cache_for_the_gallery_post_or_its_images(): void {
 		$this->require_dynamic_gallery();
 		$this->act_as_agent();
 		$page = $this->admin_post( array( 'post_content' => self::GALLERY ) );
@@ -175,6 +175,6 @@ final class GetRenderedGalleryStoredRowTest extends MediaToolTestCase {
 			remove_action( 'clean_post_cache', $listener );
 		}
 
-		$this->assertSame( array( $page ), array_values( array_unique( $cleaned ) ), 'Only the gallery\'s own post is cleaned.' );
+		$this->assertSame( array(), $cleaned, 'A gallery read fires no clean_post_cache(), for the gallery\'s own post or for its images.' );
 	}
 }

@@ -253,7 +253,7 @@ final class SetFeaturedImage extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]
@@ -342,7 +342,7 @@ final class SetFeaturedImage extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// Every post and attachment the checks read is made fresh before the first check: the post, the new image and its parent
+		// Every post and attachment the checks read is made fresh before the first check in execute(): the post, the new image and its parent
 		// (fresh_post_ids()). The writer's check below makes them fresh again before it reads them.
 		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();

@@ -1,6 +1,7 @@
 <?php
 /**
- * The one place Steadhand makes a cached post fresh before a write, and the one place that reads a post for a read check.
+ * The one place Steadhand drops a cached post before an object check or a read check (forget(), which fires no action), and the one
+ * place that makes a post fresh after an allowed check (refresh(), which fires clean_post_cache()). It also holds the confirmed reads.
  *
  * @package Steadhand
  */
@@ -15,14 +16,15 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * A post read through the object cache can be stale: another request, or a scheduled publish, may have changed the row
- * since the cache was filled. The write paths make the post fresh first with clean_post_cache(), so that a write decides on
- * the stored row. WordPress's wp_suspend_cache_invalidation() turns clean_post_cache() into a no-op, so while it is on nothing
- * can be made fresh, and the write paths refuse instead (fail closed).
+ * since the cache was filled. So the pipeline drops each post an object check names from the cache (forget()) before the check,
+ * and the check decides on the stored row. Only an allowed call makes the post fresh with clean_post_cache() (refresh()), before
+ * the write that follows, so a refused call cleans nothing and bumps no last-changed value. WordPress's
+ * wp_suspend_cache_invalidation() turns clean_post_cache() into a no-op, so while it is on nothing can be made fresh and nothing
+ * can be dropped, and the checks refuse instead (fail closed).
  *
  * The read checks compare the cached object with the stored row (checked_post()). When they match, the cached object is used.
  * When the row is read cleanly and they differ, the post is built from the stored row, and the cache is not changed. A row that
- * cannot be read refuses the post. Nothing here fires clean_post_cache() on a read. The one read-path change to the cache is forget(),
- * which drops the object and meta entries of the posts a gallery check lists, with no action fired.
+ * cannot be read refuses the post. No read here fires clean_post_cache(); forget() drops the object and meta entries with no action fired.
  */
 final class FreshPost {
 

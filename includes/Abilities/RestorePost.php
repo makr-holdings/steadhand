@@ -276,7 +276,7 @@ final class RestorePost extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]
@@ -309,7 +309,7 @@ final class RestorePost extends Ability {
 	public function execute( array $input ): array|\WP_Error {
 		$post_id = (int) $input['id'];
 
-		// The post is made fresh before the first check, so the check reads the post as it is now.
+		// The post is made fresh before the first check in execute(), so the check reads the post as it is now.
 		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
 			return PostReader::not_found();
 		}

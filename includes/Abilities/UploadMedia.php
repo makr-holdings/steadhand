@@ -429,7 +429,7 @@ final class UploadMedia extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]
@@ -480,7 +480,7 @@ final class UploadMedia extends Ability {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public function execute( array $input ): array|\WP_Error {
-		// The parent is made fresh before the first check, so the check reads it as it is now.
+		// The parent is made fresh before the first check in execute(), so the check reads it as it is now.
 		$parent = (int) ( $input['parent'] ?? 0 );
 		if ( $parent > 0 && ! FreshPost::refresh( array( $parent ) ) ) {
 			return PostReader::not_found();

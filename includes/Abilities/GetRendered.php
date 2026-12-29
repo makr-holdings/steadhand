@@ -1077,8 +1077,9 @@ final class GetRendered extends Ability {
 	 * - the post ID core would read is not an integer or a string of digits, is below 1, or is a post the agent may not
 	 *   read (PostReader::readable_post()). The ID is worked out as core does: the postId context, or get_the_ID(). A value
 	 *   that is not numeric makes core drop its post_parent filter and list up to 100 images from the whole site, so it is refused.
-	 *   The post is made fresh first (FreshPost::refresh(), as navigation_post_is_unreadable() does), and a post that cannot be made
-	 *   fresh, because the cache invalidation is suspended, refuses the gallery.
+	 *   The post is dropped from the cache first (FreshPost::forget(), as navigation_post_is_unreadable() does), so the read is from the
+	 *   database and fires no clean_post_cache(), for a post the agent may read and for one it may not. A post that cannot be dropped,
+	 *   because the cache invalidation is suspended, refuses the gallery.
 	 *   The source is compared strictly: core's own switch compares loosely, and a source of true would match it.
 	 * - an attachment core would list cannot be confirmed: each ID core resolves is forgotten and primed from the database, and must
 	 *   match its whole stored row and pass MediaReader::readable_attachment(), so an image or caption read from a stale or foreign
@@ -1106,9 +1107,9 @@ final class GetRendered extends Ability {
 			return true;
 		}
 
-		// The same order as navigation_post_is_unreadable(): the post is made fresh, then read. A post that cannot be made fresh (invalidation
-		// suspended) refuses the gallery.
-		if ( ! FreshPost::refresh( array( $post_id ) ) ) {
+		// The same order as navigation_post_is_unreadable(): the post is dropped from the cache, then read. A post that cannot be dropped
+		// (invalidation suspended) refuses the gallery. A readable post is read again from the database, so its cached copy is the stored row.
+		if ( ! FreshPost::forget( array( $post_id ) ) ) {
 			return true;
 		}
 
@@ -1130,7 +1131,7 @@ final class GetRendered extends Ability {
 	 * which respects that method's cap. The rendered post's own row joins that batch, since core lists the images of that post, so
 	 * each image's parent (MediaReader::parent_permits()) is confirmed from the batch too.
 	 *
-	 * The gallery's own post is not forgotten here: dynamic_gallery_refused() makes it fresh with FreshPost::refresh() first.
+	 * The gallery's own post is not forgotten here: dynamic_gallery_refused() drops it from the cache with FreshPost::forget() first.
 	 *
 	 * An empty list is confirmed: there is nothing to print. The check is false when core has no such function or it does not return an
 	 * array, or when the attachments cannot be forgotten (the cache invalidation is suspended).
@@ -1543,10 +1544,11 @@ final class GetRendered extends Ability {
 			return true;
 		}
 
-		// Core decides whether the link renders from the cached post, so the cache is made fresh first. The check then approves the same
-		// object core reads: without it, a cached post that differs from its stored row could pass here and still be read as it is cached.
-		// A cache that cannot be made fresh (invalidation suspended) refuses the link.
-		if ( ! FreshPost::refresh( array( $id ) ) ) {
+		// Core decides whether the link renders from the cached post, so the cached copy is dropped first and the check reads the stored
+		// row. The check then approves the same object core reads: a readable post is read again into the cache from that row, and core
+		// renders it as it is stored. An unreadable post fires no clean_post_cache(), so a refused link changes nothing. A cache that
+		// cannot be dropped (invalidation suspended) refuses the link.
+		if ( ! FreshPost::forget( array( $id ) ) ) {
 			return true;
 		}
 
