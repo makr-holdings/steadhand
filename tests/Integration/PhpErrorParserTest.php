@@ -405,4 +405,94 @@ final class PhpErrorParserTest extends TestCase {
 		$this->assertSame( 3, $result['items'][0]['line'] );
 		$this->assertSame( 4, $result['skipped_lines'] );
 	}
+
+	/**
+	 * Parses one line with the test site's directories and a database name and table prefix, as ErrorLog passes them.
+	 *
+	 * @param string $line The line.
+	 * @return array<string, mixed> The first item.
+	 */
+	private function first_item( string $line ): array {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shop_db', 'wp7x_' );
+
+		return $parser->parse( $line, 5 )['items'][0];
+	}
+
+	public function test_a_double_slash_path_is_reduced_to_its_base_name(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at //srv/tools/secret/x.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at x.php here', $item['message'] );
+	}
+
+	public function test_a_wrapper_scheme_with_an_underscore_is_reduced_to_its_base_name(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at my_s:///srv/tools/secret/x.phar/src/A.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at A.php here', $item['message'] );
+		$this->assertStringNotContainsString( 'srv', $item['message'] );
+	}
+
+	public function test_a_path_with_a_space_is_reduced_whole(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at /srv/my secret/x.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at x.php here', $item['message'] );
+		$this->assertStringNotContainsString( 'secret', $item['message'] );
+	}
+
+	public function test_a_windows_path_with_a_space_is_reduced_whole(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  boom at C:\\Program Files\\secret\\x.php here in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'boom at x.php here', $item['message'] );
+	}
+
+	public function test_a_server_path_in_a_web_address_query_is_reduced_and_the_address_is_kept(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://example.com/index.php?file=/srv/secret/config.php in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'fetch https://example.com/index.php?file=config.php', $item['message'] );
+	}
+
+	public function test_userinfo_with_no_colon_is_masked_and_the_host_is_kept(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://TOKENabc123@host/x in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'fetch https://[redacted]@host/x', $item['message'] );
+		$this->assertStringNotContainsString( 'TOKENabc123', $item['message'] );
+	}
+
+	public function test_a_table_and_a_database_name_are_masked(): void {
+		$table    = $this->first_item( self::STAMP . " PHP Fatal error:  WordPress database error Table 'shop_db.wp7x_options' doesn't exist in /var/www/html/wp-content/a.php on line 3" );
+		$database = $this->first_item( self::STAMP . " PHP Fatal error:  Unknown database 'shop_db' in /var/www/html/wp-content/a.php on line 3" );
+
+		$this->assertStringNotContainsString( 'shop_db', $table['message'] );
+		$this->assertStringNotContainsString( 'wp7x_', $table['message'] );
+		$this->assertStringContainsString( "Table '[redacted]' doesn't exist", $table['message'] );
+		$this->assertSame( "Unknown database '[redacted]'", $database['message'] );
+	}
+
+	public function test_the_token_a_syntax_error_names_is_masked_in_each_form(): void {
+		$lines = array(
+			self::STAMP . ' PHP Parse error:  syntax error, unexpected identifier "secretvalue", expecting ";" in /var/www/html/wp-content/wp-config.php on line 4',
+			self::STAMP . " PHP Parse error:  syntax error, unexpected 'secretvalue' in /var/www/html/wp-content/wp-config.php on line 4",
+			self::STAMP . ' PHP Parse error:  syntax error, unexpected double-quoted string "secretvalue", expecting ")" in /var/www/html/wp-content/wp-config.php on line 4',
+		);
+
+		foreach ( $lines as $line ) {
+			$message = $this->first_item( $line )['message'];
+			$this->assertStringNotContainsString( 'secretvalue', $message );
+			$this->assertStringContainsString( 'syntax error, unexpected [redacted]', $message );
+		}
+	}
+
+	public function test_unexpected_end_of_file_is_kept_as_a_control(): void {
+		$item = $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected end of file in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'syntax error, unexpected end of file', $item['message'] );
+	}
+
+	public function test_ordinary_messages_and_plain_urls_still_read_usefully(): void {
+		$undefined = $this->first_item( self::STAMP . ' PHP Warning:  Undefined array key "foo" in /var/www/html/wp-content/plugins/x/x.php on line 9' );
+		$url       = $this->first_item( self::STAMP . ' PHP Warning:  fetch https://example.com/page?id=5 in /var/www/html/wp-content/a.php on line 3' );
+
+		$this->assertSame( 'Undefined array key "foo"', $undefined['message'] );
+		$this->assertSame( 'wp-content/plugins/x/x.php', $undefined['file'] );
+		$this->assertSame( 'fetch https://example.com/page?id=5', $url['message'] );
+	}
 }

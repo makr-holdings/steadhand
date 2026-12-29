@@ -1828,11 +1828,6 @@ final class PostWriter {
 		$data       = self::dated( $fields );
 		$data['ID'] = $post->ID;
 
-		// A locked post keeps its stored slug in this save, whatever core or a plugin derives for it. Core blanks the slug of a pending
-		// post whose caller may not publish, so the pin is what keeps a live child's address. The slug guard is not applied to a locked
-		// post, because its slug does not change; the pin is the last word on post_name. The pin stays armed for every save of this
-		// post inside the write, so a nested save from a save_post listener is pinned too.
-		$pin = $locked ? (string) $post->post_name : null;
 		unset( $keep['post_name'] );
 
 		// Core gives a draft that has no date the time it is published. edit_date makes core use the date it is given, so it
@@ -1846,8 +1841,17 @@ final class PostWriter {
 
 		// A save that sets a slug on a live status, or takes the post live, is checked before the write (verified_live_slug()). A
 		// locked post keeps its stored slug, so it is not checked here.
-		$status   = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
-		$live     = ! $locked && self::slug_is_live( $status ) && ( array_key_exists( 'post_name', $fields ) || ! self::slug_is_live( (string) $post->post_status ) );
+		$status = array_key_exists( 'post_status', $fields ) ? (string) $fields['post_status'] : (string) $post->post_status;
+		$live   = ! $locked && self::slug_is_live( $status ) && ( array_key_exists( 'post_name', $fields ) || ! self::slug_is_live( (string) $post->post_status ) );
+
+		// A locked post keeps its stored slug in this save, whatever core or a plugin derives for it. A save that sends no slug and does
+		// not take the post live keeps the stored slug too (SPEC §5: a call changes only the fields it sends). Core blanks the slug of a
+		// pending or draft post whose caller may not publish, so the pin is what keeps it. A live save without a slug is not pinned: its
+		// slug is checked and made unique below. The slug guard is not applied to a pinned post, because its slug does not change; the
+		// pin is the last word on post_name. The pin stays armed for every save of this post inside the write, so a nested save from a
+		// save_post listener is pinned too.
+		$pin = ( $locked || ( ! $live && ! array_key_exists( 'post_name', $fields ) ) ) ? (string) $post->post_name : null;
+
 		$verified = null;
 		if ( $live ) {
 			$verified = self::verified_live_slug(

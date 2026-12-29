@@ -1,7 +1,8 @@
 <?php
 /**
  * Reads the parts of an uploaded image that its header and its decoder do not check: whether a PNG is animated, whether its
- * container is whole, and how many scans a JPEG has.
+ * container is whole (every chunk's CRC, only the chunk types Steadhand accepts, and nothing after IEND), and whether a JPEG
+ * has bytes after its end-of-image marker or more scans than a still image needs.
  *
  * @package Steadhand
  */
@@ -15,7 +16,8 @@ defined( 'ABSPATH' ) || exit;
 /**
  * The readers stay inside the string they are given. Every length is checked against the bytes left before it is used, the
  * walk stops after a fixed number of chunks, and a container that cannot be walked to its end is MALFORMED, never guessed at.
- * Trailing bytes after the end of the container are not read: they are stored as sent, like any other extra bytes (SPEC §11).
+ * A PNG that has bytes after IEND is MALFORMED. A JPEG that has bytes after its end-of-image marker is refused by
+ * jpeg_has_trailing_bytes(); a JPEG that cannot be walked to its end is not refused here, as a damaged file is stored.
  */
 final class ImageFormat {
 
@@ -34,6 +36,36 @@ final class ImageFormat {
 	/** The most chunks one container is walked through. Far more than any still image has; a bound, not a format rule. */
 	private const MAX_CHUNKS = 4096;
 
+	/**
+	 * The PNG chunk types Steadhand accepts. The text and metadata chunks (tEXt, zTXt, iTXt, eXIf) are kept, as the upload rule
+	 * stores metadata as sent; any other type makes the container malformed.
+	 */
+	private const PNG_CHUNKS = array(
+		'IHDR',
+		'PLTE',
+		'IDAT',
+		'IEND',
+		'tRNS',
+		'cHRM',
+		'gAMA',
+		'iCCP',
+		'sBIT',
+		'sRGB',
+		'cICP',
+		'bKGD',
+		'hIST',
+		'pHYs',
+		'sPLT',
+		'tIME',
+		'tEXt',
+		'zTXt',
+		'iTXt',
+		'eXIf',
+		'acTL',
+		'fcTL',
+		'fdAT',
+	);
+
 	/** The eight bytes every PNG starts with. */
 	private const PNG_SIGNATURE = "\x89PNG\r\n\x1a\n";
 
@@ -41,10 +73,10 @@ final class ImageFormat {
 	private const PNG_CHUNK_OVERHEAD = 12;
 
 	/**
-	 * Reads a PNG container, chunk by chunk, up to IEND. A chunk's length is read as unsigned. A length that is negative (on a
-	 * 32-bit build) or runs past the end of the file makes the container malformed, before the chunk's type is looked at, so
-	 * the walk can never move backwards or past the end. An acTL chunk makes the file animated. A file that ends before IEND is
-	 * malformed.
+	 * Reads a PNG container, chunk by chunk, from the signature to the end of IEND. Each chunk's length is read as unsigned, and a
+	 * length that is negative (on a 32-bit build) or runs past the end of the file makes the container malformed, before the chunk's
+	 * type is looked at. Each chunk's CRC must match its type and data, each type must be in PNG_CHUNKS, and IEND must be the last
+	 * thing in the file. An acTL chunk makes the file animated. A file that ends before IEND is malformed.
 	 *
 	 * @param string $bytes The file.
 	 * @return string One of STILL, ANIMATED or MALFORMED.
@@ -55,7 +87,8 @@ final class ImageFormat {
 			return self::MALFORMED;
 		}
 
-		$offset = 8;
+		$offset   = 8;
+		$animated = false;
 
 		for ( $count = 0; $count < self::MAX_CHUNKS; ++$count ) {
 			if ( $offset + self::PNG_CHUNK_OVERHEAD > $length ) {
@@ -70,18 +103,121 @@ final class ImageFormat {
 				return self::MALFORMED;
 			}
 
-			if ( 'acTL' === $type ) {
-				return self::ANIMATED;
+			if ( ! in_array( $type, self::PNG_CHUNKS, true ) ) {
+				return self::MALFORMED;
 			}
 
-			if ( 'IEND' === $type ) {
-				return self::STILL;
+			// The CRC covers the type and the data, not the length. A chunk whose CRC does not match is damaged.
+			$crc = self::be32( $bytes, $offset + 8 + $size ) & 0xFFFFFFFF;
+			if ( ( crc32( substr( $bytes, $offset + 4, $size + 4 ) ) & 0xFFFFFFFF ) !== $crc ) {
+				return self::MALFORMED;
+			}
+
+			if ( 'acTL' === $type ) {
+				$animated = true;
 			}
 
 			$offset += self::PNG_CHUNK_OVERHEAD + $size;
+
+			if ( 'IEND' === $type ) {
+				// Nothing may follow IEND: bytes after the end are refused, as they are not part of the image.
+				return $offset === $length ? ( $animated ? self::ANIMATED : self::STILL ) : self::MALFORMED;
+			}
 		}
 
 		return self::MALFORMED;
+	}
+
+	/**
+	 * Whether a JPEG has bytes after its end-of-image marker (FF D9). The file is walked by its segments, so an FF D9 inside a
+	 * segment, such as in an embedded thumbnail, is not taken for the end. Only a file whose end marker is found, with bytes after
+	 * it, is true; a file that cannot be walked to its end is false, and is not refused here.
+	 *
+	 * @param string $bytes The file.
+	 * @return bool
+	 */
+	public static function jpeg_has_trailing_bytes( string $bytes ): bool {
+		$length = strlen( $bytes );
+		if ( $length < 4 || "\xFF\xD8" !== substr( $bytes, 0, 2 ) ) {
+			return false;
+		}
+
+		$offset = 2;
+		for ( $count = 0; $count < self::MAX_CHUNKS; ++$count ) {
+			if ( $offset + 1 >= $length || "\xFF" !== $bytes[ $offset ] ) {
+				return false;
+			}
+
+			$marker = ord( $bytes[ $offset + 1 ] );
+			if ( 0xFF === $marker ) {
+				++$offset; // Fill byte before a marker.
+				continue;
+			}
+
+			$offset += 2;
+			if ( 0xD9 === $marker ) {
+				return $offset < $length;
+			}
+
+			// Markers with no length: stuffed zero, TEM, SOI, and the restart markers RST0 to RST7.
+			if ( 0x00 === $marker || 0x01 === $marker || 0xD8 === $marker || ( $marker >= 0xD0 && $marker <= 0xD7 ) ) {
+				continue;
+			}
+
+			if ( $offset + 2 > $length ) {
+				return false;
+			}
+
+			$segment = ( ord( $bytes[ $offset ] ) << 8 ) | ord( $bytes[ $offset + 1 ] );
+			if ( $segment < 2 ) {
+				return false;
+			}
+
+			$offset += $segment;
+
+			// Start of scan: entropy-coded data follows, and it runs to the next marker that is not a restart or a stuffed zero.
+			if ( 0xDA === $marker ) {
+				$next = self::next_jpeg_marker( $bytes, $offset );
+				if ( null === $next ) {
+					return false;
+				}
+				$offset = $next;
+			}
+
+			if ( $offset > $length ) {
+				return false;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The offset of the next marker in entropy-coded data, from an offset: an FF not followed by a zero, a restart marker, or
+	 * another FF (a fill byte). Null if there is none.
+	 *
+	 * @param string $bytes  The file.
+	 * @param int    $offset Where the entropy-coded data starts.
+	 * @return int|null
+	 */
+	private static function next_jpeg_marker( string $bytes, int $offset ): ?int {
+		$length = strlen( $bytes );
+		if ( $offset >= $length ) {
+			return null;
+		}
+
+		$at = strpos( $bytes, "\xFF", $offset );
+
+		while ( false !== $at && $at + 1 < $length ) {
+			$next = ord( $bytes[ $at + 1 ] );
+			if ( 0x00 !== $next && ! ( $next >= 0xD0 && $next <= 0xD7 ) ) {
+				return $at;
+			}
+
+			$at = strpos( $bytes, "\xFF", $at + 1 );
+		}
+
+		return null;
 	}
 
 	/**

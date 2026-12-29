@@ -417,8 +417,11 @@ final class UploadMediaTest extends PostWriteTestCase {
 	 */
 	public function test_a_payload_of_exactly_five_megabytes_passes_the_size_rule(): void {
 		$this->act_as_agent( array( 'steadhand_media' => true ) );
-		$png    = $this->encode_image( 'png' );
-		$padded = $png . str_repeat( "\0", UploadMedia::MAX_BYTES - strlen( $png ) );
+		$png = $this->encode_image( 'png' );
+
+		// Padding goes in a tEXt chunk, so the container stays whole: bytes after IEND are refused.
+		$padded = $this->png_with_chunk( $png, 'tEXt', 'Comment' . "\0" . str_repeat( 'a', UploadMedia::MAX_BYTES - strlen( $png ) - 12 - 8 ) );
+		$this->assertSame( UploadMedia::MAX_BYTES, strlen( $padded ) );
 
 		$this->assertTrue( ( new UploadMedia() )->validate_input( $this->args( $padded, 'edge.png' ) ) );
 	}
@@ -636,10 +639,12 @@ final class UploadMediaTest extends PostWriteTestCase {
 	 */
 	public function test_a_jpeg_with_more_than_fifty_scans_is_refused(): void {
 		$this->act_as_agent( array( 'steadhand_media' => true ) );
-		$jpeg     = $this->encode_image( 'jpeg' );
-		$have     = substr_count( $jpeg, "\xFF\xDA" );
-		$fifty    = $jpeg . str_repeat( "\xFF\xDA", 50 - $have );
-		$fiftyone = $jpeg . str_repeat( "\xFF\xDA", 51 - $have );
+		$jpeg = $this->encode_image( 'jpeg' );
+		$have = substr_count( $jpeg, "\xFF\xDA" );
+
+		// The extra scan markers go before the end marker, so the file has no bytes after its end.
+		$fifty    = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\xDA", 50 - $have ) . "\xFF\xD9";
+		$fiftyone = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\xDA", 51 - $have ) . "\xFF\xD9";
 
 		$this->assertSame( 50, substr_count( $fifty, "\xFF\xDA" ) );
 		$this->assertTrue( ( new UploadMedia() )->validate_input( $this->args( $fifty, 'fifty.jpg' ) ), 'Exactly 50 scans is accepted.' );
@@ -659,6 +664,22 @@ final class UploadMediaTest extends PostWriteTestCase {
 		$this->refused( $this->args( substr( $png, 0, -12 ), 'cut.png' ), 'steadhand_invalid_input' );
 		$this->refused( $this->args( substr( $png, 0, 33 ) . pack( 'N', 0x80000000 ) . "IENDx\0\0\0\0", 'huge.png' ), 'steadhand_invalid_input' );
 		$this->refused( $this->args( substr( $png, 0, 33 ) . pack( 'N', 0xFFFFFFFF ) . "acTLx\0\0\0\0", 'huger.png' ), 'steadhand_invalid_input' );
+	}
+
+	/**
+	 * Bytes after a PNG's IEND, and after a JPEG's end marker, are refused as a malformed container, with nothing stored. A PNG with
+	 * text chunks, which the rule keeps, is still stored.
+	 */
+	public function test_bytes_after_the_end_of_a_png_or_jpeg_are_refused_and_a_png_with_text_is_stored(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$png  = $this->encode_image( 'png' );
+		$jpeg = $this->encode_image( 'jpeg' );
+
+		$this->refused( $this->args( $png . "\x00trailing", 'trail.png' ), 'steadhand_invalid_input' );
+		$this->refused( $this->args( $jpeg . 'trailing', 'trail.jpg' ), 'steadhand_invalid_input' );
+
+		$texted = $this->png_with_chunk( $png, 'tEXt', "Comment\0hello" );
+		$this->assertIsArray( $this->upload( $this->args( $texted, 'texted.png' ) ) );
 	}
 
 	/**

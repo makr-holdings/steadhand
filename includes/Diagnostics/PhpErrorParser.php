@@ -53,7 +53,38 @@ final class PhpErrorParser {
 	 * path (a leading slash, then segments), a Windows drive path and a UNC path. Segments exclude whitespace, quotes,
 	 * brackets and both separators, and each is a possessive run, so the pattern is linear in the length of the text.
 	 */
-	private const PATH = '~([A-Za-z][A-Za-z0-9+.\\-]{1,15}:\\/\\/[^\\s\\x27"<>]*+)|(?<![A-Za-z0-9_.\\-\\/\\\\])\\/[^\\s\\/\\\\\\x27"<>()\\[\\]{}:|*?,;]++(?:\\/[^\\s\\/\\\\\\x27"<>()\\[\\]{}:|*?,;]++)*+\\/?|(?<![A-Za-z0-9_])[A-Za-z]:[\\\\\\/][^\\s\\\\\\/\\x27"<>()\\[\\]{}:|*?,;]++(?:[\\\\\\/][^\\s\\\\\\/\\x27"<>()\\[\\]{}:|*?,;]++)*+[\\\\\\/]?|\\\\\\\\[^\\s\\\\\\/\\x27"<>()\\[\\]{}:|*?,;]++(?:[\\\\\\/][^\\s\\\\\\/\\x27"<>()\\[\\]{}:|*?,;]++)*+[\\\\\\/]?~';
+	private const PATH = '~' . self::URL_ALT . '|' . self::POSIX_PATH . '|' . self::DRIVE_PATH . '|' . self::UNC_PATH . '~';
+
+	/**
+	 * A URL, scheme included (group 1). The scheme may hold an underscore (a wrapper such as my_s:///).
+	 */
+	private const URL_ALT = '([A-Za-z][A-Za-z0-9+._\\-]{1,15}:\\/\\/[^\\s\\x27"<>]*+)';
+
+	/**
+	 * One character of a POSIX segment: not a separator, a quote, a bracket or punctuation, and not a space (a space is allowed
+	 * only between two runs of characters, so "my app" is one segment and "a path here" is not).
+	 */
+	private const POSIX_CHAR = '[^\\\\/\\s\\x27"<>()\\[\\]{}:|*?,;]';
+
+	/**
+	 * A POSIX path: one or more leading slashes (so "//srv/x" is caught too), segments with single spaces allowed, and an
+	 * optional trailing slash.
+	 */
+	private const POSIX_PATH = '(?<![A-Za-z0-9_.\\-\\/\\\\])\\/+(?:' . self::POSIX_SEG . '\\/+)*' . self::POSIX_SEG . '\\/?';
+
+	private const POSIX_SEG = '(?:' . self::POSIX_CHAR . '++(?:[ ]' . self::POSIX_CHAR . '++)*+)';
+
+	/**
+	 * A Windows drive path, with backslash or slash separators.
+	 */
+	private const DRIVE_PATH = '(?<![A-Za-z0-9_])[A-Za-z]:[\\\\\\/](?:' . self::WIN_SEG . '[\\\\\\/]+)*' . self::WIN_SEG . '[\\\\\\/]?';
+
+	/**
+	 * A UNC path, from two leading backslashes.
+	 */
+	private const UNC_PATH = '\\\\\\\\' . self::WIN_SEG . '(?:[\\\\\\/]+' . self::WIN_SEG . ')*[\\\\\\/]?';
+
+	private const WIN_SEG = '(?:[^\\\\\\/\\s\\x27"<>()\\[\\]{}:|*?,;]++(?:[ ][^\\\\\\/\\s\\x27"<>()\\[\\]{}:|*?,;]++)*+)';
 
 	/**
 	 * Engine label to the level name the ability returns.
@@ -83,14 +114,32 @@ final class PhpErrorParser {
 	private array $abspath_roots;
 
 	/**
+	 * The database name, as configured, or ''. A log line can name it in a connection or query error.
+	 *
+	 * @var string
+	 */
+	private string $db_name;
+
+	/**
+	 * The table prefix, as configured, or ''. A log line can name a table with it.
+	 *
+	 * @var string
+	 */
+	private string $table_prefix;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param string $content_dir WP_CONTENT_DIR.
-	 * @param string $abspath     ABSPATH.
+	 * @param string $content_dir  WP_CONTENT_DIR.
+	 * @param string $abspath      ABSPATH.
+	 * @param string $db_name      DB_NAME, or '' when it is not known.
+	 * @param string $table_prefix $wpdb->prefix, or '' when it is not known.
 	 */
-	public function __construct( string $content_dir, string $abspath ) {
+	public function __construct( string $content_dir, string $abspath, string $db_name = '', string $table_prefix = '' ) {
 		$this->content_roots = self::roots( $content_dir );
 		$this->abspath_roots = self::roots( $abspath );
+		$this->db_name       = $db_name;
+		$this->table_prefix  = $table_prefix;
 	}
 
 	/**
@@ -225,6 +274,8 @@ final class PhpErrorParser {
 		}
 
 		$text = self::reduce_paths( $text );
+		$text = $this->mask_database_names( $text );
+		$text = self::mask_parser_tokens( $text );
 
 		$text = trim( PostReader::cut_utf8( Redactor::text( $text ), self::MAX_TEXT_BYTES ) );
 
@@ -254,6 +305,9 @@ final class PhpErrorParser {
 	/**
 	 * Callback for reduce_paths(): a URL is kept, and a path becomes its base name.
 	 *
+	 * A web address is kept, but its userinfo is masked (the part before the @, with or without a colon) and any server path in
+	 * its query string is reduced, as a bare path is: a page that takes a file name as a parameter logs the path it was given.
+	 *
 	 * @param array<int, string> $m Match groups: 1 is the URL alternative and is non-empty only for a URL.
 	 * @return string Replacement.
 	 */
@@ -264,11 +318,59 @@ final class PhpErrorParser {
 
 		// Only a web address is kept whole. Any other scheme (file://, phar://, php://filter/...resource=, zip://, compress.zlib://)
 		// wraps a server path, so it is reduced to its last segment, as a bare path is.
-		if ( 1 === preg_match( '~^(?:https?|ftps?|wss?)://~i', $m[0] ) ) {
-			return $m[0];
+		if ( 1 !== preg_match( '~^(?:https?|ftps?|wss?)://~i', $m[0] ) ) {
+			return self::base_name( (string) preg_replace( '~^[A-Za-z][A-Za-z0-9+._\-]{1,15}://~', '', $m[0] ) );
 		}
 
-		return self::base_name( (string) preg_replace( '~^[A-Za-z][A-Za-z0-9+.\-]{1,15}://~', '', $m[0] ) );
+		$url = (string) preg_replace( '~^((?:https?|ftps?|wss?)://)[^/\s?#@]*@~i', '$1' . Redactor::MASK . '@', $m[0] );
+		$cut = strpos( $url, '?' );
+		if ( false === $cut ) {
+			return $url;
+		}
+
+		return substr( $url, 0, $cut ) . '?' . self::reduce_paths( substr( $url, $cut + 1 ) );
+	}
+
+	/**
+	 * Masks the database name and the table names a log line can carry: a quoted or backticked name after "table" or "database"
+	 * (for example Table 'db.wp_options' doesn't exist), the configured database name, and a core table name with the configured
+	 * prefix. Over-redaction is acceptable here.
+	 *
+	 * @param string $text Text after the path reduction.
+	 * @return string
+	 */
+	private function mask_database_names( string $text ): string {
+		$text = (string) preg_replace( '~\b(table|database|db)\s+(?:\x27[^\x27]*\x27|`[^`]*`|"[^"]*")~i', "$1 '" . Redactor::MASK . "'", $text );
+
+		if ( strlen( $this->db_name ) >= 3 ) {
+			$text = (string) preg_replace( '~\b' . preg_quote( $this->db_name, '~' ) . '\b~', Redactor::MASK, $text );
+		}
+
+		if ( '' !== $this->table_prefix ) {
+			$tables = 'options|posts|postmeta|users|usermeta|terms|termmeta|term_taxonomy|term_relationships|comments|commentmeta|links|sitemeta|blogs|blogmeta|site|signups|registration_log|usermeta';
+			$text   = (string) preg_replace( '~\b' . preg_quote( $this->table_prefix, '~' ) . '(?:' . $tables . ')\b~', Redactor::MASK, $text );
+		}
+
+		return $text;
+	}
+
+	/**
+	 * Masks the token a PHP syntax message names, such as unexpected identifier "secret", unexpected 'secret' or unexpected
+	 * double-quoted string "secret". Only the word that PHP quotes is masked; "unexpected end of file" is kept.
+	 *
+	 * @param string $text Text after the path reduction.
+	 * @return string
+	 */
+	private static function mask_parser_tokens( string $text ): string {
+		$result = preg_replace_callback(
+			'~unexpected (?:(?:identifier|variable|single-quoted string|double-quoted string|integer|floating-point number|token|constant string|comment)\s+)?(?:"[^"]*"|\x27[^\x27]*\x27|[^\s,"\x27]+)~',
+			static function ( array $m ): string {
+				return str_starts_with( $m[0], 'unexpected end' ) ? $m[0] : 'unexpected ' . Redactor::MASK;
+			},
+			$text
+		);
+
+		return is_string( $result ) ? $result : $text;
 	}
 
 	/**

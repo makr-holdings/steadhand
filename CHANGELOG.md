@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Security
+- Security: `upload-media` refuses a PNG whose chunk CRC does not match, whose chunk type is not on the list in `docs/SPEC.md` (the `upload-media` bullet), or that has bytes after IEND. It refuses a JPEG that has bytes after its end-of-image marker. Before, the PNG check read only the chunk lengths and nothing after the end was checked.
+- Security: `update-post` no longer blanks the slug of a pending post when the call sends no `slug` (WordPress's own blanking for a caller without `steadhand_publish`). The stored slug is kept, as SPEC §5 says a call changes only the fields it sends.
+- Security: `get-diagnostics` masks the configured database name and table prefix wherever a log message names them, the token a PHP syntax error quotes (`unexpected identifier "x"`, `unexpected 'x'`, `unexpected double-quoted string "x"`), and a table or database name after `table` or `database` in a database error. Before, a message could name the database and its tables.
+- Security: `get-diagnostics` reduces a server path that a log message carries in a web address's query string, and a path with spaces in it, and a path that begins with `//` or uses a wrapper with an underscore in its scheme (`my_s:///…`). Before, these kept the path.
+- Security: credentials in a URL with no colon (`https://token@host/`) are masked in every redacted text, including the change log, as credentials with a colon already were. Before, a bare token in the userinfo was kept.
+
+### Changed
+- `upload-media` refuses a JPEG with bytes after its end-of-image marker, such as a camera's motion photo with a video appended, as a malformed container. A still image is unaffected.
+- `update-post` keeps the stored slug of a draft, pending or auto-draft post when the call sends no `slug` and does not take the post live. WordPress blanked the slug of a pending post for a caller without `steadhand_publish`, so the post's address changed without the call asking for it. A call that sends `slug` is unchanged.
+- `get-diagnostics` keeps a web address's host and path but masks its userinfo, and `unexpected end of file` in a syntax error is kept as before. A message that names the database or a table shows `[redacted]` in their place.
+
 ## [0.5.11] - 2026-12-29
 
 ### Security

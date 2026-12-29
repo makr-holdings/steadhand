@@ -51,6 +51,14 @@ final class RedactorTest extends TestCase {
 		);
 	}
 
+	/**
+	 * Userinfo with no colon, which is a bare token, is masked as a credential is, and the host is kept. A plain URL is not changed.
+	 */
+	public function test_bare_url_userinfo_is_masked_and_a_plain_url_is_not(): void {
+		$this->assertText( 'https://[redacted]@host.example/x', 'https://TOKENabc123@host.example/x' );
+		$this->assertText( 'https://example.com/page?id=5', 'https://example.com/page?id=5' );
+	}
+
 	public function test_url_userinfo_is_masked_and_the_host_kept(): void {
 		$this->assertText(
 			'https://[redacted]@example.com/path',

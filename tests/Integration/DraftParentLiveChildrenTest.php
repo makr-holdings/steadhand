@@ -1497,10 +1497,10 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 	}
 
 	/**
-	 * Control: a pending save of a parent with no live child keeps today's behaviour. Core blanks the slug of a pending post whose caller
-	 * may not publish, and the save still succeeds.
+	 * A pending save of a draft parent with no live child, that sends no slug, keeps the stored slug. Core would blank it for a caller
+	 * who may not publish; SPEC §5 says a call changes only the fields it sends.
 	 */
-	public function test_control_a_pending_save_with_no_live_child_keeps_core_behaviour(): void {
+	public function test_a_pending_save_without_a_slug_keeps_the_stored_slug(): void {
 		$parent = $this->page( 'draft', 'lonely-parent' );
 		$this->act_as_agent();
 
@@ -1513,7 +1513,25 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		);
 
 		$this->assertSame( 'pending', $out['status'] );
-		$this->assertSame( '', (string) get_post( $parent )->post_name, 'Core blanks the slug of a pending post for this caller.' );
+		$this->assertSame( 'lonely-parent', (string) get_post( $parent )->post_name );
+	}
+
+	/**
+	 * Negative: a drafts-only agent's pending save that sends no slug does not move or blank the stored slug.
+	 */
+	public function test_a_drafts_only_agent_cannot_move_or_blank_a_slug_by_saving_without_one(): void {
+		$parent = $this->page( 'draft', 'held-slug' );
+		$this->act_as_agent();
+
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'     => $parent,
+				'status' => 'pending',
+			)
+		);
+
+		$this->assertSame( 'held-slug', (string) get_post( $parent )->post_name );
 	}
 
 	// ----------------------------------------------------------------------------------------------------------------------

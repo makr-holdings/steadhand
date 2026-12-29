@@ -481,11 +481,11 @@ final class Redactor {
 		$text = self::replace( '/(\bAuthorization[ \t]*:[ \t]*)[^\r\n]*/i', '${1}' . self::MASK, $text );
 		$text = self::replace( '/(\b(?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]*/i', '${1}' . self::MASK, $text );
 
-		// URL userinfo: scheme://user:pass@host becomes scheme://[redacted]@host. The userinfo has a colon, holds no
+		// URL userinfo: scheme://user:pass@host and scheme://token@host become scheme://[redacted]@host. The userinfo holds no
 		// slash or space, and ends at the last @ before the first slash or space, so ? and # may be in a password and
-		// an email address in a path is not taken for it. A possessive run cannot find the last @, so the alternation
-		// consumes an @ only when another @ follows before any slash or space.
-		$text = self::replace( '~(\b[a-z][a-z0-9+.\-]{0,15}:\/\/)(?=[^\s\/@]*?:)(?:[^\s\/@]|@(?=[^\s\/@]*+@))*+@~i', '${1}' . self::MASK . '@', $text );
+		// an email address in a path is not taken for it. A userinfo with no colon (a bare token) is masked too. A possessive run
+		// cannot find the last @, so the alternation consumes an @ only when another @ follows before any slash or space.
+		$text = self::replace( '~(\b[a-z][a-z0-9+.\-]{0,15}:\/\/)(?:[^\s\/@]|@(?=[^\s\/@]*+@))*+@~i', '${1}' . self::MASK . '@', $text );
 
 		$text = self::replace( '/(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{4,1024}\.[A-Za-z0-9_\-]{4,1024}\.[A-Za-z0-9_\-]{0,1024}/', self::MASK, $text );
 
