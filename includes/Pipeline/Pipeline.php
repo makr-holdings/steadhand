@@ -652,6 +652,15 @@ final class Pipeline {
 				return $this->run_write( $ability, $prepared );
 			}
 
+			// The per-minute limit of a read ability that has one (RateLimitedRead). It runs here, after the checks above allowed
+			// the call and before execute(), so a call refused earlier does not count. A call past the limit is logged as blocked.
+			if ( $ability instanceof RateLimitedRead ) {
+				$admitted = ReadLimit::admit( $ability, get_current_user_id() );
+				if ( is_wp_error( $admitted ) ) {
+					return $this->finish( $ability, Entry::RESULT_BLOCKED, $admitted, $this->loggable( $ability, $prepared ), $target );
+				}
+			}
+
 			// (d) Execute. Never leak an exception message to the caller.
 			try {
 				$output = $ability->execute( $prepared );

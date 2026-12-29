@@ -1,12 +1,12 @@
 # Steadhand extension points
 
-**Status:** Steadhand defines seven filters and fourteen actions so far (see [Filters](#filters) and [Actions](#actions)), and the public guardrail classes in the [Guardrail API](#guardrail-api) section. This page is the reference for the public extension points that Steadhand Pro and third-party code will build on. It fills in as each extension point is built. The plan is in [SPEC.md](SPEC.md), section 9.1.
+**Status:** Steadhand defines nine filters and fourteen actions so far (see [Filters](#filters) and [Actions](#actions)), and the public guardrail classes in the [Guardrail API](#guardrail-api) section. This page is the reference for the public extension points that Steadhand Pro and third-party code will build on. It fills in as each extension point is built. The plan is in [SPEC.md](SPEC.md), section 9.1.
 
 ## Current extension points
 
-Steadhand defines seven filters, documented in [Filters](#filters), and fourteen actions, documented in [Actions](#actions). The [Guardrail API](#guardrail-api) section documents the public classes that third-party guardrail rules use.
+Steadhand defines nine filters, documented in [Filters](#filters), and fourteen actions, documented in [Actions](#actions). The [Guardrail API](#guardrail-api) section documents the public classes that third-party guardrail rules use.
 
-To check, run this from the repository root. It lists the call sites of Steadhand's own hooks: the filters `steadhand_allowed_options`, `steadhand_allowed_post_types`, `steadhand_client_ip`, `steadhand_daily_write_limit`, `steadhand_log_read_calls`, `steadhand_log_retention_days` and `steadhand_rate_limit_per_minute`, and the actions `steadhand_admin_agent_row`, `steadhand_admin_guardrails`, `steadhand_admin_log_entry`, `steadhand_admin_log_toolbar`, `steadhand_agent_capabilities_changed`, `steadhand_agent_created`, `steadhand_agent_deleted`, `steadhand_agent_disabled`, `steadhand_agent_enabled`, `steadhand_agent_ip_refused`, `steadhand_agent_ips_changed`, `steadhand_log_entry_stored`, `steadhand_presets_changed` and `steadhand_register_guardrails`. It also lists the WordPress hooks that Steadhand calls rather than attaches to: `the_content` (which `get-rendered` runs on purpose), `wp_get_nav_menu_items` (the classic menu reader), `image_memory_limit` (the media tools), `wp_check_post_lock_window` (the edit-lock rule) `wp_update_nav_menu` (which the menu writer fires, as wp-admin does) and `application_password_failed_authentication` (which the IP allowlist's second layer fires, as core does for a wrong password). Today the output has twenty-eight lines: one for each of the twenty-one Steadhand hook calls (seven filters and fourteen actions), one for each of the six other WordPress hook calls, and one comment line that mentions `wp_update_nav_menu`. Any other `apply_filters()` or `do_action()` call in this output is a mistake, or a new extension point that needs a section here:
+To check, run this from the repository root. It lists the call sites of Steadhand's own hooks. Today it prints 30 lines: nine filter lines, fourteen action lines, six lines for WordPress hooks that Steadhand calls rather than attaches to, and one comment line. The filters are `steadhand_allowed_options`, `steadhand_allowed_post_types`, `steadhand_client_ip`, `steadhand_daily_write_limit`, `steadhand_log_failed_reads`, `steadhand_log_read_calls`, `steadhand_log_retention_days`, `steadhand_rate_limit_per_minute` and `steadhand_render_limit_per_minute`. The render limit's filter line is the one in `ReadLimit` that shows `apply_filters( $ability->read_limit_filter(), ...)`: that line shows a variable, not the hook's name. The name itself is the literal returned by `GetRendered::read_limit_filter()`, so search for it there. the actions `steadhand_admin_agent_row`, `steadhand_admin_guardrails`, `steadhand_admin_log_entry`, `steadhand_admin_log_toolbar`, `steadhand_agent_capabilities_changed`, `steadhand_agent_created`, `steadhand_agent_deleted`, `steadhand_agent_disabled`, `steadhand_agent_enabled`, `steadhand_agent_ip_refused`, `steadhand_agent_ips_changed`, `steadhand_log_entry_stored`, `steadhand_presets_changed` and `steadhand_register_guardrails`.. The WordPress hooks are `the_content` (which `get-rendered` runs on purpose), `wp_get_nav_menu_items` (the classic menu reader), `image_memory_limit` (the media tools), `wp_check_post_lock_window` (the edit-lock rule), `wp_update_nav_menu` (which the menu writer fires, as wp-admin does) and `application_password_failed_authentication` (which the IP allowlist's second layer fires, as core does for a wrong password). The comment line is the one in `MenuWriter.php` that mentions `wp_update_nav_menu`. Any other `apply_filters()` or `do_action()` call in this output is a mistake, or a new extension point that needs a section here:
 
 ```
 grep -rnE "apply_filters\(|do_action\(" includes steadhand.php uninstall.php --exclude-dir=vendor
@@ -233,6 +233,36 @@ This example allows 60 writes a minute for every agent:
 ```php
 add_filter(
 	'steadhand_rate_limit_per_minute',
+	static fn( int $limit ): int => 60
+);
+```
+
+This filter is public API. The [stability policy](#stability-policy) above applies. Any new parameter will go at the end.
+
+### `steadhand_render_limit_per_minute`
+
+Sets how many `steadhand/get-rendered` calls an agent may make in one minute. It is applied in `Steadhand\Pipeline\ReadLimit` on every call of that ability, after its permission and object checks have allowed the call and before it renders. A call past the limit is refused with the code `steadhand_guardrail_blocked` (422) and the text "This agent has rendered too many pages in the last minute. Wait a minute, then try again.", and it is logged as `blocked`.
+
+- **Since:** unreleased.
+- **Type:** filter.
+- **Parameters:**
+  - `$limit` (`int`), the current limit. The default is 30.
+  - `$user_id` (`int`), the agent user making the call.
+- **Return:** `int`, a whole number from 1 to 600. Steadhand checks it before use:
+  - A string made only of digits, such as `'60'`, is converted to an integer.
+  - Any other value is replaced by 30, the default. This covers zero, negative numbers, floats, booleans, `null`, arrays and other strings. A value above 600 is not reduced to 600; it also gives 30.
+  - If a callback throws, 30 is used.
+- **It cannot turn the limit off.** Zero and negative numbers give 30, not no limit.
+- **A broken filter can raise the limit.** The fallback is the default, not the number you meant, and Steadhand does not report it. Check what your callback returns.
+- **What is counted:** the calls of `get-rendered` by this agent that reached the limit check, in the current minute (the minute is `floor( time() / 60 )`, a fixed window, so up to twice the limit can pass across a minute boundary). A call that the limit refuses is counted too. A call refused by the permission or object check is not counted.
+- **Where the count is kept:** one row per agent in the options table, named `steadhand_render_count_<user ID>`, not autoloaded. Its value is `<window>:<count>`. A stored window later than the current one (a clock that was ahead) is kept and counted in place, so after a clock is set backwards the agent stays at that window's count until the clock catches up: the call is refused, not reset. A stored window earlier than the current one starts again at 1. A stored value that does not have the form `<digits>:<digits>` refuses the calls of that agent until the row is deleted. A row whose window is far ahead (after a clock jump) is kept the same way, so its calls are refused until the clock reaches that window or the row is deleted; deleting the row clears it, as it does for a malformed value.
+- **The name is a literal in the ability.** `GetRendered::read_limit_filter()` returns `steadhand_render_limit_per_minute`, so a search for the name finds that file. `ReadLimit` passes that name to `apply_filters()` as a variable, so the grep in this section does not print this call, and it is not in the names list above for that reason. It is one of the nine filters. No other read ability has a limit yet.
+
+This example allows 60 renders a minute for every agent:
+
+```php
+add_filter(
+	'steadhand_render_limit_per_minute',
 	static fn( int $limit ): int => 60
 );
 ```
