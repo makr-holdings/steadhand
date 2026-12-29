@@ -763,7 +763,10 @@ final class RefreshAfterCheckTest extends PostWriteTestCase {
 				return array( array( $post ), fn() => $this->execute_ability( $ability, array( 'id' => $post ) ) );
 
 			case 'steadhand/restore-post':
-				$trashed = $this->trashed_admin_post();
+				// The agent trashes its own draft, so the restore is one the agent may make: only the suspension refuses it.
+				$trashed = $this->own_draft( $agent, 'Own trash text' );
+				$this->assertIsArray( $this->execute_ability( 'steadhand/trash-post', array( 'id' => $trashed ) ), 'Control: the agent trashes its own draft.' );
+				$this->assertSame( 'trash', get_post( $trashed )->post_status, 'Control: the draft is in the trash.' );
 
 				return array( array( $trashed ), fn() => $this->execute_ability( $ability, array( 'id' => $trashed ) ) );
 
@@ -812,6 +815,7 @@ final class RefreshAfterCheckTest extends PostWriteTestCase {
 	 */
 	public function test_refusal_while_cache_invalidation_is_suspended_keeps_its_code_and_text( string $ability ): void {
 		[ $posts, $call ] = $this->suspension_case( $ability );
+		$before           = $this->stored_state( $posts );
 
 		$result = null;
 		wp_suspend_cache_invalidation( true );
@@ -830,6 +834,35 @@ final class RefreshAfterCheckTest extends PostWriteTestCase {
 		foreach ( $posts as $post ) {
 			$this->assertNotContains( $post, $cleaned, "$ability: a suspended refusal fires no clean_post_cache() for post $post." );
 		}
+		$this->assertSame( $before, $this->stored_state( $posts ), "$ability: nothing is written while cache invalidation is suspended." );
+	}
+
+	/**
+	 * The stored state a write would change, read from the tables: the named posts' rows, their meta and term rows, and the row
+	 * counts of the posts, meta and term tables. Read from the database, never through the object cache.
+	 *
+	 * @param int[] $posts Post IDs the call names.
+	 * @return array<string, mixed>
+	 */
+	private function stored_state( array $posts ): array {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The test reads the stored rows directly, and the IDs are cast to integers.
+		$ids = implode( ',', array_map( 'intval', $posts ) );
+
+		$state = array(
+			'posts'  => $wpdb->get_results( "SELECT * FROM {$wpdb->posts} WHERE ID IN ($ids) ORDER BY ID", ARRAY_A ),
+			'meta'   => $wpdb->get_results( "SELECT * FROM {$wpdb->postmeta} WHERE post_id IN ($ids) ORDER BY meta_id", ARRAY_A ),
+			'terms'  => $wpdb->get_results( "SELECT * FROM {$wpdb->term_relationships} WHERE object_id IN ($ids) ORDER BY object_id, term_taxonomy_id", ARRAY_A ),
+			'counts' => array(
+				$wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts}" ),
+				$wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->postmeta}" ),
+				$wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->term_relationships}" ),
+			),
+		);
+		// phpcs:enable
+
+		return $state;
 	}
 
 	public function test_undo_of_a_terms_change_refused_at_the_object_check_fires_no_clean(): void {

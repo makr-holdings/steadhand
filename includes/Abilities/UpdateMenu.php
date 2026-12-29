@@ -607,7 +607,7 @@ final class UpdateMenu extends Ability {
 			return PostReader::not_found();
 		}
 
-		// The posts the check reads are made fresh first, so the check sees them as they are now.
+		// The posts the check reads are made fresh again, so the check sees them as they are now.
 		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();
 		}
