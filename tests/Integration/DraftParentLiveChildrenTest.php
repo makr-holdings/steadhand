@@ -2203,4 +2203,144 @@ final class DraftParentLiveChildrenTest extends TrashTestCase {
 		$this->assertSame( $parent, $result );
 		$this->assertSame( 'moved-post', (string) get_post( $parent )->post_name );
 	}
+
+	/**
+	 * A slug is pinned for the call's own pass only. A pending post that a save_post listener publishes inside the agent's write gets
+	 * WordPress's unique slug, so two live posts do not share one address.
+	 */
+	public function test_a_listener_that_publishes_a_pending_post_inside_the_write_gets_a_unique_slug(): void {
+		$live    = $this->page( 'publish', 'clash' );
+		$pending = $this->page( 'pending', 'x' );
+		$this->store_slug( $pending, 'clash' );
+		$this->act_as_agent();
+
+		$done     = false;
+		$listener = static function ( int $id ) use ( &$done, $pending ): void {
+			if ( $done || $id !== $pending || 'pending' !== get_post_status( $id ) ) {
+				return;
+			}
+			$done = true;
+			wp_update_post(
+				array(
+					'ID'          => $id,
+					'post_status' => 'publish',
+				)
+			);
+		};
+		add_action( 'save_post', $listener, 10, 1 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $pending,
+					'title' => 'Retitled',
+				)
+			);
+		} finally {
+			remove_action( 'save_post', $listener, 10 );
+		}
+
+		$this->assertSame( 'publish', get_post_status( $pending ) );
+		$this->assertSame( 'clash-2', (string) get_post( $pending )->post_name );
+		$this->assertSame( 'clash', (string) get_post( $live )->post_name );
+	}
+
+	/**
+	 * A live post's slug that a save_post listener sets inside the agent's write is kept, as the listener set it.
+	 */
+	public function test_a_listener_that_sets_a_live_slug_inside_the_write_is_not_reverted(): void {
+		$post = $this->page( 'publish', 'mine' );
+		$this->act_as_agent( array( 'steadhand_publish' => true ) );
+
+		$done     = false;
+		$listener = static function ( int $id ) use ( &$done, $post ): void {
+			if ( $done || $id !== $post ) {
+				return;
+			}
+			$done = true;
+			wp_update_post(
+				array(
+					'ID'        => $id,
+					'post_name' => 'by-plugin',
+				)
+			);
+		};
+		add_action( 'save_post', $listener, 10, 1 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $post,
+					'title' => 'Retitled',
+				)
+			);
+		} finally {
+			remove_action( 'save_post', $listener, 10 );
+		}
+
+		$this->assertSame( 'by-plugin', (string) get_post( $post )->post_name );
+	}
+
+	/**
+	 * A slug that a wp_insert_post_data filter sets on a live post is not reverted by the pin.
+	 */
+	public function test_a_filter_that_sets_a_live_slug_is_not_reverted(): void {
+		$post = $this->page( 'publish', 'mine' );
+		$this->act_as_agent( array( 'steadhand_publish' => true ) );
+
+		$filter = static function ( array $data, array $postarr ) use ( $post ): array {
+			if ( (int) ( $postarr['ID'] ?? 0 ) === $post ) {
+				$data['post_name'] = 'from-filter';
+			}
+
+			return $data;
+		};
+		add_filter( 'wp_insert_post_data', $filter, 999, 2 );
+		try {
+			$this->output_of(
+				self::UPDATE_TOOL,
+				array(
+					'id'    => $post,
+					'title' => 'Retitled',
+				)
+			);
+		} finally {
+			remove_filter( 'wp_insert_post_data', $filter, 999 );
+		}
+
+		$this->assertSame( 'from-filter', (string) get_post( $post )->post_name );
+	}
+
+	/**
+	 * A pending post that starts pending, and whose save sends only a title, keeps its stored slug.
+	 */
+	public function test_a_pending_post_keeps_its_slug_when_only_its_title_is_sent(): void {
+		$post = $this->page( 'pending', 'x' );
+		$this->store_slug( $post, 'waiting' );
+		$this->act_as_agent();
+
+		$this->output_of(
+			self::UPDATE_TOOL,
+			array(
+				'id'    => $post,
+				'title' => 'Retitled',
+			)
+		);
+
+		$this->assertSame( 'waiting', (string) get_post( $post )->post_name );
+	}
+
+	/**
+	 * Writes a post's stored slug straight to its row. Core blanks a pending post's slug when it is written by a caller who may not
+	 * publish, so a fixture that needs a stored slug on a pending post sets it here.
+	 *
+	 * @param int    $post The post ID.
+	 * @param string $slug The stored slug.
+	 */
+	private function store_slug( int $post, string $slug ): void {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- a test fixture stores the slug core would blank.
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $slug ), array( 'ID' => $post ) );
+		clean_post_cache( $post );
+	}
 }

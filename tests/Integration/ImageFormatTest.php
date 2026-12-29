@@ -103,20 +103,43 @@ final class ImageFormatTest extends TestCase {
 	}
 
 	/**
-	 * Bytes after IEND, a chunk whose CRC does not match, and a chunk type that is not on the list are each malformed.
+	 * Bytes after IEND that are not NUL are TRAILING; NUL bytes after it are accepted (some tools pad). A flipped byte breaks a CRC.
 	 */
-	public function test_a_png_with_bytes_after_iend_a_bad_crc_or_an_unlisted_chunk_is_malformed(): void {
+	public function test_bytes_after_iend_and_a_bad_crc_are_refused_and_nul_padding_is_not(): void {
 		$png = $this->still_png();
 
-		$this->assertSame( ImageFormat::MALFORMED, ImageFormat::png_kind( $png . "\x00" ), 'Bytes after IEND are malformed.' );
-		$this->assertSame( ImageFormat::MALFORMED, ImageFormat::png_kind( substr( $png, 0, 17 ) . chr( ord( $png[17] ) ^ 1 ) . substr( $png, 18 ) ), 'A flipped byte in IHDR breaks its CRC.' );
-		$this->assertSame( ImageFormat::MALFORMED, ImageFormat::png_kind( $this->png_with_chunk( $png, 'abcd', 'x' ) ), 'A chunk type that is not listed is malformed.' );
+		$this->assertSame( ImageFormat::TRAILING, ImageFormat::png_kind( $png . 'x' ) );
+		$this->assertSame( ImageFormat::STILL, ImageFormat::png_kind( $png . str_repeat( "\0", 64 ) ), 'NUL padding after IEND is accepted.' );
+		$this->assertSame( ImageFormat::CHECKSUM, ImageFormat::png_kind( substr( $png, 0, 17 ) . chr( ord( $png[17] ) ^ 1 ) . substr( $png, 18 ) ) );
 	}
 
 	/**
-	 * The text, metadata and colour-profile chunks on the list are kept: a still PNG with them is still.
+	 * An unknown critical chunk (uppercase first letter) is refused. Unknown ancillary chunks are accepted: the spec's own, and the
+	 * ones tools write (macOS iDOT, Photoshop caBX, Fireworks, orNT, mDCV, cLLI, oFFs, pCAL, sCAL, sTER).
 	 */
-	public function test_text_metadata_and_colour_chunks_on_the_list_are_kept(): void {
+	public function test_an_unknown_critical_chunk_is_refused_and_ancillary_ones_are_kept(): void {
+		$png = $this->still_png();
+
+		$this->assertSame( ImageFormat::UNKNOWN_CRITICAL, ImageFormat::png_kind( $this->png_with_chunk( $png, 'ABCD', 'x' ) ) );
+		foreach ( array( 'iDOT', 'caBX', 'orNT', 'mDCV', 'cLLI', 'oFFs', 'pCAL', 'sCAL', 'sTER', 'abcd' ) as $type ) {
+			$this->assertSame( ImageFormat::STILL, ImageFormat::png_kind( $this->png_with_chunk( $png, $type, 'data' ) ), $type );
+		}
+	}
+
+	/**
+	 * A chunk type that is not four letters is malformed, and an IEND with data is malformed.
+	 */
+	public function test_a_non_letter_chunk_type_and_a_non_empty_iend_are_malformed(): void {
+		$png = $this->still_png();
+
+		$this->assertSame( ImageFormat::MALFORMED, ImageFormat::png_kind( $this->png_with_chunk( $png, 'ab1d', 'x' ) ) );
+		$this->assertSame( ImageFormat::MALFORMED, ImageFormat::png_kind( substr( $png, 0, -12 ) . $this->png_chunk( 'IEND', 'x' ) ) );
+	}
+
+	/**
+	 * The text, metadata and colour-profile chunks are kept, as are the ancillary ones: a still PNG with them is still.
+	 */
+	public function test_text_metadata_and_colour_chunks_are_kept(): void {
 		$png = $this->still_png();
 
 		$with = $this->png_with_chunk( $png, 'tEXt', "Comment\0hello" );
@@ -129,8 +152,7 @@ final class ImageFormatTest extends TestCase {
 	}
 
 	/**
-	 * Every PNG core ships for its own tests is read without a refusal: none is malformed. These include text chunks and an
-	 * embedded colour profile. A missing directory skips the test.
+	 * Every PNG core ships for its own tests is not refused. A missing directory skips the test.
 	 */
 	public function test_core_png_test_images_are_not_refused(): void {
 		$files = glob( '/wordpress-phpunit/data/images/png-tests/*.png' );
@@ -141,61 +163,75 @@ final class ImageFormatTest extends TestCase {
 		foreach ( $files as $file ) {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local core test fixture.
 			$kind = ImageFormat::png_kind( (string) file_get_contents( $file ) );
-			$this->assertNotSame( ImageFormat::MALFORMED, $kind, basename( $file ) . ' must not be refused.' );
+			$this->assertSame( ImageFormat::STILL, $kind, basename( $file ) . ' must be a still image.' );
 		}
 	}
 
 	/**
-	 * Bytes after a JPEG's end marker are detected. A file whose end marker is inside a segment is not taken for its end, and a
-	 * file with no end marker found is not refused here.
+	 * A JPEG with bytes after its end marker is TRAILING, a JPEG with no reachable end marker is NO_END, and a plain JPEG and a
+	 * comment that holds an end marker are OK.
 	 */
-	public function test_bytes_after_a_jpeg_end_marker_are_detected_and_the_rest_is_not(): void {
+	public function test_a_jpeg_end_is_ok_trailing_or_missing(): void {
 		$jpeg = $this->encode_image( 'jpeg' );
 
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( $jpeg ), 'A plain JPEG has no trailing bytes.' );
-		$this->assertTrue( ImageFormat::jpeg_has_trailing_bytes( $jpeg . "\x00\x00" ), 'Bytes after EOI are detected.' );
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( $this->jpeg_with_comment( $jpeg, "\xFF\xD9" ) ), 'An end marker inside a segment is not the end.' );
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( substr( $jpeg, 0, -30 ) ), 'A truncated JPEG is not refused here.' );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $jpeg ) );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $jpeg . "\x00\x00" ), 'NUL bytes after EOI are accepted.' );
+		$this->assertSame( ImageFormat::JPEG_TRAILING, ImageFormat::jpeg_end_state( $jpeg . 'x' ) );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $this->jpeg_with_comment( $jpeg, "\xFF\xD9" ) ), 'An end marker inside a segment is not the end.' );
+		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( substr( $jpeg, 0, -30 ) ) );
+		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( substr( $jpeg, 0, -2 ) . 'junkjunk' ), 'Junk in place of the end marker is not an end.' );
 	}
 
 	/**
-	 * A JPEG with EXIF in an APP1 segment (with an embedded thumbnail's end marker inside it) has no trailing bytes.
+	 * Attempts to hide appended data: fill bytes, a marker that does not count, a zero-length APP segment, and a second end marker.
 	 */
-	public function test_a_jpeg_with_an_exif_segment_has_no_trailing_bytes(): void {
+	public function test_the_jpeg_walk_resynchronises_and_is_not_fooled(): void {
 		$jpeg = $this->encode_image( 'jpeg' );
+		$head = substr( $jpeg, 0, -2 );
+
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $head . str_repeat( "\xFF", 5000 ) . "\xFF\xD9" ), 'Fill bytes do not count against the limit.' );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $head . "\xFF\xEF\x00\x00\xFF\xD9" ), 'A zero-length segment is skipped.' );
+		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( $head . str_repeat( "\xFF\x01", 4100 ) . "\xFF\xD9" ), 'A flood of markers is refused.' );
+		$this->assertSame( ImageFormat::JPEG_TRAILING, ImageFormat::jpeg_end_state( $head . "\xFF\xD9" . $jpeg ), 'A second JPEG after the end is trailing data.' );
+		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( "\xFF\xD8\xFF\xDA\x00\x08abc" ), 'A scan segment past the end does not throw.' );
+		$this->assertSame( ImageFormat::JPEG_NO_END, ImageFormat::jpeg_end_state( "\xFF\xD8\xFF\xDA\xFF\xFF\xFF\xFF" ) );
+	}
+
+	/**
+	 * Real files are not refused: GD baseline and progressive, a JPEG with an EXIF segment, one with a JFXX thumbnail, and core's
+	 * own JPEGs. The progressive file is the same image written with the interlace flag set.
+	 */
+	public function test_real_jpeg_files_are_not_refused(): void {
+		$image = imagecreatetruecolor( 16, 16 );
+		ob_start();
+		imagejpeg( $image );
+		$baseline = (string) ob_get_clean();
+		imageinterlace( $image, true );
+		ob_start();
+		imagejpeg( $image );
+		$progressive = (string) ob_get_clean();
+
 		$tiff = "II*\0\x08\0\0\0\0\0\0\0\0\0\0\0\0\0";
-		$app1 = "\xFF\xE1" . pack( 'n', 2 + 6 + strlen( $tiff ) ) . "Exif\0\0" . $tiff;
-		$exif = substr( $jpeg, 0, 2 ) . $app1 . substr( $jpeg, 2 );
+		$exif = substr( $baseline, 0, 2 ) . "\xFF\xE1" . pack( 'n', 2 + 6 + strlen( $tiff ) ) . "Exif\0\0" . $tiff . substr( $baseline, 2 );
+		$jfxx = substr( $baseline, 0, 2 ) . "\xFF\xE0" . pack( 'n', 8 ) . "JFXX\0\x10" . substr( $baseline, 2 );
 
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( $exif ) );
-	}
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $baseline ) );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $progressive ), 'A progressive JPEG is not refused.' );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $exif ) );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $jfxx ) );
 
-	/**
-	 * Core's own JPEG test images have no trailing bytes.
-	 */
-	public function test_core_jpeg_test_images_have_no_trailing_bytes(): void {
-		$files = array( '/wordpress-phpunit/data/images/test-image-grayscale.jpg', '/wordpress-phpunit/data/images/a2-small.jpg' );
-		if ( ! is_file( $files[0] ) ) {
-			$this->markTestSkipped( 'Core test images are not installed here.' );
-		}
-
-		foreach ( $files as $file ) {
+		foreach ( array( '/wordpress-phpunit/data/images/test-image-grayscale.jpg', '/wordpress-phpunit/data/images/a2-small.jpg' ) as $file ) {
+			if ( ! is_file( $file ) ) {
+				$this->markTestSkipped( 'Core test images are not installed here.' );
+			}
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local core test fixture.
-			$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( (string) file_get_contents( $file ) ), basename( $file ) );
+			$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( (string) file_get_contents( $file ) ), basename( $file ) );
 		}
 	}
 
 	/**
-	 * A start-of-scan segment that runs past the end of the file is not refused here, and it does not throw. The walk stops at
-	 * the end of the file.
-	 */
-	public function test_a_start_of_scan_that_runs_past_the_end_does_not_throw(): void {
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( "\xFF\xD8\xFF\xDA\x00\x08abc" ) );
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( "\xFF\xD8\xFF\xDA\xFF\xFF\xFF\xFF" ) );
-	}
-
-	/**
-	 * Files Imagick writes, with EXIF properties in a JPEG and a comment in a PNG, are not refused. A host without Imagick skips.
+	 * Files Imagick writes, with EXIF properties in a JPEG and a comment in a PNG, are not refused. A host without Imagick, or without
+	 * JPEG and PNG support in it, skips.
 	 */
 	public function test_imagick_written_files_are_not_refused(): void {
 		if ( ! class_exists( 'Imagick' ) || array() === \Imagick::queryFormats( 'JPEG' ) || array() === \Imagick::queryFormats( 'PNG' ) ) {
@@ -209,7 +245,7 @@ final class ImageFormatTest extends TestCase {
 		$jpeg = $image->getImageBlob();
 
 		$this->assertStringContainsString( 'Exif', $jpeg );
-		$this->assertFalse( ImageFormat::jpeg_has_trailing_bytes( $jpeg ), 'An Imagick JPEG with EXIF has no trailing bytes.' );
+		$this->assertSame( ImageFormat::JPEG_OK, ImageFormat::jpeg_end_state( $jpeg ) );
 
 		$image->setImageProperty( 'comment', 'hello' );
 		$image->setImageFormat( 'png' );
@@ -217,4 +253,51 @@ final class ImageFormatTest extends TestCase {
 
 		$this->assertNotSame( ImageFormat::MALFORMED, ImageFormat::png_kind( $png ), 'An Imagick PNG must not be refused.' );
 	}
+
+	/**
+	 * Random truncations and mutations of real images are never a fatal error, a thrown exception, or a warning or notice.
+	 */
+	// phpcs:disable WordPress.WP.AlternativeFunctions.rand_seeding_mt_srand,WordPress.WP.AlternativeFunctions.rand_mt_rand,WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler,WordPress.Security.EscapeOutput.ExceptionNotEscaped -- a seeded fuzz run must repeat, and the handler turns a warning into a failure; the exception is not output.
+	public function test_mutated_images_are_answered_without_an_exception_or_a_warning(): void {
+		$png  = $this->still_png();
+		$jpeg = $this->encode_image( 'jpeg' );
+		mt_srand( 20261229 );
+
+		set_error_handler(
+			static function ( int $number, string $message ): bool {
+				throw new \ErrorException( $message, 0, $number );
+			}
+		);
+
+		try {
+			for ( $i = 0; $i < 2000; ++$i ) {
+				foreach ( array( $png, $jpeg ) as $image ) {
+					$size   = strlen( $image );
+					$mutant = $image;
+					switch ( $i % 3 ) {
+						case 0:
+							$mutant = substr( $image, 0, mt_rand( 0, $size ) );
+							break;
+						case 1:
+							$at     = mt_rand( 0, $size - 1 );
+							$mutant = substr( $image, 0, $at ) . chr( mt_rand( 0, 255 ) ) . substr( $image, $at + 1 );
+							break;
+						default:
+							$at     = mt_rand( 0, $size );
+							$mutant = substr( $image, 0, $at ) . random_bytes( mt_rand( 1, 8 ) ) . substr( $image, $at );
+							break;
+					}
+
+					ImageFormat::png_kind( $mutant );
+					ImageFormat::jpeg_end_state( $mutant );
+					ImageFormat::jpeg_has_too_many_scans( $mutant );
+				}
+			}
+		} finally {
+			restore_error_handler();
+		}
+
+		$this->assertTrue( true, 'No mutation threw or warned.' );
+	}
+	// phpcs:enable
 }

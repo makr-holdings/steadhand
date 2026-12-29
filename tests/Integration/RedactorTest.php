@@ -59,6 +59,15 @@ final class RedactorTest extends TestCase {
 		$this->assertText( 'https://example.com/page?id=5', 'https://example.com/page?id=5' );
 	}
 
+	/**
+	 * A query with an address in it is not read as userinfo: the address is masked as an email, and the URL is kept. A bare token
+	 * before the @ is still masked.
+	 */
+	public function test_an_address_in_a_query_is_not_userinfo(): void {
+		$this->assertText( 'https://example.com?email=[email]&x=1', 'https://example.com?email=bob@corp.com&x=1' );
+		$this->assertText( 'https://example.com/?email=[email]#top', 'https://example.com/?email=bob@corp.com#top' );
+	}
+
 	public function test_url_userinfo_is_masked_and_the_host_kept(): void {
 		$this->assertText(
 			'https://[redacted]@example.com/path',

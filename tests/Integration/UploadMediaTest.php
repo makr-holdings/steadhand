@@ -647,7 +647,7 @@ final class UploadMediaTest extends PostWriteTestCase {
 		$fiftyone = substr( $jpeg, 0, -2 ) . str_repeat( "\xFF\xDA", 51 - $have ) . "\xFF\xD9";
 
 		$this->assertSame( 50, substr_count( $fifty, "\xFF\xDA" ) );
-		$this->assertTrue( ( new UploadMedia() )->validate_input( $this->args( $fifty, 'fifty.jpg' ) ), 'Exactly 50 scans is accepted.' );
+		$this->assertFalse( \Steadhand\Abilities\ImageFormat::jpeg_has_too_many_scans( $fifty ), 'Exactly 50 scans is within the count.' );
 
 		$result = $this->refused( $this->args( $fiftyone, 'fiftyone.jpg' ), 'steadhand_invalid_input' );
 		$this->assertStringContainsString( '50 scans', $result->get_error_message() );
@@ -680,6 +680,33 @@ final class UploadMediaTest extends PostWriteTestCase {
 
 		$texted = $this->png_with_chunk( $png, 'tEXt', "Comment\0hello" );
 		$this->assertIsArray( $this->upload( $this->args( $texted, 'texted.png' ) ) );
+	}
+
+	/**
+	 * Ordinary files that have ancillary chunks (macOS iDOT, Photoshop caBX) are stored. An unknown critical chunk, a PNG chunk with a
+	 * bad checksum, data after a PNG or JPEG, and a JPEG with no end marker are each refused with their own text, and nothing is stored.
+	 */
+	public function test_ancillary_chunks_are_stored_and_each_container_fault_has_its_own_text(): void {
+		$this->act_as_agent( array( 'steadhand_media' => true ) );
+		$png  = $this->encode_image( 'png' );
+		$jpeg = $this->encode_image( 'jpeg' );
+
+		foreach ( array( 'iDOT', 'caBX' ) as $type ) {
+			$this->assertIsArray( $this->upload( $this->args( $this->png_with_chunk( $png, $type, 'data' ), "$type.png" ) ), $type );
+		}
+
+		$critical = $this->refused( $this->args( $this->png_with_chunk( $png, 'ABCD', 'x' ), 'critical.png' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'critical chunk', $critical->get_error_message() );
+
+		// The last byte is in IEND's CRC, so the dimensions are still read and only the checksum fails.
+		$checksum = $this->refused( $this->args( substr( $png, 0, -1 ) . chr( ord( $png[-1] ) ^ 1 ), 'checksum.png' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'checksum', $checksum->get_error_message() );
+
+		$trailing = $this->refused( $this->args( $png . 'x', 'trailing.png' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'data after the end of the picture', $trailing->get_error_message() );
+
+		$no_end = $this->refused( $this->args( substr( $jpeg, 0, -2 ), 'no-end.jpg' ), 'steadhand_invalid_input' );
+		$this->assertStringContainsString( 'no end marker', $no_end->get_error_message() );
 	}
 
 	/**

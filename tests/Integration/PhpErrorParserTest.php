@@ -348,7 +348,7 @@ final class PhpErrorParserTest extends TestCase {
 		return array(
 			'phar'          => array( 'Failed in phar:///srv/tools/x.phar/src/A.php now', 'Failed in A.php now' ),
 			'file'          => array( 'Read file:///home/u/secret/config.php now', 'Read config.php now' ),
-			'php filter'    => array( 'Include php://filter/convert.base64-encode/resource=/srv/app/secret.php now', 'Include secret.php now' ),
+			'php filter'    => array( 'Include php://filter/convert.base64-encode/resource=/srv/app/secret.php now', 'Include convert.[redacted].php now' ),
 			'zip'           => array( 'Read zip:///srv/a.zip#inner/B.php now', 'Read B.php now' ),
 			'compress.zlib' => array( 'Read compress.zlib:///srv/data/log.gz now', 'Read log.gz now' ),
 		);
@@ -494,5 +494,132 @@ final class PhpErrorParserTest extends TestCase {
 		$this->assertSame( 'Undefined array key "foo"', $undefined['message'] );
 		$this->assertSame( 'wp-content/plugins/x/x.php', $undefined['file'] );
 		$this->assertSame( 'fetch https://example.com/page?id=5', $url['message'] );
+	}
+
+	/**
+	 * Rows where a path or URL sits next to a secret: the secret is masked, and the path is reduced to its base name. Each row is
+	 * the message as logged (with the location appended) and the message returned.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function secret_beside_a_path(): array {
+		return array(
+			'https userinfo'                            => array( 'open /srv/a/x.php https://user:SECRETpw@host/x', 'open x.php https://[redacted]@host/x' ),
+			'ftp userinfo'                              => array( 'open /srv/a/x.php ftp://user:SECRETpw@host', 'open x.php ftp://[redacted]@host' ),
+			'redis userinfo with a path'                => array( 'open /srv/a/x.php redis://user:SECRETpw@host/x', 'open x.php x' ),
+			'redis userinfo, no path'                   => array( 'open /srv/a/x.php redis://user:SECRETpw@host', 'open x.php [redacted]@host' ),
+			'redis empty user'                          => array( 'open /srv/a/x.php redis://:SECRETpw@host/x', 'open x.php x' ),
+			'mysql userinfo'                            => array( 'open /srv/a/x.php mysql://user:SECRETpw@host', 'open x.php [redacted]@host' ),
+			'amqp userinfo'                             => array( 'open /srv/a/x.php amqp://u:SECRETp@h', 'open x.php [redacted]@h' ),
+			'windows path with a url'                   => array( 'C:\\srv\\x.php https://u:SECRETp@h/z', 'x.php https://[redacted]@h/z' ),
+			'password pair after a path'                => array( 'open /srv/a/x.php password=SECRETa/SECRETb', 'open x.php password=[redacted]' ),
+			'token pair with slashes'                   => array( 'open /srv/a/x.php token=SECRETa/SECRETb/SECRETc', 'open x.php token=[redacted]' ),
+			'bearer token with a slash'                 => array( 'open /srv/a/x.php Bearer SECRET1a/SECRET2bcdef', 'open x.php [redacted]' ),
+			'windows path, password pair'               => array( 'open C:\\srv\\x.php password=SECRETa/SECRETb', 'open x.php password=[redacted]' ),
+			'unc path, password pair'                   => array( 'open \\\\srv\\share password=SECRETa\\SECRETb', 'open share password=[redacted]' ),
+			'query value path, then password'           => array( 'https://x/?a=/b&password=SECRETa/SECRETb', 'https://x/?a=b&password=[redacted]' ),
+			'double slash in query, password'           => array( 'https://x/?a=//k&password=SECRETa/x/SECRETb', 'https://x/?a=k&password=[redacted]' ),
+			'url in a query value'                      => array( 'https://x/?a=redis://u:SECRETp@h', 'https://x/?a=[redacted]@h' ),
+			'a file name then words then a plugin path' => array(
+				'require /srv/a/b.php failed while loading wp-content/plugins/foo/bar.php now',
+				'require b.php failed while loading wp-content/plugins/foo/bar.php now',
+			),
+		);
+	}
+
+	/**
+	 * Every row keeps its secret out of the message, and returns the expected text.
+	 *
+	 * @dataProvider secret_beside_a_path
+	 *
+	 * @param string $logged   The message as logged, before the location.
+	 * @param string $expected The message returned.
+	 */
+	public function test_a_path_next_to_a_secret_never_prints_the_secret( string $logged, string $expected ): void {
+		$message = $this->first_item( self::STAMP . ' PHP Warning:  ' . $logged . ' in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( $expected, $message );
+		$this->assertStringNotContainsString( 'SECRET', $message );
+	}
+
+	/**
+	 * Text after "unexpected" that is not a syntax error's token is kept, and the redactor masks a secret in it. Only the token of
+	 * "syntax error, unexpected X" is replaced, and "end of file" is kept.
+	 *
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public static function unexpected_text(): array {
+		return array(
+			'key and value'          => array( 'unexpected password: SECRETv', 'unexpected password: [redacted]' ),
+			'cookie pairs'           => array( 'unexpected Cookie: a=SECRETv; c=SECRETw', 'unexpected Cookie: [redacted]' ),
+			'basic auth'             => array( 'unexpected Authorization: Basic SECRETv', 'unexpected Authorization: [redacted]' ),
+			'json pair'              => array( 'unexpected "password": "SECRETv"', 'unexpected "password": "[redacted]"' ),
+			'php array pair'         => array( "unexpected 'password' => 'SECRETv'", "unexpected 'password' => '[redacted]'" ),
+			'token label'            => array( 'unexpected token: SECRETv', 'unexpected token: [redacted]' ),
+			'bearer'                 => array( 'unexpected Bearer SECRET1v23456', 'unexpected [redacted]' ),
+			'ordinary text, a word'  => array( 'An unexpected error occurred. Something may be wrong with WordPress.org', 'An unexpected error occurred. Something may be wrong with WordPress.org' ),
+			'ordinary text, a count' => array( '3 characters of unexpected output', '3 characters of unexpected output' ),
+		);
+	}
+
+	/**
+	 * Each row keeps the secret out, and an ordinary "unexpected" message reads as it did.
+	 *
+	 * @dataProvider unexpected_text
+	 *
+	 * @param string $logged   The message as logged.
+	 * @param string $expected The message returned.
+	 */
+	public function test_unexpected_text_is_masked_only_where_it_is_a_secret( string $logged, string $expected ): void {
+		$message = $this->first_item( self::STAMP . ' PHP Warning:  ' . $logged . ' in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( $expected, $message );
+		$this->assertStringNotContainsString( 'SECRET', $message );
+	}
+
+	/**
+	 * Every syntax error token, in each form PHP writes, is masked up to ", expecting " or the end, and nothing after it is kept.
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function syntax_tokens(): array {
+		return array(
+			'single-quoted string with a quote inside'   => array( 'syntax error, unexpected single-quoted string "pa"sEcret3"' ),
+			'double-quoted string with an escaped quote' => array( 'syntax error, unexpected double-quoted string "pa\\"sEcret2"' ),
+			'namespaced name'                            => array( 'syntax error, unexpected namespaced name "Foo\\sEcret9"' ),
+			'fully qualified name'                       => array( 'syntax error, unexpected fully qualified name "\\Bar\\sEcret8"' ),
+			'string content'                             => array( 'syntax error, unexpected string content "SECRETv"' ),
+			'heredoc content'                            => array( 'syntax error, unexpected heredoc content "SECRETv"' ),
+			'old-style quoted token'                     => array( "syntax error, unexpected ''SECRETv''" ),
+			'a name that starts with end'                => array( 'syntax error, unexpected endpointsecret' ),
+		);
+	}
+
+	/**
+	 * A syntax error token is replaced, and the rest of the message after ", expecting " is kept.
+	 *
+	 * @dataProvider syntax_tokens
+	 *
+	 * @param string $logged The message as logged.
+	 */
+	public function test_a_syntax_error_token_is_masked_to_the_expecting_clause( string $logged ): void {
+		$message = $this->first_item( self::STAMP . ' PHP Parse error:  ' . $logged . ', expecting ";" in /var/www/html/wp-content/a.php on line 3' )['message'];
+
+		$this->assertSame( 'syntax error, unexpected [redacted], expecting ";"', $message );
+	}
+
+	public function test_end_of_file_is_kept_and_a_database_name_is_masked_only_in_quotes_or_before_a_dot(): void {
+		$parser  = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'token', 'wp7x_' );
+		$message = $parser->parse( self::STAMP . ' PHP Warning:  token=SECRETv and token.x and wp7x_woocommerce_sessions in /var/www/html/wp-content/a.php on line 3', 5 )['items'][0]['message'];
+
+		$this->assertSame( 'token=[redacted] and [redacted].x and [redacted]', $message );
+		$this->assertSame( 'syntax error, unexpected end of file', $this->first_item( self::STAMP . ' PHP Parse error:  syntax error, unexpected end of file in /var/www/html/wp-content/a.php on line 3' )['message'] );
+	}
+
+	public function test_a_database_name_and_a_prefix_are_not_masked_in_the_file_field(): void {
+		$parser = new PhpErrorParser( self::CONTENT, self::ABSPATH, 'shopdb', 'wp7x_' );
+		$item   = $parser->parse( self::STAMP . ' PHP Warning:  x in /var/www/html/wp-content/plugins/shopdb-tools/plain.php on line 3', 5 )['items'][0];
+
+		$this->assertSame( 'wp-content/plugins/shopdb-tools/plain.php', $item['file'] );
 	}
 }
