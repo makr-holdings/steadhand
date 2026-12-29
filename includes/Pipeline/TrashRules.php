@@ -164,7 +164,9 @@ final class TrashRules {
 	 * @return string|null
 	 */
 	public static function current_modified_gmt( int $post_id ): ?string {
-		$post = FreshPost::read( $post_id );
+		// Read for the access decisions that call this (own_trash() through MetaCaps and the restore checks), so a refused
+		// caller does not clean the post's cache. The writers that call it read the same stored row.
+		$post = FreshPost::read_for_check( $post_id );
 
 		return $post instanceof \WP_Post ? (string) $post->post_modified_gmt : null;
 	}

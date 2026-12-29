@@ -385,7 +385,7 @@ final class UpdateMenu extends Ability {
 	 */
 	public function authorize_object( array $input ): bool {
 		// While the cache invalidation is suspended every operation is refused here, so the call is logged as blocked and no guardrail
-		// or write limit counts it. A custom-link add names no post, so the fresh-post refresh above does not catch it.
+		// or write limit counts it. A custom-link add names no post, so the fresh-post drop above does not catch it.
 		if ( FreshPost::suspended() ) {
 			return false;
 		}
@@ -464,7 +464,7 @@ final class UpdateMenu extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]
@@ -607,7 +607,7 @@ final class UpdateMenu extends Ability {
 			return PostReader::not_found();
 		}
 
-		// The posts the check reads are made fresh first, so the check sees them as they are now.
+		// The posts the check reads are made fresh again, so the check sees them as they are now.
 		if ( ! FreshPost::refresh( $this->fresh_post_ids( $input ) ) ) {
 			return PostReader::not_found();
 		}
@@ -1558,9 +1558,10 @@ final class UpdateMenu extends Ability {
 			return false;
 		}
 
-		// PostReader::readable_post() reads the post through the cache and confirms it against its stored row (FreshPost::checked_post()),
-		// so the linked post is made fresh first. A failed refresh is not publishable.
-		if ( ! FreshPost::refresh( array( $object ) ) ) {
+		// This read decides whether the link passes, and a refused show must not clean the cache of a post the agent may not read, so
+		// the linked post's cached object is dropped (forget(), which fires no action) rather than refreshed. PostReader::readable_post()
+		// then reads the stored row through the cache and confirms it (FreshPost::checked_post()). A failed forget is not publishable.
+		if ( ! FreshPost::forget( array( $object ) ) ) {
 			return false;
 		}
 

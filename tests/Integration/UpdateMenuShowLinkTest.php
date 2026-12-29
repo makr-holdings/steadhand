@@ -702,12 +702,17 @@ final class UpdateMenuShowLinkTest extends MenuWriteTestCase {
 			10,
 			3
 		);
+		// The throw is on the linked post's checked read (its light confirmation, steadhand:post_check). The link check no longer refreshes
+		// the post with clean_post_cache() (it drops the cached copy with forget(), which fires nothing), so clean_post_cache() is not the
+		// hook it can reach. The check still reads the linked post's row, so this throw is still inside the check.
 		$this->on(
-			'clean_post_cache',
-			static function ( int $post_id ) use ( &$armed, $post ): void {
-				if ( $armed && $post === $post_id ) {
+			'query',
+			static function ( $query ) use ( &$armed, $post ) {
+				if ( $armed && is_string( $query ) && str_contains( $query, 'steadhand:post_check' ) && preg_match( '/WHERE ID = ' . $post . '$/', $query ) ) {
 					throw new \RuntimeException( 'SECRET-THROW-MESSAGE' );
 				}
+
+				return $query;
 			},
 			10,
 			1

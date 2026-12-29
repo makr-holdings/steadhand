@@ -1,6 +1,7 @@
 <?php
 /**
- * The one place Steadhand makes a cached post fresh before a write, and the one place that reads a post for a read check.
+ * The one place Steadhand drops a cached post before an object check or a read check (forget(), which fires no action), and the one
+ * place that makes a post fresh after an allowed check (refresh(), which fires clean_post_cache()). It also holds the confirmed reads.
  *
  * @package Steadhand
  */
@@ -15,14 +16,15 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * A post read through the object cache can be stale: another request, or a scheduled publish, may have changed the row
- * since the cache was filled. The write paths make the post fresh first with clean_post_cache(), so that a write decides on
- * the stored row. WordPress's wp_suspend_cache_invalidation() turns clean_post_cache() into a no-op, so while it is on nothing
- * can be made fresh, and the write paths refuse instead (fail closed).
+ * since the cache was filled. So the pipeline drops each post an object check names from the cache (forget()) before the check,
+ * and the check decides on the stored row. Only an allowed call makes the post fresh with clean_post_cache() (refresh()), before
+ * the write that follows, so a refused call cleans nothing and bumps no last-changed value. WordPress's
+ * wp_suspend_cache_invalidation() turns clean_post_cache() into a no-op, so while it is on nothing can be made fresh and nothing
+ * can be dropped, and the checks refuse instead (fail closed).
  *
  * The read checks compare the cached object with the stored row (checked_post()). When they match, the cached object is used.
  * When the row is read cleanly and they differ, the post is built from the stored row, and the cache is not changed. A row that
- * cannot be read refuses the post. Nothing here fires clean_post_cache() on a read. The one read-path change to the cache is forget(),
- * which drops the object and meta entries of the posts a gallery check lists, with no action fired.
+ * cannot be read refuses the post. No read here fires clean_post_cache(); forget() drops the object and meta entries with no action fired.
  */
 final class FreshPost {
 
@@ -355,11 +357,36 @@ final class FreshPost {
 	 * Null when the post cannot be read fresh (the cache is suspended), does not exist, or does not match its row. Callers that
 	 * need the row's trash or type rules check those on the returned post.
 	 *
+	 * This fires clean_post_cache() for the post. It is for the write paths, after an access decision has allowed the call. A
+	 * read that takes part in an access decision uses read_for_check() instead, so a refused caller leaves nothing behind.
+	 *
 	 * @param int $post_id Post ID.
 	 * @return \WP_Post|null
 	 */
 	public static function read( int $post_id ): ?\WP_Post {
 		if ( $post_id < 1 || ! self::refresh( array( $post_id ) ) ) {
+			return null;
+		}
+
+		return self::confirmed_post( $post_id, true );
+	}
+
+	/**
+	 * Reads a post for an access decision, from the database and confirmed against its stored row (every core column), without
+	 * firing clean_post_cache(). The cached object of the post is dropped first (forget()), so the object is read from the database
+	 * and the decision is made on the stored row. Nothing else changes: no action fires and the last-changed value is left alone.
+	 * Null when the cache invalidation is suspended, the post does not exist, or its row cannot be read or is not the post's.
+	 *
+	 * Used by the reads that run inside an object check (before the access decision), so that a call the check refuses does not
+	 * clean the cache of a post the caller may not reach. A write made after an allowed check still uses read() or refresh().
+	 *
+	 * @internal Steadhand's own access checks. Not an extension point; it is not in docs/HOOKS.md and may change without notice.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Post|null
+	 */
+	public static function read_for_check( int $post_id ): ?\WP_Post {
+		if ( $post_id < 1 || ! self::forget( array( $post_id ) ) ) {
 			return null;
 		}
 

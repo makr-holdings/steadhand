@@ -125,9 +125,10 @@ abstract class Ability {
 	}
 
 	/**
-	 * The IDs of the posts this call's object check reads and its write uses. The pipeline makes each of them fresh (uncached)
-	 * before the object check runs, in check_object(), so the check, the snapshot and the write decide on the rows as they are
-	 * now. A call that names no post returns no IDs. An ability that works on a post overrides it. Called only with validated input.
+	 * The IDs of the posts this call's object check reads and its write uses. The pipeline drops each of them from the object cache
+	 * (uncached, with no action) before the object check runs, in check_object(), so the check decides on the stored rows. Only an
+	 * allowed call makes them fresh again (clean_post_cache()), after the check and before the write. A refused call cleans nothing.
+	 * A call that names no post returns no IDs. An ability that works on a post overrides it. Called only with validated input.
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]

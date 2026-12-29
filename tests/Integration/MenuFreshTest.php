@@ -482,29 +482,40 @@ final class MenuFreshTest extends MenuWriteTestCase {
 		$this->assertSame( 'publish', $this->raw_row( $parent )->post_status, 'The parent must stay visible.' );
 	}
 
-	/** The most queries a hide of a parent with 20 draft children may run. Measured before and after the change; see the report. */
-	private const HIDE_QUERY_BOUND = 100;
-
 	/**
-	 * Hide of a parent with 20 draft children: the children are not visible, so none needs its own state read. The call's queries are
-	 * counted and must stay under HIDE_QUERY_BOUND, which the per-child reads of the earlier rule exceeded.
+	 * A hide of a parent costs the same number of queries whatever the number of its draft children. Two menus of the same shape hold
+	 * a parent each; one parent has no children and the other has 20 drafts. A warm-up hide runs first, so the first call's cache fills
+	 * do not count. A read made for each child would add one query per child, so the counts would differ.
 	 */
-	public function test_hiding_a_parent_with_draft_children_runs_a_bounded_number_of_queries(): void {
+	public function test_hiding_a_parent_runs_the_same_queries_whatever_the_number_of_draft_children(): void {
 		global $wpdb;
 
-		$menu   = $this->classic_menu( 'Fresh count ' . wp_generate_password( 6, false ) );
-		$parent = $this->custom_item( $menu, 'Parent', 'https://example.com/parent' );
+		$warm_menu = $this->classic_menu( 'Fresh warm ' . wp_generate_password( 6, false ) );
+		$warm      = $this->custom_item( $warm_menu, 'Warm', 'https://example.com/warm' );
+		$bare_menu = $this->classic_menu( 'Fresh bare ' . wp_generate_password( 6, false ) );
+		$bare      = $this->custom_item( $bare_menu, 'Bare parent', 'https://example.com/bare' );
+		$full_menu = $this->classic_menu( 'Fresh full ' . wp_generate_password( 6, false ) );
+		$full      = $this->custom_item( $full_menu, 'Full parent', 'https://example.com/full' );
 		for ( $i = 1; $i <= 20; ++$i ) {
-			$this->draft_custom_item( $menu, "Draft $i", "https://example.com/draft-$i", $parent );
+			$this->draft_custom_item( $full_menu, "Draft $i", "https://example.com/draft-$i", $full );
 		}
 		$this->menu_agent();
 
-		$before = $wpdb->num_queries;
-		$result = $this->call( $menu, 'hide', $parent );
-		$count  = $wpdb->num_queries - $before;
+		$this->assertIsArray( $this->call( $warm_menu, 'hide', $warm ), 'The warm-up hide must succeed.' );
 
-		$this->assertIsArray( $result, 'The hide must succeed: no child is visible.' );
-		$this->assertLessThan( self::HIDE_QUERY_BOUND, $count, "The hide ran $count queries." );
+		$hide_counting = function ( int $menu, int $item ) use ( $wpdb ): int {
+			$before = $wpdb->num_queries;
+			$result = $this->call( $menu, 'hide', $item );
+			$count  = $wpdb->num_queries - $before;
+			$this->assertIsArray( $result, 'The hide must succeed: no child is visible.' );
+
+			return $count;
+		};
+
+		$bare_count = $hide_counting( $bare_menu, $bare );
+		$full_count = $hide_counting( $full_menu, $full );
+
+		$this->assertSame( $bare_count, $full_count, "A hide with no children ran $bare_count queries and one with 20 draft children ran $full_count." );
 	}
 
 	/**

@@ -236,7 +236,7 @@ final class EditBlocks extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]

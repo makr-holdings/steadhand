@@ -437,7 +437,7 @@ final class UndoChange extends Ability {
 	}
 
 	/**
-	 * The posts this call's object check and write use, made fresh by the pipeline before the check (see Ability::fresh_post_ids()).
+	 * The posts this call's object check and write use, dropped from the cache by the pipeline before the check, and made fresh after an allowed check (see Ability::fresh_post_ids()).
 	 *
 	 * @param array<string, mixed> $input Validated input.
 	 * @return int[]
@@ -535,7 +535,7 @@ final class UndoChange extends Ability {
 		$unnamed = $this->unnamed[ $entry_id ] ?? true;
 		unset( $this->named[ $entry_id ], $this->unnamed[ $entry_id ], $this->completed_object[ $entry_id ] );
 
-		// The post is made fresh before the first check, so the checks read the post as it is now. When it cannot be made fresh (the
+		// The post is made fresh before the first check in execute(), so the checks read the post as it is now. When it cannot be made fresh (the
 		// cache invalidation is suspended), the undo is refused before anything is read or written.
 		if ( ! $this->clean_entry_post( $entry_id ) ) {
 			return PostReader::not_found();

@@ -409,15 +409,16 @@ final class Pipeline {
 			return is_wp_error( $checked ) ? $checked : $this->input_refused();
 		}
 
-		// The posts the check reads are made fresh first, so the check, the snapshot and the write decide on them as they are now.
-		// While the cache invalidation is suspended they cannot be made fresh, so the call is refused. The same text is used for both.
+		// The posts the check reads are dropped from the object cache first (forget(), which fires no action), so the check reads
+		// them from the database and decides on the stored rows. While the cache invalidation is suspended they cannot be dropped,
+		// so the call is refused. The same text is used for both.
 		try {
 			$fresh = $ability->fresh_post_ids( $input );
 		} catch ( \Throwable ) {
 			return $this->object_refusal();
 		}
 
-		if ( ! FreshPost::refresh( $fresh ) ) {
+		if ( ! FreshPost::forget( $fresh ) ) {
 			return $this->object_refusal();
 		}
 
@@ -433,6 +434,12 @@ final class Pipeline {
 			}
 
 			return $detail instanceof \WP_Error ? $detail : $this->object_refusal();
+		}
+
+		// Only an allowed call makes the posts fresh (clean_post_cache(), as before). The write that follows decides on the rows
+		// the cache then reads. While the cache invalidation is suspended this refuses, as forget() did above.
+		if ( ! FreshPost::refresh( $fresh ) ) {
+			return $this->object_refusal();
 		}
 
 		return true;
