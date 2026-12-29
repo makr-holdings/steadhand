@@ -609,4 +609,72 @@ final class DailyRefusalCapTest extends PostWriteTestCase {
 
 		$this->assertCount( 3, $seen, 'Three tagged statements: the count, the candidate read and the UPDATE.' );
 	}
+
+	/**
+	 * Newest means the newest created_at, then the highest id. Here the marker with the lower id was written later, so it is the newer one.
+	 */
+	public function test_the_marker_newer_by_created_at_wins_even_with_the_lower_id(): void {
+		$user = self::factory()->user->create();
+
+		// Written first, so it has the lower id; the marker below is written after it.
+		$later = $this->insert_row(
+			array(
+				'user_id' => $user,
+				'result'  => Entry::RESULT_BLOCKED,
+				'message' => self::DAILY,
+				'input'   => '{"dropped":4}',
+			)
+		);
+		for ( $i = 0; $i < 3; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id' => $user,
+					'result'  => Entry::RESULT_BLOCKED,
+					'message' => 'filler',
+				)
+			);
+		}
+		$earlier_id = $this->aged_row(
+			array(
+				'user_id' => $user,
+				'result'  => Entry::RESULT_BLOCKED,
+				'message' => self::DAILY,
+				'input'   => '{"dropped":1}',
+			),
+			1
+		);
+		$this->assertLessThan( $earlier_id, $later, 'The newer marker has the lower id.' );
+
+		$this->assertTrue( $this->capped()->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( '{"dropped":5}', $this->stored( $later )['input'], 'The marker newer by created_at rises.' );
+		$this->assertSame( '{"dropped":1}', $this->stored( $earlier_id )['input'], 'The higher-id marker keeps its count.' );
+	}
+
+	/**
+	 * Five newer rows with the padded daily message and an ordinary input (the kind a refusal can really store) do not hide the real marker:
+	 * the input shape in SQL leaves them out of the candidates. No row is added.
+	 */
+	public function test_five_newer_padded_decoys_with_an_ordinary_input_do_not_hide_the_marker(): void {
+		$user   = self::factory()->user->create();
+		$logger = $this->capped();
+		$this->refuse_with( $logger, $user, self::CAP + 1 );
+		$marker = (int) $this->daily_markers( $user )[0]['id'];
+		for ( $i = 0; $i < 5; $i++ ) {
+			$this->insert_row(
+				array(
+					'user_id' => $user,
+					'result'  => Entry::RESULT_BLOCKED,
+					'message' => self::DAILY . str_repeat( ' ', 40 ),
+					'input'   => '{"title":"x"}',
+				)
+			);
+		}
+		$before = $this->count_rows( $user );
+
+		$this->assertTrue( $logger->log( $this->entry( $user, Entry::RESULT_BLOCKED, 'over' ) ) );
+
+		$this->assertSame( $before, $this->count_rows( $user ), 'No row is added.' );
+		$this->assertSame( '{"dropped":2}', $this->stored( $marker )['input'], 'The real marker rises.' );
+	}
 }

@@ -812,8 +812,8 @@ final class DbLogger implements Logger {
 	 * Counts a refused call that the daily cap drops. The call is not stored, and its input is not built or redacted.
 	 *
 	 * The count lives in one daily marker row per user: a refusal (`blocked`) with the daily message and an input of exactly {"dropped":N}.
-	 * Three statements, none of them a scan over the window's rows:
-	 *   1. a checked SELECT of the user's newest few candidates in the last 24 hours (MARKER_CANDIDATES), by id, newest first;
+	 * Three statements. The window count and the candidate read each read the user's rows in the window; the UPDATE touches one row, by ID:
+	 *   1. a checked SELECT of the user's newest candidates in the last 24 hours (MARKER_CANDIDATES), by created_at then id, newest first;
 	 *   2. the first candidate that passes the PHP check (below) gets one more dropped call in one UPDATE, whose arithmetic is in SQL and is
 	 *      guarded by id, user, result, message and the input shape;
 	 *   3. when no candidate is confirmed, or the UPDATE changes no row, this call is the first one dropped in the window: it stores a marker
@@ -825,8 +825,10 @@ final class DbLogger implements Logger {
 	 * byte, and the input against an anchored pattern. No refusal can store the daily sentence exactly: a refusal's message is a fixed text,
 	 * or a core validation message that ends in fixed words. A candidate that fails the check is passed over.
 	 *
-	 * Limit: only the MARKER_CANDIDATES newest candidates are read. If that many newer rows that look like a marker (padded or
-	 * exact-shape) come after the real marker, the real marker is not seen and a new marker is inserted; the old one keeps its count.
+	 * Limit: only the MARKER_CANDIDATES newest candidates are read. Newer rows that pass the SQL prefilters (the daily message under the
+	 * collation, and the input shape) can hide the real marker, if there are that many. No agent call is known to produce such a row,
+	 * because it needs the exact input shape as well as a padded message. Even then the real marker is not seen and one new marker is
+	 * inserted; the next call finds that newer marker, so the number of markers stays bounded. The old one keeps its count.
 	 * A failed candidate read returns false and nothing is stored: the call is neither counted nor logged.
 	 *
 	 * Two requests that both find no marker can each insert one. The newer one then takes the counts; the older keeps its count.
@@ -844,7 +846,7 @@ final class DbLogger implements Logger {
 		$message = self::daily_message();
 
 		// The input's digits start at character 12, after {"dropped":. Every value is bound by prepare(); the table name is fixed.
-		$find = "SELECT /* steadhand:log_marker_read */ id, message, input FROM {$table} WHERE user_id = %d AND result = %s AND message = %s AND created_at >= %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$' ORDER BY id DESC LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
+		$find = "SELECT /* steadhand:log_marker_read */ id, message, input FROM {$table} WHERE user_id = %d AND result = %s AND message = %s AND created_at >= %s AND input REGEXP '^[{]\"dropped\":[0-9]+[}]$' ORDER BY created_at DESC, id DESC LIMIT %d"; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- See the comment above.
 		$rows = CheckedRead::rows(
 			$wpdb->prepare( $find, $user_id, Entry::RESULT_BLOCKED, $message, $since, self::MARKER_CANDIDATES ) // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- See the comment above.
 		);
