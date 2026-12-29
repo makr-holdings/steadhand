@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+## [0.5.11] - 2026-12-29
+
 ### Security
 - Security: `create-post` and `update-post` refuse a title, content or excerpt that holds a control character WordPress removes on save (U+0000 to U+0008, U+000B, U+000C and U+000E to U+001F). Such a character could hide a block comment from the content rules. The content rules also check the content as WordPress stores it, so a bare `&` (saved as `&amp;`) can no longer pass the size limit as sent and then exceed it.
 - Security: `update-menu` refuses a title with an `&amp;` followed by the rest of an entity (`&amp;lt;`, `&amp;#60;`, `&amp;#x3c;`). A save of the menu decodes such a title one level, so it could become markup later. `Tom &amp; Jerry` is still accepted. An item whose current title already holds such an entity cannot be renamed by an agent (`steadhand_refused_title_not_plain`), because Steadhand could not put the title back; an administrator renames it in Appearance > Menus.
