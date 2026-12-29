@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.10
+Stable tag: 0.5.11
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -128,6 +128,13 @@ No, not in this version. Steadhand supports single sites only: on a multisite ne
 No. Steadhand never calls an AI provider and stores no AI keys. Content leaves the site only when an agent reads it through its MCP client, and what the client does with it depends on that client.
 
 == Changelog ==
+
+= 0.5.11 =
+* Security: a draft, pending or auto-draft post that the public site shows through other pages now needs steadhand_publish to change: one that a published menu item links to, one with a published, scheduled or private page under it, and the site's posts page. WordPress prints such a draft's title in menus, breadcrumbs or the page title, so a draft-only agent could change public text.
+* Security: create-post and update-post refuse a control character that WordPress removes on save, which could hide a block comment from the content rules. update-menu refuses a title with an entity that a later save of the menu would decode into markup.
+* Security: get-rendered runs at most 10 loop blocks and 60 listing blocks in one render, and a refused call stores at most 2 KB of its input in the change log.
+* Security: a capability check made with a post or comment object is answered for that object's own ID; undo-change makes fresh only the post of the caller's own entry; upload-media keeps backslashes; get-diagnostics shortens a path inside a stream wrapper.
+* Changed: a draft-only agent can no longer edit a draft parent of a live page, a draft a published menu links to, or a draft posts page.
 
 = 0.5.10 =
 * Security: get-rendered confirms each image of a dynamic gallery against its whole stored row, caption included, and omits a gallery with an image that cannot be confirmed. Before, an image or caption was printed from the object cache. On WordPress 6.9, which has no dynamic gallery, a gallery marked as dynamic is omitted.
@@ -274,6 +281,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.5.11 =
+Security release. A draft that the public site shows through a menu, a page under it or the posts page setting now needs steadhand_publish to change, and several input and output checks are stricter. Update now.
 
 = 0.5.10 =
 Security release. get-rendered confirms a dynamic gallery's images against their stored rows, and a database read that a filter blanks no longer returns an earlier statement's rows inside a Steadhand call. Update now.
