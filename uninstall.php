@@ -25,4 +25,7 @@ if ( is_readable( __DIR__ . '/vendor/autoload.php' ) ) {
 
 	// The IP allowlist of every agent (SPEC §4.1).
 	\Steadhand\IpAllowlist::uninstall();
+
+	// The per-agent counters of the per-minute read limits (ReadLimit, SPEC §6.1): one row per agent and ability.
+	\Steadhand\Pipeline\ReadLimit::uninstall();
 }
