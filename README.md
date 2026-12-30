@@ -6,7 +6,7 @@ Steadhand is an access and governance layer, not an AI plugin. It never calls an
 
 ## Status
 
-Steadhand runs in production on its maintainers' two sites. It has had an internal security review but no outside one yet. The current release is 0.6.0, which adds `steadhand/get-option`. It is not installed on the maintainers' sites yet: they run 0.5.12, and `steadhand/get-option` has not been called on a live site. Milestones M1 (read-only tools), M2 (safe writes) and M3 (undo and the admin screens) are complete. [CHANGELOG.md](CHANGELOG.md) has the history of each release, and section 13 of [docs/SPEC.md](docs/SPEC.md) records what was tested on a live site and what was not.
+Steadhand runs in production on its maintainers' two sites. It has had an internal security review but no outside one yet. The current release is 0.6.0, which adds `steadhand/get-option`. It is installed on the maintainers' two sites, where `steadhand/get-diagnostics` reports 0.6.0 and twenty-five tools; `steadhand/get-option` has not been called there yet. Milestones M1 (read-only tools), M2 (safe writes) and M3 (undo and the admin screens) are complete. [CHANGELOG.md](CHANGELOG.md) has the history of each release, and section 13 of [docs/SPEC.md](docs/SPEC.md) records what was tested on a live site and what was not.
 
 The plugin registers twenty-five tools: fourteen read tools and eleven write tools. A new agent holds `steadhand_write_drafts` by default, so it can create drafts and edit draft, pending and auto-draft posts of any author. Publishing needs `steadhand_publish`, which is off by default. Beyond what the write tools below do, nothing is writable: no image fetched from a URL, no post meta, and no option that is not on the allowlist.
 
