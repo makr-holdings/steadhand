@@ -277,11 +277,16 @@ final class ColorSlugsRuleTest extends TestCase {
 	public function test_the_descendants_of_a_core_group_with_its_own_palette_are_not_checked(): void {
 		$inner = '<!-- wp:paragraph {"textColor":"no-such-slug"} --><p>x</p><!-- /wp:paragraph -->';
 
-		$with    = '<!-- wp:group {"settings":{"color":{"palette":[]}}} -->' . $inner . '<!-- /wp:group -->';
+		$with    = '<!-- wp:group {"settings":{"color":{"palette":[{"slug":"zz-own","color":"#000000","name":"Own"}]}}} -->' . $inner . '<!-- /wp:group -->';
 		$without = '<!-- wp:group --><!-- wp:group -->' . $inner . '<!-- /wp:group --><!-- /wp:group -->';
 
 		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( $with )->mode() );
 		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( $without )->mode() );
+		$this->assertSame(
+			Result::MODE_BLOCK,
+			$this->evaluate( '<!-- wp:group {"settings":{"color":{"palette":[]}}} -->' . $inner . '<!-- /wp:group -->' )->mode(),
+			'An empty palette does not skip the descendants.'
+		);
 		$this->assertSame(
 			Result::MODE_BLOCK,
 			$this->evaluate( '<!-- wp:group {"settings":{"x":1},"textColor":"no-such-slug"} --><p>x</p><!-- /wp:group -->' )->mode(),
@@ -731,7 +736,7 @@ final class ColorSlugsRuleTest extends TestCase {
 	public function test_a_core_group_with_its_own_gradients_leaves_its_descendants_unchecked(): void {
 		$inner = '<!-- wp:paragraph {"textColor":"no-such-slug"} --><p>x</p><!-- /wp:paragraph -->';
 
-		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( '<!-- wp:group {"settings":{"color":{"gradients":[]}}} -->' . $inner . '<!-- /wp:group -->' )->mode() );
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( '<!-- wp:group {"settings":{"color":{"gradients":[{"slug":"zz-own-gradient","gradient":"linear-gradient(red, blue)","name":"Own"}]}}} -->' . $inner . '<!-- /wp:group -->' )->mode() );
 	}
 
 	/**
@@ -852,6 +857,7 @@ final class ColorSlugsRuleTest extends TestCase {
 		$reader = static function ( array $path, array $options ): mixed {
 			if ( isset( $options['block_name'] ) ) {
 				return array(
+					'color'  => array(),
 					'custom' => array(
 						'zz-custom-key' => array( 'slug' => 'zz-custom-key' ),
 					),
@@ -892,5 +898,85 @@ final class ColorSlugsRuleTest extends TestCase {
 		$this->assertStringContainsString( 'The list is cut: 1 more slug is not shown.', $message );
 		$this->assertStringNotContainsString( '<b>', $message );
 		$this->assertStringContainsString( self::CUSTOM_COLOR, $message );
+	}
+
+	/**
+	 * A palette with a default origin holding black, plus one foreign key: the default origin still counts, and the foreign key adds
+	 * nothing. The palette is injected, so the result does not depend on the theme.
+	 *
+	 * @param string $foreign_key The foreign key, such as blocks.
+	 * @param array  $foreign     What it holds.
+	 * @return array<string, mixed>
+	 */
+	private static function palette_with_foreign_keys( string $foreign_key, array $foreign ): array {
+		$black = array(
+			'slug'  => 'black',
+			'color' => '#000000',
+			'name'  => 'Black',
+		);
+
+		return array(
+			'default'    => array( $black ),
+			$foreign_key => $foreign,
+		);
+	}
+
+	/**
+	 * Core prints no CSS for the blocks origin, so a slug only there is not valid, and it does not empty the default origin.
+	 */
+	public function test_the_blocks_origin_adds_nothing_and_does_not_empty_the_others(): void {
+		$reader = static fn(): array => self::palette_with_foreign_keys(
+			'blocks',
+			array(
+				array(
+					'slug'  => 'zz-blocks-only',
+					'color' => '#111111',
+					'name'  => 'B',
+				),
+			)
+		);
+
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( self::block( 'core/paragraph', 'textColor', 'black' ), $reader )->mode() );
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( self::block( 'core/paragraph', 'textColor', 'zz-blocks-only' ), $reader )->mode() );
+	}
+
+	/**
+	 * A string-keyed group, such as a theme-support palette declared with a named key, is not an origin: its slugs are not valid.
+	 */
+	public function test_a_string_keyed_group_adds_nothing_and_does_not_empty_the_others(): void {
+		$reader = static fn(): array => self::palette_with_foreign_keys(
+			'pri',
+			array(
+				'slug'  => 'zz-pri',
+				'color' => '#222222',
+				'name'  => 'Pri',
+			)
+		);
+
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( self::block( 'core/paragraph', 'textColor', 'black' ), $reader )->mode() );
+		$this->assertSame( Result::MODE_BLOCK, $this->evaluate( self::block( 'core/paragraph', 'textColor', 'zz-pri' ), $reader )->mode() );
+	}
+
+	/**
+	 * An origin list with a gap in its keys keeps every entry in it.
+	 */
+	public function test_an_origin_list_with_a_gap_keeps_every_entry(): void {
+		$reader = static fn(): array => array(
+			'default' => array(
+				0 => array(
+					'slug'  => 'zz-first',
+					'color' => '#000000',
+					'name'  => 'First',
+				),
+				2 => array(
+					'slug'  => 'zz-gapped',
+					'color' => '#000000',
+					'name'  => 'Gapped',
+				),
+			),
+		);
+
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( self::block( 'core/paragraph', 'textColor', 'zz-first' ), $reader )->mode() );
+		$this->assertSame( Result::MODE_ALLOW, $this->evaluate( self::block( 'core/paragraph', 'textColor', 'zz-gapped' ), $reader )->mode() );
 	}
 }

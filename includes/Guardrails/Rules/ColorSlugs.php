@@ -25,10 +25,12 @@ defined( 'ABSPATH' ) || exit;
  * - Each block whose name starts with core/, for five attributes when each holds a non-empty string: backgroundColor, textColor,
  *   borderColor and overlayColor against the color palette, and gradient against the gradients list. The match is exact and
  *   case-sensitive. Freeform HTML and other namespaces are not checked, but a core block inside another block is.
- * - The descendants of a core/group block whose settings.color.palette or settings.color.gradients is an array are not checked.
+ * - The descendants of a core/group block whose settings.color.palette or settings.color.gradients is a non-empty array are not
+ *   checked.
  *   Any other settings value changes nothing.
- * - The valid slugs for a block are the union of the global palette (every origin, as core's settings report it) and the block's
- *   own palette (settings.blocks.<name> in theme.json). A slug in either is valid.
+ * - The valid slugs for a block are the union of the global palette and the block's own palette (settings.blocks.<name> in
+ *   theme.json). A slug in either is valid. Only the default, theme and custom origins count. The blocks origin, and any other
+ *   string-keyed group, is ignored, because core prints no CSS for those slugs.
  * - A few core/table background values that core still ships CSS for are accepted (BUILT_IN).
  * - A slug the post already holds in its stored content, for the same kind, is tolerated. The stored content is read only when a
  *   slug would otherwise be refused, and only for an existing post. A post that cannot be read tolerates nothing.
@@ -204,8 +206,17 @@ final class ColorSlugs implements Rule {
 		}
 
 		$color = $attrs['settings']['color'] ?? null;
+		if ( ! is_array( $color ) ) {
+			return false;
+		}
 
-		return is_array( $color ) && ( is_array( $color['palette'] ?? null ) || is_array( $color['gradients'] ?? null ) );
+		foreach ( array( 'palette', 'gradients' ) as $key ) {
+			if ( is_array( $color[ $key ] ?? null ) && array() !== $color[ $key ] ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -256,10 +267,11 @@ final class ColorSlugs implements Rule {
 	}
 
 	/**
-	 * The slugs of a palette value, as slug => rank. Two shapes count as a palette: a flat list of entries, and an array keyed only by
-	 * origin (default, theme, custom), each a list of entries. An entry counts when its slug is a non-empty string or an integer.
-	 * Any other array, such as the whole settings array that core returns for a missing block path, is not a palette, and it yields
-	 * no slugs. Null when the value is not an array.
+	 * The slugs of a palette value, as slug => rank. Core's whole settings array, which it returns for a missing path, has a color key:
+	 * it is not a palette, so it yields no slugs. Otherwise a flat list of entries counts as a palette, and so does an array keyed by
+	 * origin: only the default, theme and custom origins are read, every array element of each that holds a slug counts, and every
+	 * other key is ignored, including the blocks origin and any string-keyed group, which print no CSS. An entry counts when its slug
+	 * is a non-empty string or an integer. Null when the value is not an array.
 	 *
 	 * @param mixed $settings The value read.
 	 * @param int   $flat     Rank given to a flat entry.
@@ -272,31 +284,43 @@ final class ColorSlugs implements Rule {
 
 		$set = array();
 
+		if ( array_key_exists( 'color', $settings ) ) {
+			return $set;
+		}
+
 		if ( array_is_list( $settings ) ) {
 			foreach ( $settings as $entry ) {
-				$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
-				if ( null !== $slug ) {
-					self::put( $set, $slug, $flat );
-				}
+				self::add_entry( $set, $entry, $flat );
 			}
 
 			return $set;
 		}
 
-		foreach ( $settings as $origin => $group ) {
-			if ( ! is_string( $origin ) || ! isset( self::RANKS[ $origin ] ) || ! is_array( $group ) || ! array_is_list( $group ) ) {
-				return array();
+		foreach ( self::RANKS as $origin => $rank ) {
+			if ( ! isset( $settings[ $origin ] ) || ! is_array( $settings[ $origin ] ) ) {
+				continue;
 			}
 
-			foreach ( $group as $entry ) {
-				$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
-				if ( null !== $slug ) {
-					self::put( $set, $slug, self::RANKS[ $origin ] );
-				}
+			foreach ( $settings[ $origin ] as $entry ) {
+				self::add_entry( $set, $entry, $rank );
 			}
 		}
 
 		return $set;
+	}
+
+	/**
+	 * Adds one palette entry's slug to a map, when the entry is an array with a usable slug.
+	 *
+	 * @param array<string, int> $set   The map.
+	 * @param mixed              $entry The entry.
+	 * @param int                $rank  The rank.
+	 */
+	private static function add_entry( array &$set, mixed $entry, int $rank ): void {
+		$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
+		if ( null !== $slug ) {
+			self::put( $set, $slug, $rank );
+		}
 	}
 
 	/**
