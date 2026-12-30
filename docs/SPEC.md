@@ -516,6 +516,15 @@ No user-facing tools yet. M0 builds the foundation every later milestone sits on
 8. **Docs:** `README.md` (what it is, local dev setup, how to connect Claude to a local site), `docs/HOOKS.md` (stub listing any extension points created so far), `uninstall.php`, and the `CLAUDE.md` Commands section updated to match reality.
 9. **Repo hygiene:** `.gitignore`, `.distignore` (what's excluded from release zips), and `SECURITY.md` (disclosure policy: reports through GitHub private vulnerability reporting).
 
+### 13.2 Live tests after M3's code (versions 0.4.0 to 0.5.12)
+This record was in the README until 2026-12-30. "That site" is one maintainer's site.
+- 0.4.0 added `trash-post` and `restore-post`, and a dev updater that needs no token. The two tools had not been called on a live site when this was written.
+- 0.5.0 is installed on that site. `update-option` and the hide and show actions of `update-menu` were called there and behaved as specified; a move was refused because that menu's stored order repeated. The Guardrails screen and the IP allowlist had not been opened in a browser then; the maintainer used both on a live site by 2026-12-28.
+- 0.5.1 is installed on that site. `movable` was false for that menu until an administrator saved it in Appearance > Menus and true afterwards; then a move and the move back behaved as specified, with `update-menu` and `get-menu` reporting the same order.
+- The add and rename actions of `update-menu` were called on a maintainer's site on 2026-12-28, on version 0.5.10, and behaved as specified: a custom link was added and hidden, renamed while hidden and renamed back, and six calls that should be refused were refused with nothing changed.
+- 0.5.7 was installed on a maintainer's site. 0.5.8, 0.5.9 and 0.5.10 were each installed on the maintainers' two sites; the changes in them were not tested there one by one.
+- 0.5.11 and 0.5.12 are installed on the maintainers' two sites, where `get-diagnostics` reported each version; the changes in them were not tested there one by one.
+
 ## 14. Decisions
 
 | ID | Question | Status |
