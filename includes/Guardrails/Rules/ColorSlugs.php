@@ -25,9 +25,10 @@ defined( 'ABSPATH' ) || exit;
  * - Each block whose name starts with core/, for five attributes when each holds a non-empty string: backgroundColor, textColor,
  *   borderColor and overlayColor against the color palette, and gradient against the gradients list. The match is exact and
  *   case-sensitive. Freeform HTML and other namespaces are not checked, but a core block inside another block is.
- * - The descendants of a core block whose settings attribute is non-empty are not checked.
- * - The valid slugs for a block are the union of the global palette (every origin, plus a classic theme's editor palette support)
- *   and the block's own palette (settings.blocks.<name> in theme.json). A slug in either is valid.
+ * - The descendants of a core/group block whose settings.color.palette or settings.color.gradients is an array are not checked.
+ *   Any other settings value changes nothing.
+ * - The valid slugs for a block are the union of the global palette (every origin, as core's settings report it) and the block's
+ *   own palette (settings.blocks.<name> in theme.json). A slug in either is valid.
  * - A few core/table background values that core still ships CSS for are accepted (BUILT_IN).
  * - A slug the post already holds in its stored content, for the same kind, is tolerated. The stored content is read only when a
  *   slug would otherwise be refused, and only for an existing post. A post that cannot be read tolerates nothing.
@@ -176,7 +177,7 @@ final class ColorSlugs implements Rule {
 					}
 				}
 
-				if ( ! empty( $attrs['settings'] ) ) {
+				if ( self::holds_palette_settings( $name, $attrs ) ) {
 					$children = false;
 				}
 			}
@@ -187,6 +188,24 @@ final class ColorSlugs implements Rule {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Whether a core/group block carries its own color palette or gradients in its settings attribute. Its descendants are then not
+	 * checked (SPEC §6.2, limit (h)). Any other settings value, on any block, changes nothing.
+	 *
+	 * @param string               $name  Block name.
+	 * @param array<string, mixed> $attrs The block's attributes.
+	 * @return bool
+	 */
+	private static function holds_palette_settings( string $name, array $attrs ): bool {
+		if ( 'core/group' !== $name || ! is_array( $attrs['settings'] ?? null ) ) {
+			return false;
+		}
+
+		$color = $attrs['settings']['color'] ?? null;
+
+		return is_array( $color ) && ( is_array( $color['palette'] ?? null ) || is_array( $color['gradients'] ?? null ) );
 	}
 
 	/**
@@ -211,8 +230,7 @@ final class ColorSlugs implements Rule {
 	}
 
 	/**
-	 * One palette as core reports it, read at most once per (block name, kind) in a call. The global palette also takes a classic
-	 * theme's editor palette support. Null when it cannot be read.
+	 * One palette as core reports it, read at most once per (block name, kind) in a call. Null when it cannot be read.
 	 *
 	 * @param string               $block The block name, or '' for the global palette.
 	 * @param string               $kind  'color' or 'gradient'.
@@ -231,38 +249,17 @@ final class ColorSlugs implements Rule {
 				$settings = null;
 			}
 
-			$set = $this->entries( $settings );
-			if ( null !== $set && '' === $block ) {
-				$set = self::merge( $set, $this->theme_support( $kind ) );
-			}
-
-			$cache[ $key ] = $set;
+			$cache[ $key ] = $this->entries( $settings );
 		}
 
 		return $cache[ $key ];
 	}
 
 	/**
-	 * The slugs of a classic theme's editor palette support, which the editor shows and core's settings do not. Empty when the theme
-	 * declares none.
-	 *
-	 * @param string $kind 'color' or 'gradient'.
-	 * @return array<string, int>
-	 */
-	private function theme_support( string $kind ): array {
-		$feature = 'color' === $kind ? 'editor-color-palette' : 'editor-gradient-presets';
-		$support = get_theme_support( $feature );
-		if ( ! is_array( $support ) || ! is_array( $support[0] ?? null ) ) {
-			return array();
-		}
-
-		return $this->entries( array( $support[0] ), self::RANKS['theme'] ) ?? array();
-	}
-
-	/**
-	 * The slugs of a palette value, as slug => rank. Accepted shapes: an array keyed by origin (default, theme, custom), each a list
-	 * of entries; or a flat list of entries. An entry counts when its slug is a non-empty string or an integer. Anything else is
-	 * skipped, so the whole settings array that core returns for a missing path yields no slugs. Null when the value is not an array.
+	 * The slugs of a palette value, as slug => rank. Two shapes count as a palette: a flat list of entries, and an array keyed only by
+	 * origin (default, theme, custom), each a list of entries. An entry counts when its slug is a non-empty string or an integer.
+	 * Any other array, such as the whole settings array that core returns for a missing block path, is not a palette, and it yields
+	 * no slugs. Null when the value is not an array.
 	 *
 	 * @param mixed $settings The value read.
 	 * @param int   $flat     Rank given to a flat entry.
@@ -274,24 +271,28 @@ final class ColorSlugs implements Rule {
 		}
 
 		$set = array();
-		foreach ( $settings as $key => $group ) {
-			if ( ! is_array( $group ) ) {
-				continue;
-			}
 
-			if ( is_string( $key ) && isset( self::RANKS[ $key ] ) ) {
-				foreach ( $group as $entry ) {
-					$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
-					if ( null !== $slug ) {
-						self::put( $set, $slug, self::RANKS[ $key ] );
-					}
+		if ( array_is_list( $settings ) ) {
+			foreach ( $settings as $entry ) {
+				$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
+				if ( null !== $slug ) {
+					self::put( $set, $slug, $flat );
 				}
-				continue;
 			}
 
-			$slug = self::slug_of( $group['slug'] ?? null );
-			if ( null !== $slug ) {
-				self::put( $set, $slug, $flat );
+			return $set;
+		}
+
+		foreach ( $settings as $origin => $group ) {
+			if ( ! is_string( $origin ) || ! isset( self::RANKS[ $origin ] ) || ! is_array( $group ) || ! array_is_list( $group ) ) {
+				return array();
+			}
+
+			foreach ( $group as $entry ) {
+				$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
+				if ( null !== $slug ) {
+					self::put( $set, $slug, self::RANKS[ $origin ] );
+				}
 			}
 		}
 

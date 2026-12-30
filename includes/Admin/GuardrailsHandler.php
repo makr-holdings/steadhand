@@ -110,6 +110,11 @@ final class GuardrailsHandler {
 			}
 		}
 
+		// A list that names no known preset is not this screen's form, so nothing is saved and nothing reports as saved.
+		if ( array() === array_intersect( $shown, Presets::ids() ) ) {
+			return $this->redirect_to( 'failed' );
+		}
+
 		$checked = array();
 		$posted  = isset( $post[ self::FIELD ] ) ? $post[ self::FIELD ] : array();
 		foreach ( $posted as $value ) {

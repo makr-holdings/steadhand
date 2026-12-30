@@ -221,6 +221,28 @@ final class GuardrailsHandlerTest extends TestCase {
 		);
 	}
 
+	/**
+	 * A rendered list that names no known preset is not this screen's form: it reports failed and saves nothing.
+	 */
+	public function test_a_rendered_list_with_no_known_preset_reports_failed_and_saves_nothing(): void {
+		wp_set_current_user( $this->admin() );
+		Presets::save(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			)
+		);
+
+		$this->assertSame( 'failed', $this->code_of( $this->post( $this->stale_form( array(), array( 'no-such-preset' ) ) ) ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
+	}
+
 	public function test_an_unknown_id_in_the_rendered_list_is_ignored(): void {
 		wp_set_current_user( $this->admin() );
 

@@ -23,7 +23,7 @@ final class ColorSlugsWriteTest extends PostWriteTestCase {
 	private const EDIT   = 'steadhand/edit-blocks';
 	private const UNDO   = 'steadhand/undo-change';
 
-	/** A custom-origin color slug the palette gets in setUp(). */
+	/** A color slug the palette gets in setUp(), through core's theme data (the wp_theme_json_data_theme filter), which core merges on every version. */
 	private const GOOD = 'brand-ink';
 
 	/**
@@ -56,14 +56,14 @@ final class ColorSlugsWriteTest extends PostWriteTestCase {
 
 			return $data;
 		};
-		add_filter( 'wp_theme_json_data_user', $hook );
+		add_filter( 'wp_theme_json_data_theme', $hook );
 		$this->palette_filters[] = $hook;
 		wp_clean_theme_json_cache();
 	}
 
 	protected function tearDown(): void {
 		foreach ( $this->palette_filters as $hook ) {
-			remove_filter( 'wp_theme_json_data_user', $hook );
+			remove_filter( 'wp_theme_json_data_theme', $hook );
 		}
 		$this->palette_filters = array();
 		wp_clean_theme_json_cache();
