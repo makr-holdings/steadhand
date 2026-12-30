@@ -28,7 +28,7 @@ These rules apply to every extension point listed here once it exists:
 Chooses which site options `steadhand/get-option` may read and `steadhand/update-option` may change. It is applied by `Steadhand\Pipeline\OptionRules::allowed()`. That function reads the filter on every call of the ability and of the writer, so the allowlist that decides a call is always current, and it fails closed both ways: a result it cannot use gives the built-in list, and a name it does not keep is refused. The tool's input schema lists the allowlist when the tool is registered, so a name added after registration is refused by the schema the tool was registered with, and a name removed after registration is refused by the call.
 
 - **Since:** 0.5.0.
-- **Readable as well as writable:** an option the filter adds can be read by `steadhand/get-option` as well as changed by `steadhand/update-option`. Any agent that holds `steadhand_settings`, `steadhand_read` and `steadhand_publish` (the three capabilities `update-option` needs) gets its value as display text. Add only an option whose value may be shown to such an agent; an option that holds a secret must not be added.
+- **Readable as well as writable (since 0.6.0):** an option the filter adds can be read by `steadhand/get-option` as well as changed by `steadhand/update-option`. Any agent that holds `steadhand_settings`, `steadhand_read` and `steadhand_publish` (the three capabilities `update-option` needs) gets its value as display text. Add only an option whose value may be shown to such an agent; an option that holds a secret must not be added.
 - **Also read when the change log is read:** the filter also runs when `steadhand/get-change-log` is called, and when the admin change-log list or entry view is opened, to name the option of an `update-option` entry (`object_name`). `steadhand/get-change-log` and the admin list each run it at most once per page, and only when the page has an `update-option` entry on an option. An entry view runs it once. On the admin screen it runs as the administrator who is viewing the log, not as the agent.
 - **Type:** filter.
 - **Parameter:** `$options` (`array<string, array{max_length: int, min_length: int}>`). The default is `array( 'blogname' => array( 'max_length' => 200, 'min_length' => 1 ), 'blogdescription' => array( 'max_length' => 500, 'min_length' => 0 ) )`. Each name is an option name, and each entry gives the most and the fewest characters a value of that option may take.
@@ -244,7 +244,7 @@ This filter is public API. The [stability policy](#stability-policy) above appli
 
 Sets how many `steadhand/get-rendered` calls an agent may make in one minute. It is applied in `Steadhand\Pipeline\ReadLimit` on every call of that ability, after its permission and object checks have allowed the call and before it renders. A call past the limit is refused with the code `steadhand_guardrail_blocked` (422) and the text "This agent has rendered too many pages in the last minute. Wait a minute, then try again.", and it is logged as `blocked`.
 
-- **Since:** unreleased.
+- **Since:** 0.5.12.
 - **Type:** filter.
 - **Parameters:**
   - `$limit` (`int`), the current limit. The default is 30.

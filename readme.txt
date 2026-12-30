@@ -4,7 +4,7 @@ Tags: mcp, ai, security, agents, audit-log
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.12
+Stable tag: 0.6.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -46,6 +46,7 @@ Read:
 * Media library items
 * Diagnostics, such as recent PHP errors
 * The agent's own change log entries
+* The site title and the tagline, with the settings and publish capabilities
 
 Write:
 
@@ -128,6 +129,11 @@ No, not in this version. Steadhand supports single sites only: on a multisite ne
 No. Steadhand never calls an AI provider and stores no AI keys. Content leaves the site only when an agent reads it through its MCP client, and what the client does with it depends on that client.
 
 == Changelog ==
+
+= 0.6.0 =
+* New tool: steadhand-get-option reads the site title or the tagline as plain text, so an agent can read the value before it changes it. It needs the settings, read and publish capabilities, the same three as steadhand-update-option, and it reads no other option. It changes nothing.
+* An option that a site adds through the steadhand_allowed_options filter can now be read as well as changed. Do not add an option that holds a secret.
+* The description no longer opens with the pre-release warning. Steadhand runs in production on its maintainers' two sites, and has had an internal security review but no outside one yet.
 
 = 0.5.12 =
 * Security: get-rendered admits at most 10 navigation blocks in one render, judges a parent block once and not once per child, and limits each agent to 30 calls a minute. The new filter steadhand_render_limit_per_minute tunes the limit from 1 to 600.
@@ -288,6 +294,9 @@ No. Steadhand never calls an AI provider and stores no AI keys. Content leaves t
 The full changelog is in CHANGELOG.md in the plugin folder.
 
 == Upgrade Notice ==
+
+= 0.6.0 =
+Adds steadhand-get-option, which reads the site title or the tagline. Reconnect your MCP client after the update so it sees the new tool.
 
 = 0.5.12 =
 Security release. get-rendered has a navigation budget and a per-minute limit, stored refusals have a daily cap, and a guardrail add-on that fails to register now refuses writes. upload-media refuses a JPEG with data after its end marker. Update now.
