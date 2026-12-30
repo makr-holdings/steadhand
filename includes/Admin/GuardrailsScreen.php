@@ -78,6 +78,10 @@ final class GuardrailsScreen {
 				'label'       => __( 'Block markup', 'steadhand' ),
 				'description' => __( 'Refuses block comments that are malformed, unbalanced, or hold attributes that are not valid JSON. It does not run the editor\'s own block validation.', 'steadhand' ),
 			),
+			'steadhand/color-slugs'        => array(
+				'label'       => __( 'Color slugs', 'steadhand' ),
+				'description' => __( 'While the Color slugs preset below is on, refuses a core block whose background, text, border or overlay color, or gradient, is not in the site\'s palette. Nothing is rewritten. The rule is off while the preset is off.', 'steadhand' ),
+			),
 		);
 	}
 
@@ -127,7 +131,7 @@ final class GuardrailsScreen {
 	 */
 	private function rules_section(): void {
 		echo '<h2>' . esc_html__( 'Always on', 'steadhand' ) . '</h2>';
-		printf( '<p>%s</p>', esc_html__( 'These rules run on every call that writes, and no preset or setting here turns them off or changes their limits.', 'steadhand' ) );
+		printf( '<p>%s</p>', esc_html__( 'These rules run on every call that writes, and no preset or setting here turns them off or changes their limits. The one exception is the color-slug rule, which the Color slugs preset below turns on or off.', 'steadhand' ) );
 		printf( '<p>%s</p>', esc_html__( 'The hard-coded option blocks cannot be changed here or by any filter, and no preset can switch them off.', 'steadhand' ) );
 
 		echo '<table class="widefat striped"><thead><tr>';

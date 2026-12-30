@@ -34,7 +34,13 @@ final class PresetsTest extends OptionTestCase {
 		delete_option( Presets::OPTION );
 		wp_cache_flush();
 
-		$this->assertSame( array( Presets::RANK_MATH => true ), Presets::states() );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
 		$this->assertTrue( Presets::enabled( Presets::RANK_MATH ) );
 	}
 
@@ -49,7 +55,13 @@ final class PresetsTest extends OptionTestCase {
 	public function test_corrupt_stored_values_fall_back_to_the_defaults( mixed $value ): void {
 		$this->store_raw( $value );
 
-		$this->assertSame( array( Presets::RANK_MATH => true ), Presets::states() );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
 		$this->assertTrue( Presets::enabled( Presets::RANK_MATH ) );
 	}
 
@@ -82,7 +94,13 @@ final class PresetsTest extends OptionTestCase {
 		$this->store_raw( array( Presets::RANK_MATH => false ) );
 
 		$this->assertFalse( Presets::enabled( Presets::RANK_MATH ) );
-		$this->assertSame( array( Presets::RANK_MATH => false ), Presets::states() );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
 	}
 
 	/**
@@ -97,7 +115,13 @@ final class PresetsTest extends OptionTestCase {
 			)
 		);
 
-		$this->assertSame( array( Presets::RANK_MATH => false ), Presets::states() );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
 		$this->assertFalse( Presets::enabled( 'no-such-preset' ) );
 		$this->assertCount( count( Presets::ids() ), Presets::all() );
 	}
@@ -121,7 +145,7 @@ final class PresetsTest extends OptionTestCase {
 
 		$all = Presets::all();
 
-		$this->assertCount( 1, $all );
+		$this->assertCount( 2, $all );
 		$this->assertSame( Presets::RANK_MATH, $all[0]['id'] );
 		$this->assertSame( true, $all[0]['default'] );
 		$this->assertSame( false, $all[0]['enabled'] );
@@ -144,14 +168,26 @@ final class PresetsTest extends OptionTestCase {
 		);
 
 		$stored = get_option( Presets::OPTION );
-		$this->assertSame( array( Presets::RANK_MATH => false ), $stored );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			),
+			$stored
+		);
 		$this->assertTrue( is_bool( $stored[ Presets::RANK_MATH ] ) );
 	}
 
 	public function test_save_of_an_empty_state_turns_every_preset_off_and_stores_it(): void {
 		$this->assertTrue( Presets::save( array() ) );
 
-		$this->assertSame( array( Presets::RANK_MATH => false ), get_option( Presets::OPTION ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			),
+			get_option( Presets::OPTION )
+		);
 		$this->assertFalse( Presets::enabled( Presets::RANK_MATH ) );
 	}
 
@@ -218,7 +254,14 @@ final class PresetsTest extends OptionTestCase {
 		wp_cache_flush();
 
 		$this->assertFalse( get_option( Presets::OPTION ), 'uninstall must delete the presets option.' );
-		$this->assertSame( array( Presets::RANK_MATH => true ), Presets::states(), 'With no option, the defaults apply again.' );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states(),
+			'With no option, the defaults apply again.'
+		);
 	}
 
 	/**
@@ -297,7 +340,13 @@ final class PresetsTest extends OptionTestCase {
 			}
 		);
 
-		$this->assertSame( array( Presets::RANK_MATH => true ), Presets::states() );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
 		$this->assertTrue( Presets::enabled( Presets::RANK_MATH ) );
 		$this->assertTrue( OptionRules::preset_blocked( 'rank-math-options-general' ) );
 	}

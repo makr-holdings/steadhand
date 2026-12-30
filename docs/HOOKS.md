@@ -655,7 +655,7 @@ These rules apply to every write. The order is fixed:
 
 1. The built-in rules that run first, in this order: `steadhand/rate-limit`, `steadhand/daily-write-limit`, `steadhand/daily-upload-limit`, `steadhand/edit-lock`, then `steadhand/protected-options`.
 2. The third-party rules, in the order they were added.
-3. The built-in rules that run last: `steadhand/content-limits`, then `steadhand/block-markup`.
+3. The built-in rules that run last: `steadhand/content-limits`, then `steadhand/block-markup`, then `steadhand/color-slugs`. A block from `steadhand/block-markup` stops the later rules, so the color-slug rule only sees markup that is structurally valid.
 
 - Each rule sees the input as the rules before it left it.
 - The two rate rules count the change log before the write's row is reserved, so writes that arrive at the same moment can pass together: they are best effort under concurrent requests.
@@ -676,7 +676,7 @@ A `steadhand/undo-change` call that reverses a change is evaluated twice, and on
 2. When every rule has passed the undo, the rules see the direct call the undo amounts to, with the same user and the same object:
    - a terms change: `steadhand/set-post-terms`, its capability, and the input the undo writes with: `{ id, taxonomy, terms, mode }`, where `terms` are the term IDs the post had before the change and `mode` is `replace`; no content;
    - a featured-image change: `steadhand/set-featured-image`, and the input `{ id, media_id }`, where `media_id` is the image the post had before the change, or 0 when it had none; no content;
-   - a post-text change (`update-post` or `edit-blocks`): `steadhand/update-post`, with the input `{ id }` only, and no content. The undo restores the post's own earlier stored text, which is not run through the content rules (`steadhand/content-limits`, `steadhand/block-markup`), so a rule that reads `content` does not see the restored text.
+   - a post-text change (`update-post` or `edit-blocks`): `steadhand/update-post`, with the input `{ id }` only, and no content. The undo restores the post's own earlier stored text, which is not run through the content rules (`steadhand/content-limits`, `steadhand/block-markup`, `steadhand/color-slugs`), so a rule that reads `content` does not see the restored text.
 
 The input of the second evaluation is synthetic. For post text it is `{ id }` only, and it would not pass the tool's own input rules, so a rule must not assume any other key. For terms and the featured image it is the input the restore writes with, validated and sanitized against the tool's schema, the way the pipeline validates a call. Its `content` is always empty.
 

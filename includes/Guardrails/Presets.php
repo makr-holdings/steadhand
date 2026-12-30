@@ -27,6 +27,9 @@ final class Presets {
 	/** The Rank Math preset. */
 	public const RANK_MATH = 'rank-math-options';
 
+	/** The color slugs preset (D35). */
+	public const COLOR_SLUGS = 'color-slugs';
+
 	/** Shape of a preset ID. */
 	public const ID_PATTERN = '/^[a-z0-9-]{1,40}\z/';
 
@@ -36,7 +39,8 @@ final class Presets {
 	 * @var array<string, bool>
 	 */
 	private const DEFAULTS = array(
-		self::RANK_MATH => true,
+		self::RANK_MATH   => true,
+		self::COLOR_SLUGS => true,
 	);
 
 	/**
@@ -146,9 +150,13 @@ final class Presets {
 	 */
 	private static function texts(): array {
 		return array(
-			self::RANK_MATH => array(
+			self::RANK_MATH   => array(
 				'label'       => __( 'Rank Math options', 'steadhand' ),
 				'description' => __( 'Refuses an update-option call for an option whose name starts with rank-math, rankmath or rank_math, in any letter case, while it is on. The main Rank Math settings are stored as structured data, which Steadhand already refuses whatever this preset says. This preset refuses Rank Math\'s plain-text options when other code adds them to the allowlist with the steadhand_allowed_options filter. The built-in allowlist has none of them. Routing SEO data through post meta is not part of this preset, because no tool writes post meta.', 'steadhand' ),
+			),
+			self::COLOR_SLUGS => array(
+				'label'       => __( 'Color slugs', 'steadhand' ),
+				'description' => __( 'Refuses a create-post, update-post or edit-blocks call while it is on, when a core block names a background, text, border or overlay color, or a gradient, that the site\'s palette does not have. It checks core blocks only, at any depth, and only those five attributes, with an exact match. Nothing is rewritten: the call is refused and the agent is told which slugs are valid.', 'steadhand' ),
 			),
 		);
 	}
