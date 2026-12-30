@@ -529,6 +529,7 @@ This record was in the README until 2026-12-30. "That site" is one maintainer's 
 - 0.5.7 was installed on a maintainer's site. 0.5.8, 0.5.9 and 0.5.10 were each installed on the maintainers' two sites; the changes in them were not tested there one by one.
 - 0.5.11 and 0.5.12 are installed on the maintainers' two sites, where `get-diagnostics` reported each version; the changes in them were not tested there one by one.
 - 0.6.0 is installed on the maintainers' two sites (2026-12-30), where `get-diagnostics` reported 0.6.0 and twenty-five tools. `get-option` had not been called on a live site when this was written.
+- 0.7.0 is installed on the maintainers' two sites (2026-12-30), where `get-diagnostics` reported 0.7.0 and twenty-five tools. On both sites that day: `get-option` returned `blogname` and `blogdescription`; `create-post` with a `core/paragraph` whose `backgroundColor` was a slug the site does not have was refused with nothing written, and the refusal listed that site's own palette (the two sites use different themes); `create-post` with a slug from that list created a draft, which was then trashed. Not checked there: `update-post` and `edit-blocks` with the rule, the stored-slug exception, gradients, the Guardrails screen, and a `get-option` refusal (the tool's input schema lists only the allowed names, so the client does not send another).
 
 ## 14. Decisions
 
