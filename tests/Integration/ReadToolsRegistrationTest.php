@@ -1,6 +1,6 @@
 <?php
 /**
- * Registration of the thirteen read tools and the ten write tools: the MCP tool list, annotations, strict schemas and exposure.
+ * Registration of the fourteen read tools and the eleven write tools: the MCP tool list, annotations, strict schemas and exposure.
  *
  * @package Steadhand
  */
@@ -33,6 +33,7 @@ final class ReadToolsRegistrationTest extends TestCase {
 		'steadhand/get-media',
 		'steadhand/get-diagnostics',
 		'steadhand/get-change-log',
+		'steadhand/get-option',
 	);
 
 	private const TOOLS = array(
@@ -49,6 +50,7 @@ final class ReadToolsRegistrationTest extends TestCase {
 		'steadhand-get-media',
 		'steadhand-get-diagnostics',
 		'steadhand-get-change-log',
+		'steadhand-get-option',
 	);
 
 	/**
@@ -99,6 +101,7 @@ final class ReadToolsRegistrationTest extends TestCase {
 		'steadhand/get-media',
 		'steadhand/get-diagnostics',
 		'steadhand/get-change-log',
+		'steadhand/get-option',
 		'steadhand/create-post',
 		'steadhand/update-post',
 		'steadhand/edit-blocks',
