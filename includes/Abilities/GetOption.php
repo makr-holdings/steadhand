@@ -1,7 +1,9 @@
 <?php
 /**
  * The steadhand/get-option ability: reads the current value of one allowlisted option (by default the site title and tagline) as display text.
- * It is read-only. It returns nothing that update-option would refuse to write, and never returns a raw or serialized value.
+ * It is read-only. It reads only an option name that update-option's allowlist holds. It returns a stored value as display text, even when that value
+ * holds markup, control characters or more than the option's max_length (update-option's previous shows it the same way). It never returns a
+ * serialized value: the row is checked as stored and as display text.
  *
  * @package Steadhand
  */
@@ -16,12 +18,14 @@ use Steadhand\Pipeline\OptionRules;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * One option per call. Permissions are the same as update-option's: steadhand_settings, steadhand_read and steadhand_publish, all three, so no
- * agent can read a value through this tool that it could not already see in update-option's output. The object check is the name's form, the
- * allowlist and the hard-coded blocks; the native check is not used (D34, as for update-option's D26).
+ * One option per call. Permissions are update-option's three: steadhand_settings, steadhand_read and steadhand_publish, all three. So an agent
+ * that may not call update-option may not call this tool. The object check is the name's form, the allowlist and the hard-coded blocks; the
+ * native check is not used (D34, as for update-option's D26).
  *
- * Reads only. It never calls update_option(), never goes through OptionWriter, never saves a snapshot and never writes a transient, and the
- * guardrails do not run for a read. A successful call is not logged; a refused call is.
+ * Reads only. It never calls update_option(), never goes through OptionWriter, never saves a snapshot and never writes a transient. A read runs
+ * no guardrails and no write limits, and a successful read is not logged, so a guardrail rule or limit that blocks an update-option call does
+ * not block a read. A refused call is logged; its stored input keeps only the option name, and the change log's object name shows no name for
+ * a get-option row (OptionRules::logged_name() names update-option rows only).
  */
 final class GetOption extends Ability {
 
@@ -197,21 +201,26 @@ final class GetOption extends Ability {
 
 		$refused = OptionRules::stored_error( $name );
 		if ( null !== $refused ) {
-			return $refused;
+			return self::refusal( $refused->get_error_code() );
 		}
 
+		// The row is read again here, after stored_error() read it, so it may have changed in between. Everything below decides on this read.
 		$raw = OptionRules::stored_raw( $name );
 		if ( null === $raw ) {
-			return self::missing();
+			return self::refusal( 'steadhand_refused_option_missing' );
+		}
+
+		// Refused when the row, as stored or as display text, looks serialized by either WordPress test, so no serialized value is returned.
+		if ( OptionRules::looks_serialized( $raw ) ) {
+			return self::refusal( 'steadhand_refused_serialized_option' );
 		}
 
 		$value = OptionRules::display( $raw );
-
-		// A value the output cannot carry (not UTF-8) is refused as the structured case, which says the option does not hold plain text.
-		if ( 1 !== preg_match( '//u', $value ) ) {
-			return self::structured();
+		if ( OptionRules::looks_serialized( $value ) || 1 !== preg_match( '//u', $value ) ) {
+			return self::refusal( 'steadhand_refused_serialized_option' );
 		}
 
+		// Counted in characters, as the value rule counts them: a multibyte character is one, and an entity counts as the character it decodes to.
 		if ( mb_strlen( $value, 'UTF-8' ) > OptionRules::MAX_LENGTH ) {
 			return new \WP_Error(
 				'steadhand_refused_option_too_long',
@@ -278,24 +287,26 @@ final class GetOption extends Ability {
 	}
 
 	/**
-	 * The refusal for an option with no row, found between the checks and the read. The same text and code as OptionRules::stored_error().
+	 * The refusal for a read that the stored-value rule or the row check stops. The code and status are the ones the refusal has; the text is
+	 * read wording (why the option was not read, and that nothing was read out), not the write wording of OptionRules::stored_error().
+	 *
+	 * @param string $code One of the codes this tool returns for a row it will not read.
 	 */
-	private static function missing(): \WP_Error {
-		return new \WP_Error(
-			'steadhand_refused_option_missing',
-			__( 'This option does not exist in the database. Steadhand never creates an option, so nothing was read out.', 'steadhand' ),
-			array( 'status' => 409 )
-		);
+	private static function refusal( string $code ): \WP_Error {
+		return new \WP_Error( $code, self::message( $code ), array( 'status' => 409 ) );
 	}
 
 	/**
-	 * The refusal for a value that is not plain UTF-8 text.
+	 * The read wording for a refusal code. Every text ends with "nothing was read out", and none says that anything was written or changed.
+	 *
+	 * @param string $code The refusal code.
 	 */
-	private static function structured(): \WP_Error {
-		return new \WP_Error(
-			'steadhand_refused_serialized_option',
-			__( 'This option stores structured data, not plain text, so nothing was read out.', 'steadhand' ),
-			array( 'status' => 409 )
-		);
+	private static function message( string $code ): string {
+		return match ( $code ) {
+			'steadhand_refused_option_missing' => __( 'This option does not exist in the database, so nothing was read out.', 'steadhand' ),
+			'steadhand_refused_serialized_option' => __( 'This option stores structured data, or text that is not plain UTF-8, so nothing was read out.', 'steadhand' ),
+			'steadhand_refused_option_filtered' => __( 'This site overrides or filters this option in code, so nothing was read out.', 'steadhand' ),
+			default => __( 'This option cannot be read, so nothing was read out.', 'steadhand' ),
+		};
 	}
 }

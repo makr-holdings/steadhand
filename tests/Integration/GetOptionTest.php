@@ -347,6 +347,7 @@ final class GetOptionTest extends OptionTestCase {
 		$result = $this->get( self::PROBE );
 
 		$this->assert_refused_with( $result, 'steadhand_refused_serialized_option', 409 );
+		$this->assert_read_wording( $result );
 		$this->assertSame( $raw, OptionRules::stored_raw( self::PROBE ) );
 		$this->assertSame( $before, $this->snapshot_count() );
 	}
@@ -368,6 +369,7 @@ final class GetOptionTest extends OptionTestCase {
 		$result = $this->get( self::PROBE );
 
 		$this->assert_refused_with( $result, 'steadhand_refused_option_missing', 409 );
+		$this->assert_read_wording( $result );
 		$this->assertNull( OptionRules::stored_raw( self::PROBE ), 'The option must not be created.' );
 	}
 
@@ -391,6 +393,7 @@ final class GetOptionTest extends OptionTestCase {
 		$result = $this->get( self::PROBE );
 
 		$this->assert_refused_with( $result, 'steadhand_refused_option_filtered', 409 );
+		$this->assert_read_wording( $result );
 		$this->assertSame( $raw, OptionRules::stored_raw( self::PROBE ) );
 	}
 
@@ -413,6 +416,7 @@ final class GetOptionTest extends OptionTestCase {
 		$before = $this->snapshot_count();
 		$result = $this->get( self::PROBE );
 		$this->assert_refused_with( $result, 'steadhand_refused_option_too_long', 409 );
+		$this->assert_read_wording( $result );
 		$this->assertSame( $raw, OptionRules::stored_raw( self::PROBE ) );
 		$this->assertSame( $before, $this->snapshot_count() );
 
@@ -538,5 +542,191 @@ final class GetOptionTest extends OptionTestCase {
 		$this->assertSame( array( '' ), ( new \Steadhand\Abilities\GetOption() )->input_schema()['properties']['option']['enum'] );
 		$this->assertWPError( $this->get( 'blogname' ) );
 		$this->assertSame( $before, array( OptionRules::stored_raw( 'blogname' ), OptionRules::stored_raw( 'blogdescription' ) ) );
+	}
+
+	/**
+	 * The stored input of the newest change-log row, decoded.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function latest_log_input(): array {
+		global $wpdb;
+		$table = Schema::table();
+
+		$row = $wpdb->get_row( "SELECT input FROM {$table} ORDER BY id DESC LIMIT 1", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Test reads the change log table directly.
+
+		return (array) json_decode( (string) ( $row['input'] ?? '' ), true );
+	}
+
+	/**
+	 * Asserts that a refusal reads as a read: it ends with "nothing was read out." and says nothing was written or changed.
+	 *
+	 * @param mixed $result The refusal.
+	 */
+	private function assert_read_wording( mixed $result ): void {
+		$this->assertWPError( $result );
+		$message = $result->get_error_message();
+		$this->assertStringEndsWith( 'nothing was read out.', $message );
+		$this->assertStringNotContainsString( 'written', $message );
+		$this->assertStringNotContainsString( 'changed', $message );
+	}
+
+	/**
+	 * Makes PROBE a filter-added option, allowed with a 100-character limit.
+	 */
+	private function allow_probe(): void {
+		$this->on(
+			'steadhand_allowed_options',
+			static function ( array $options ): array {
+				$options[ GetOptionTest::PROBE ] = array( 'max_length' => 100 );
+
+				return $options;
+			}
+		);
+	}
+
+	/**
+	 * A row changed between the two reads of the call (stored_error() reads it, then execute() reads it again) is refused, and nothing is
+	 * returned: the second read is checked on its own.
+	 */
+	public function test_a_row_changed_between_the_two_reads_is_refused_and_nothing_is_read_out(): void {
+		$this->allow_probe();
+		$this->option_agent();
+		$this->store_raw( self::PROBE, 'Plain probe text' );
+		$serialized = serialize( array( 'a' => 'b' ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- The test swaps in a serialized row.
+		$fired      = false;
+		$this->change_before_marked_read(
+			"option_name = '" . self::PROBE . "'",
+			function () use ( $serialized, &$fired ): void {
+				global $wpdb;
+				$fired = true;
+				$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- The test swaps the row between two reads.
+					$wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s", $serialized, self::PROBE ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- The table name is core's.
+				);
+			},
+			2
+		);
+
+		$result = $this->get( self::PROBE );
+
+		$this->assertTrue( $fired, 'The row must change between the reads.' );
+		$this->assert_refused_with( $result, 'steadhand_refused_serialized_option', 409 );
+		$this->assert_read_wording( $result );
+		$this->assertSame( $serialized, OptionRules::stored_raw( self::PROBE ) );
+	}
+
+	/**
+	 * A loosely serialized value (the prefix of a serialized array, with text after it) is refused 409, and no value is returned.
+	 */
+	public function test_a_loosely_serialized_value_is_refused(): void {
+		$this->allow_probe();
+		$this->option_agent();
+		$this->store_raw( self::PROBE, 'a:1:{s:1:"a";s:1:"b";}x' );
+
+		$result = $this->get( self::PROBE );
+
+		$this->assert_refused_with( $result, 'steadhand_refused_serialized_option', 409 );
+		$this->assert_read_wording( $result );
+	}
+
+	/**
+	 * A stored value that is not valid UTF-8 is refused 409 with the structured code, and no value is returned.
+	 */
+	public function test_a_non_utf8_stored_value_is_refused(): void {
+		$this->allow_probe();
+		$this->option_agent();
+		$this->store_raw( self::PROBE, 'Plain probe text' );
+		// The database will not store bytes that are not UTF-8, so the test makes the read return them: every read of the row is rewritten.
+		$hex = bin2hex( "\xFF\xFEplain" );
+		$this->rewrite_marked_reads(
+			"option_name = '" . self::PROBE . "'",
+			1,
+			null,
+			static function ( string $sql ) use ( $hex ): string {
+				return str_contains( $sql, 'option_name, option_value' )
+					? "SELECT 'probe_plain_option' AS option_name, X'{$hex}' AS option_value"
+					: "SELECT X'{$hex}' AS option_value";
+			}
+		);
+
+		$result = $this->get( self::PROBE );
+
+		$this->assert_refused_with( $result, 'steadhand_refused_serialized_option', 409 );
+		$this->assert_read_wording( $result );
+	}
+
+	/**
+	 * The length is counted in characters as the value rule counts it. 2,000 multibyte characters are allowed and 2,001 are refused. 2,000
+	 * ampersands stored as &amp; (10,000 bytes raw) are allowed, and 2,001 are refused: counting bytes or the raw value would get these wrong.
+	 */
+	public function test_the_length_is_counted_in_characters_of_the_display_text(): void {
+		$this->allow_probe();
+		$this->option_agent();
+
+		$this->store_raw( self::PROBE, str_repeat( "\u{e9}", 2000 ) );
+		$result = $this->get( self::PROBE );
+		$this->assertIsArray( $result );
+		$this->assertSame( 2000, mb_strlen( $result['value'], 'UTF-8' ) );
+		$this->assertSame( 4000, strlen( $result['value'] ) );
+
+		$this->store_raw( self::PROBE, str_repeat( "\u{e9}", 2001 ) );
+		$this->assert_refused_with( $this->get( self::PROBE ), 'steadhand_refused_option_too_long', 409 );
+
+		$this->store_raw( self::PROBE, str_repeat( '&amp;', 2000 ) );
+		$result = $this->get( self::PROBE );
+		$this->assertIsArray( $result );
+		$this->assertSame( str_repeat( '&', 2000 ), $result['value'] );
+
+		$this->store_raw( self::PROBE, str_repeat( '&amp;', 2001 ) );
+		$this->assert_refused_with( $this->get( self::PROBE ), 'steadhand_refused_option_too_long', 409 );
+	}
+
+	/**
+	 * The logged input (log_input()) keeps only the option, and only as a name that is allowed or well formed. Everything else, including extra keys, is dropped
+	 * or replaced by the marker.
+	 */
+	public function test_log_input_keeps_only_an_allowed_or_well_formed_option_name(): void {
+		$get    = new \Steadhand\Abilities\GetOption();
+		$marker = '[not logged: the option is not allowed]';
+
+		$this->assertSame(
+			array( 'option' => 'blogname' ),
+			$get->log_input(
+				array(
+					'option' => 'blogname',
+					'value'  => 'x',
+					'extra'  => 'y',
+				)
+			)
+		);
+		$this->assertSame( array(), $get->log_input( array() ) );
+		$this->assertSame( array( 'option' => $marker ), $get->log_input( array( 'option' => array( 'blogname' ) ) ) );
+		$this->assertSame( array( 'option' => $marker ), $get->log_input( array( 'option' => 5 ) ) );
+		$this->assertSame( array( 'option' => $marker ), $get->log_input( array( 'option' => null ) ) );
+		$this->assertSame( array( 'option' => $marker ), $get->log_input( array( 'option' => str_repeat( 'a', 65 ) ) ) );
+		$this->assertSame( array( 'option' => $marker ), $get->log_input( array( 'option' => 'bad name' ) ) );
+		$this->assertSame( array( 'option' => 'admin_email' ), $get->log_input( array( 'option' => 'admin_email' ) ), 'A well-formed name is kept as sent.' );
+	}
+
+	/**
+	 * The change log stores the same for refused calls that reach it: extra keys are dropped, and an odd option is the marker.
+	 */
+	public function test_the_change_log_keeps_only_the_option_for_odd_refused_calls(): void {
+		$this->option_agent();
+
+		$this->execute_ability(
+			self::GET,
+			array(
+				'option' => 'blogname',
+				'value'  => 'x',
+			)
+		);
+		$this->assertSame( array( 'option' => 'blogname' ), $this->latest_log_input() );
+
+		$this->execute_ability( self::GET, array( 'option' => array( 'blogname' ) ) );
+		$this->assertSame( array( 'option' => '[not logged: the option is not allowed]' ), $this->latest_log_input() );
+
+		$this->execute_ability( self::GET, array( 'option' => str_repeat( 'a', 65 ) ) );
+		$this->assertSame( array( 'option' => '[not logged: the option is not allowed]' ), $this->latest_log_input() );
 	}
 }

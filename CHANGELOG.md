@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 ## [Unreleased]
 
 ### Added
-- `steadhand/get-option` (`steadhand-get-option`), the fourteenth read tool (SPEC section 5, D34, issue 77). It returns the current value of one option on the `update-option` allowlist (the site title and tagline by default), as display text, with the option's length limits. It needs the same three capabilities as `update-option` (`steadhand_settings`, `steadhand_read` and `steadhand_publish`), and it uses the same allowlist and hard-coded blocks. It refuses an option that holds structured data, one a read-side filter acts on, one missing from the database, and a value longer than 2,000 characters, with nothing read out. It changes nothing, and it has no per-minute limit.
+- `steadhand/get-option` (`steadhand-get-option`), the fourteenth read tool (SPEC section 5, D34, issue 77). It returns the current value of one option on the `update-option` allowlist (the site title and tagline by default), as display text, with the option's length limits. It needs the same three capabilities as `update-option` (`steadhand_settings`, `steadhand_read` and `steadhand_publish`), and it uses the same allowlist and hard-coded blocks. It refuses an option that holds structured data, one a read-side filter acts on, one missing from the database, and a value longer than 2,000 characters, with nothing read out. A stored value is returned as display text even when it holds markup or control characters, and a serialized value is never returned. It changes nothing, and it has no per-minute limit.
 - An option that the `steadhand_allowed_options` filter adds is now readable as well as writable, through `get-option`. `docs/HOOKS.md` says so.
 
 ## [0.5.12] - 2026-12-29

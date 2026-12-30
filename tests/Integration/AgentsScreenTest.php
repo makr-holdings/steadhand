@@ -785,7 +785,8 @@ final class AgentsScreenTest extends TestCase {
 
 		$this->assertStringContainsString( 'value="steadhand_settings"', $html );
 		$this->assertStringNotContainsString( 'value="steadhand_settings" checked', $html, 'Site options is off by default.' );
-		$this->assertStringContainsString( 'This changes the public site at once, on every page, and it needs steadhand_publish as well.', $html );
+		$this->assertStringContainsString( 'Change and read the site title and tagline, the only site options it may change or read (with get-option).', $html );
+		$this->assertStringContainsString( 'This changes the public site at once, on every page, and it needs steadhand_read and steadhand_publish as well.', $html );
 		$this->assertArrayNotHasKey( Capabilities::SETTINGS, Capabilities::agent_defaults() );
 	}
 
