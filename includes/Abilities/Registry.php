@@ -64,6 +64,7 @@ final class Registry {
 			new GetMedia(),
 			new GetDiagnostics(),
 			new GetChangeLog( $this->change_log ),
+			new GetOption(),
 			new CreatePost(),
 			new UpdatePost(),
 			new EditBlocks(),
