@@ -122,9 +122,140 @@ final class GuardrailsHandlerTest extends TestCase {
 	 */
 	private function form( array $checked ): array {
 		return array(
-			GuardrailsHandler::MARKER => '1',
-			GuardrailsHandler::FIELD  => $checked,
+			GuardrailsHandler::MARKER   => '1',
+			GuardrailsHandler::FIELD    => $checked,
+			GuardrailsHandler::RENDERED => Presets::ids(),
 		);
+	}
+
+	/**
+	 * The form fields of a save from a page that showed only the given presets, as a page from before a later preset existed does.
+	 *
+	 * @param string[] $checked  The presets checked.
+	 * @param string[] $rendered The presets the page showed.
+	 * @return array<string, mixed>
+	 */
+	private function stale_form( array $checked, array $rendered ): array {
+		$fields = $this->form( $checked );
+
+		$fields[ GuardrailsHandler::RENDERED ] = $rendered;
+
+		return $fields;
+	}
+
+	/**
+	 * A page that showed only one preset must not switch off the other: the other keeps its current state.
+	 */
+	public function test_a_preset_the_form_did_not_show_keeps_its_current_state(): void {
+		wp_set_current_user( $this->admin() );
+		Presets::save(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			)
+		);
+
+		$this->assertSame( 'saved', $this->code_of( $this->post( $this->stale_form( array(), array( Presets::RANK_MATH ) ) ) ) );
+
+		$this->assertFalse( Presets::enabled( Presets::RANK_MATH ), 'The shown preset takes its box.' );
+		$this->assertTrue( Presets::enabled( Presets::COLOR_SLUGS ), 'The preset the page did not show keeps its state.' );
+	}
+
+	public function test_a_shown_preset_ticked_on_a_stale_page_is_turned_on_and_the_rest_keep_state(): void {
+		wp_set_current_user( $this->admin() );
+		Presets::save(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			)
+		);
+
+		$this->post( $this->stale_form( array( Presets::RANK_MATH ), array( Presets::RANK_MATH ) ) );
+
+		$this->assertTrue( Presets::enabled( Presets::RANK_MATH ) );
+		$this->assertFalse( Presets::enabled( Presets::COLOR_SLUGS ) );
+	}
+
+	/**
+	 * A form without the list of rendered presets saves nothing, so an old page never changes the state by accident.
+	 */
+	public function test_a_form_without_the_rendered_list_saves_nothing(): void {
+		wp_set_current_user( $this->admin() );
+		Presets::save(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			)
+		);
+		$fields = $this->form( array() );
+		unset( $fields[ GuardrailsHandler::RENDERED ] );
+
+		$this->assertSame( 'failed', $this->code_of( $this->post( $fields ) ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
+	}
+
+	public function test_a_malformed_rendered_list_saves_nothing(): void {
+		wp_set_current_user( $this->admin() );
+		Presets::save(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			)
+		);
+		$fields                                = $this->form( array() );
+		$fields[ GuardrailsHandler::RENDERED ] = 'rank-math-options';
+
+		$this->assertSame( 'failed', $this->code_of( $this->post( $fields ) ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
+	}
+
+	/**
+	 * A rendered list that names no known preset is not this screen's form: it reports failed and saves nothing.
+	 */
+	public function test_a_rendered_list_with_no_known_preset_reports_failed_and_saves_nothing(): void {
+		wp_set_current_user( $this->admin() );
+		Presets::save(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			)
+		);
+
+		$this->assertSame( 'failed', $this->code_of( $this->post( $this->stale_form( array(), array( 'no-such-preset' ) ) ) ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
+	}
+
+	public function test_an_unknown_id_in_the_rendered_list_is_ignored(): void {
+		wp_set_current_user( $this->admin() );
+
+		$this->post( $this->stale_form( array( Presets::RANK_MATH ), array( Presets::RANK_MATH, 'no-such-preset' ) ) );
+
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			Presets::states()
+		);
+		$this->assertSame( array_keys( Presets::states() ), Presets::ids(), 'Only known IDs are stored.' );
 	}
 
 	public function test_a_get_is_refused_and_nothing_is_saved(): void {
@@ -228,7 +359,13 @@ final class GuardrailsHandlerTest extends TestCase {
 		);
 
 		$this->assertSame( 'saved', $this->code_of( $url ) );
-		$this->assertSame( array( Presets::RANK_MATH => true ), get_option( Presets::OPTION ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => false,
+			),
+			get_option( Presets::OPTION )
+		);
 	}
 
 	public function test_an_unknown_value_in_the_form_turns_nothing_on(): void {
@@ -237,7 +374,13 @@ final class GuardrailsHandlerTest extends TestCase {
 		// A checkbox whose value is not a known ID changes nothing, and the known preset is off because it was not checked.
 		$this->post( $this->form( array( 'no-such-preset' ) ) );
 
-		$this->assertSame( array( Presets::RANK_MATH => false ), get_option( Presets::OPTION ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			),
+			get_option( Presets::OPTION )
+		);
 	}
 
 	/**
@@ -251,7 +394,13 @@ final class GuardrailsHandlerTest extends TestCase {
 
 		$this->assertSame( 'saved', $this->code_of( $url ) );
 		$this->assertFalse( Presets::enabled( Presets::RANK_MATH ) );
-		$this->assertSame( array( Presets::RANK_MATH => false ), get_option( Presets::OPTION ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			),
+			get_option( Presets::OPTION )
+		);
 	}
 
 	/**
@@ -286,8 +435,20 @@ final class GuardrailsHandlerTest extends TestCase {
 		$this->post( $this->form( array() ) );
 
 		$this->assertCount( 1, $this->changed_calls );
-		$this->assertSame( array( Presets::RANK_MATH => false ), $this->changed_calls[0][0] );
-		$this->assertSame( array( Presets::RANK_MATH => true ), $this->changed_calls[0][1] );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			),
+			$this->changed_calls[0][0]
+		);
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => true,
+				Presets::COLOR_SLUGS => true,
+			),
+			$this->changed_calls[0][1]
+		);
 		$this->assertSame( get_current_user_id(), $this->changed_calls[0][2] );
 	}
 
@@ -416,5 +577,33 @@ final class GuardrailsHandlerTest extends TestCase {
 
 		$this->assertSame( 'died', $this->post( $this->form( array() ), 'not-a-nonce' ) );
 		$this->assertFalse( get_option( Presets::OPTION ) );
+	}
+
+	/**
+	 * Each preset is saved on its own: ticking one turns on only that one, and unticking both turns both off.
+	 */
+	public function test_each_preset_is_saved_on_its_own(): void {
+		wp_set_current_user( $this->admin() );
+
+		$this->assertSame( 'saved', $this->code_of( $this->post( $this->form( array( Presets::COLOR_SLUGS ) ) ) ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => true,
+			),
+			get_option( Presets::OPTION )
+		);
+		$this->assertFalse( Presets::enabled( Presets::RANK_MATH ) );
+		$this->assertTrue( Presets::enabled( Presets::COLOR_SLUGS ) );
+
+		$this->post( $this->form( array() ) );
+		$this->assertSame(
+			array(
+				Presets::RANK_MATH   => false,
+				Presets::COLOR_SLUGS => false,
+			),
+			get_option( Presets::OPTION )
+		);
+		$this->assertFalse( Presets::enabled( Presets::COLOR_SLUGS ) );
 	}
 }

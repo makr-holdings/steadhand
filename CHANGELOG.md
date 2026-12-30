@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
 
 ## [Unreleased]
 
+### Added
+- Color slugs guardrail preset, on by default (`steadhand/color-slugs`, SPEC section 6.2, D35, issue 78). While it is on, `create-post`, `update-post` and `edit-blocks` refuse a core block whose background, text, border or overlay color, or gradient, is not a slug of the site's palette. Nothing is rewritten, and the refusal lists as many valid slugs as fit, custom first. Only five attributes of core blocks are checked, not every color attribute. A slug the post already stores is tolerated. The Guardrails screen lists the rule and the preset, and a site can turn the preset off there. The Kadence block-attribute rule is dropped from Free v1 (D35).
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

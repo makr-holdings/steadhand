@@ -83,6 +83,7 @@ final class Plugin {
 			array(
 				new Guardrails\Rules\ContentLimits(),
 				new Guardrails\Rules\BlockMarkup(),
+				new Guardrails\Rules\ColorSlugs(),
 			)
 		);
 

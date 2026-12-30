@@ -559,4 +559,16 @@ final class GuardrailsScreenTest extends TestCase {
 			'option_filter' => array( 'option_' . Presets::OPTION ),
 		);
 	}
+
+	/**
+	 * The color-slug rule is listed among the always-on rules, and its preset is one of the checkboxes.
+	 */
+	public function test_the_color_slugs_rule_and_its_preset_are_listed(): void {
+		$html = $this->render_as( $this->admin() )['html'];
+
+		$this->assertStringContainsString( '<code>steadhand/color-slugs</code>', $html );
+		$this->assertStringContainsString( 'name="presets[]" value="color-slugs"', $html );
+		$this->assertStringContainsString( 'name="presets_rendered[]" value="color-slugs"', $html );
+		$this->assertGreaterThan( strpos( $html, 'Presets</h2>' ), strpos( $html, '<code>steadhand/color-slugs</code>' ), 'The rule is listed under its preset.' );
+	}
 }
