@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Steadhand\Guardrails\Rules;
 
+use Steadhand\Abilities\PostReader;
 use Steadhand\Guardrails\Context;
 use Steadhand\Guardrails\Presets;
 use Steadhand\Guardrails\Result;
@@ -21,22 +22,25 @@ defined( 'ABSPATH' ) || exit;
  * that the site's palette does not have is refused. Nothing is rewritten.
  *
  * What it checks, for each content field:
- * - Every block whose name starts with core/, at any depth. Freeform HTML (a null block name) and other namespaces are skipped.
- * - Five attributes, when each is a non-empty string: backgroundColor, textColor, borderColor and overlayColor must equal a
- *   slug of the color palette; gradient must equal a slug of the gradients list. The match is exact and case-sensitive.
- * - The palette is every slug of every origin (default, theme and custom). It is read at most once per call, and only when a
- *   checked attribute is found. A read that throws, or a palette that is not an array, refuses the call.
+ * - Each block whose name starts with core/, for five attributes when each holds a non-empty string: backgroundColor, textColor,
+ *   borderColor and overlayColor against the color palette, and gradient against the gradients list. The match is exact and
+ *   case-sensitive. Freeform HTML and other namespaces are not checked, but a core block inside another block is.
+ * - The descendants of a core block whose settings attribute is non-empty are not checked.
+ * - The valid slugs for a block are the union of the global palette (every origin, plus a classic theme's editor palette support)
+ *   and the block's own palette (settings.blocks.<name> in theme.json). A slug in either is valid.
+ * - A few core/table background values that core still ships CSS for are accepted (BUILT_IN).
+ * - A slug the post already holds in its stored content, for the same kind, is tolerated. The stored content is read only when a
+ *   slug would otherwise be refused, and only for an existing post. A post that cannot be read tolerates nothing.
  *
- * What it does NOT check: the style attribute (a hex value there is fine), the saved HTML's has-…-color classes, blocks outside
- * core/, and a slug that a theme switch has made invalid since the content was stored.
- *
- * Order: it runs after ContentLimits and BlockMarkup. A call that either refuses is refused before this rule runs, so the
- * markup it walks is already within the size and nesting limits and structurally valid. The walk uses an explicit stack, and
- * it stops at the first problem found.
+ * Palettes are read through a settings callable, at most once per (block name, kind) per call. A read that throws, or a palette
+ * that is not an array, refuses the call; it is never taken as empty.
  */
 final class ColorSlugs implements Rule {
 
-	/** The attributes checked against the color palette, and the attributes checked against the gradients list. */
+	/** The rule's ID. */
+	public const ID = 'steadhand/color-slugs';
+
+	/** The attributes checked, with the kind of list each one is checked against. */
 	private const CHECKED = array(
 		'backgroundColor' => 'color',
 		'textColor'       => 'color',
@@ -45,14 +49,49 @@ final class ColorSlugs implements Rule {
 		'gradient'        => 'gradient',
 	);
 
+	/** Values core still ships CSS for, accepted without being in the palette: block name, attribute, values. */
+	private const BUILT_IN = array(
+		'core/table' => array(
+			'backgroundColor' => array( 'subtle-pale-blue', 'subtle-light-gray', 'subtle-pale-green', 'subtle-pale-pink' ),
+		),
+	);
+
+	/** Origin rank of a palette entry. A lower rank is listed first. */
+	private const RANKS = array(
+		'custom'  => 0,
+		'theme'   => 1,
+		'default' => 2,
+	);
+
+	/** Rank of an entry in a flat list, which has no origin. */
+	private const RANK_FLAT = 3;
+
 	/** Most slugs listed in a refusal. */
 	private const MAX_LISTED = 60;
 
-	/** Longest slug shown in a refusal, in bytes. */
+	/** Longest slug or name shown in a refusal, in bytes. */
 	private const MAX_SHOWN = 60;
 
-	/** Longest refusal text the engine keeps, in bytes. The list is shortened to fit under it (see refusal()). */
+	/** Longest refusal text the engine keeps, in bytes. The list is shortened to fit under it. */
 	private const MAX_MESSAGE_BYTES = 500;
+
+	/**
+	 * Reads a settings path the way wp_get_global_settings() does. Tests replace it.
+	 *
+	 * @var \Closure
+	 */
+	private \Closure $settings;
+
+	/**
+	 * Constructor.
+	 *
+	 * @param callable|null $settings Reads a settings path, fn( array $path, array $options ): mixed. Null uses wp_get_global_settings().
+	 */
+	public function __construct( ?callable $settings = null ) {
+		$this->settings = null === $settings
+			? static fn( array $path, array $options ): mixed => wp_get_global_settings( $path, $options )
+			: \Closure::fromCallable( $settings );
+	}
 
 	/**
 	 * Returns the rule's ID.
@@ -60,7 +99,7 @@ final class ColorSlugs implements Rule {
 	 * @return string
 	 */
 	public function id(): string {
-		return 'steadhand/color-slugs';
+		return self::ID;
 	}
 
 	/**
@@ -74,48 +113,34 @@ final class ColorSlugs implements Rule {
 			return Result::allow();
 		}
 
-		// The palettes read by this call, by kind ('color' or 'gradient'). Each is read at most once.
-		$sets = array();
+		$cache  = array();
+		$stored = null;
 
 		foreach ( $context->content as $field => $markup ) {
 			if ( ! is_string( $markup ) ) {
 				continue;
 			}
 
-			// Parsed in document order. The stack holds the blocks still to visit, so the first one is on top.
-			$stack = array_reverse( parse_blocks( $markup ) );
-			while ( array() !== $stack ) {
-				$block = array_pop( $stack );
-				if ( ! is_array( $block ) ) {
+			foreach ( $this->values( $markup ) as list( $block, $attribute, $kind, $value ) ) {
+				if ( self::built_in( $block, $attribute, $value ) ) {
 					continue;
 				}
 
-				$name = $block['blockName'] ?? null;
-				if ( is_string( $name ) && str_starts_with( $name, 'core/' ) && is_array( $block['attrs'] ?? null ) ) {
-					foreach ( self::CHECKED as $attribute => $kind ) {
-						$value = $block['attrs'][ $attribute ] ?? null;
-						if ( ! is_string( $value ) || '' === $value ) {
-							continue;
-						}
-
-						if ( ! array_key_exists( $kind, $sets ) ) {
-							$sets[ $kind ] = $this->read( $kind );
-						}
-
-						if ( null === $sets[ $kind ] ) {
-							return Result::block( $this->unchecked() );
-						}
-
-						if ( ! isset( $sets[ $kind ][ $value ] ) ) {
-							return Result::block( $this->refusal( (string) $field, $name, $attribute, $value, $kind, $sets[ $kind ] ) );
-						}
-					}
+				$valid = $this->set_for( $block, $kind, $cache );
+				if ( null === $valid ) {
+					return Result::block( $this->unchecked() );
 				}
 
-				$inner = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
-				foreach ( array_reverse( $inner ) as $child ) {
-					$stack[] = $child;
+				if ( isset( $valid[ $value ] ) ) {
+					continue;
 				}
+
+				$stored ??= $this->stored( $context );
+				if ( isset( $stored[ $kind ][ $value ] ) ) {
+					continue;
+				}
+
+				return Result::block( $this->refusal( (string) $field, $block, $attribute, $value, $kind, $valid ) );
 			}
 		}
 
@@ -123,40 +148,150 @@ final class ColorSlugs implements Rule {
 	}
 
 	/**
-	 * The slugs of one palette, as a set. Null when the palette cannot be read.
+	 * Every value the rule checks in one markup string, in document order, as [ block name, attribute, kind, value ]. The walk uses
+	 * an explicit stack. The descendants of a core block with a non-empty settings attribute are not yielded.
 	 *
-	 * The palette is normally keyed by origin (default, theme, custom), each a list of entries. A flat list of entries is also
-	 * accepted. Only an entry with a non-empty string slug counts.
-	 *
-	 * @param string $kind 'color' for the palette, 'gradient' for the gradients list.
-	 * @return array<string, true>|null
+	 * @param string $markup Block markup.
+	 * @return \Generator<int, array{0: string, 1: string, 2: string, 3: string}>
 	 */
-	private function read( string $kind ): ?array {
-		try {
-			$settings = wp_get_global_settings( array( 'color', 'gradient' === $kind ? 'gradients' : 'palette' ) );
-		} catch ( \Throwable ) {
-			return null;
+	private function values( string $markup ): \Generator {
+		$stack = array_reverse( parse_blocks( $markup ) );
+
+		while ( array() !== $stack ) {
+			$block = array_pop( $stack );
+			if ( ! is_array( $block ) ) {
+				continue;
+			}
+
+			$name     = $block['blockName'] ?? null;
+			$attrs    = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+			$inner    = is_array( $block['innerBlocks'] ?? null ) ? $block['innerBlocks'] : array();
+			$children = true;
+
+			if ( is_string( $name ) && str_starts_with( $name, 'core/' ) ) {
+				foreach ( self::CHECKED as $attribute => $kind ) {
+					$value = $attrs[ $attribute ] ?? null;
+					if ( is_string( $value ) && '' !== $value ) {
+						yield array( $name, $attribute, $kind, $value );
+					}
+				}
+
+				if ( ! empty( $attrs['settings'] ) ) {
+					$children = false;
+				}
+			}
+
+			if ( $children ) {
+				foreach ( array_reverse( $inner ) as $child ) {
+					$stack[] = $child;
+				}
+			}
+		}
+	}
+
+	/**
+	 * The valid slugs for one block and kind: the global palette merged with the block's own, as slug => rank. Null when either
+	 * cannot be read.
+	 *
+	 * @param string               $block The block name, or '' for the global palette.
+	 * @param string               $kind  'color' or 'gradient'.
+	 * @param array<string, mixed> $cache The reads of this call.
+	 * @return array<string, int>|null
+	 */
+	private function set_for( string $block, string $kind, array &$cache ): ?array {
+		$key = 'set|' . $block . '|' . $kind;
+		if ( ! array_key_exists( $key, $cache ) ) {
+			$global = $this->palette( '', $kind, $cache );
+			$own    = '' === $block ? array() : $this->palette( $block, $kind, $cache );
+
+			$cache[ $key ] = ( null === $global || null === $own ) ? null : self::merge( $global, $own );
 		}
 
+		return $cache[ $key ];
+	}
+
+	/**
+	 * One palette as core reports it, read at most once per (block name, kind) in a call. The global palette also takes a classic
+	 * theme's editor palette support. Null when it cannot be read.
+	 *
+	 * @param string               $block The block name, or '' for the global palette.
+	 * @param string               $kind  'color' or 'gradient'.
+	 * @param array<string, mixed> $cache The reads of this call.
+	 * @return array<string, int>|null
+	 */
+	private function palette( string $block, string $kind, array &$cache ): ?array {
+		$key = 'raw|' . $block . '|' . $kind;
+		if ( ! array_key_exists( $key, $cache ) ) {
+			$path    = array( 'color', 'gradient' === $kind ? 'gradients' : 'palette' );
+			$options = '' === $block ? array() : array( 'block_name' => $block );
+
+			try {
+				$settings = ( $this->settings )( $path, $options );
+			} catch ( \Throwable ) {
+				$settings = null;
+			}
+
+			$set = $this->entries( $settings );
+			if ( null !== $set && '' === $block ) {
+				$set = self::merge( $set, $this->theme_support( $kind ) );
+			}
+
+			$cache[ $key ] = $set;
+		}
+
+		return $cache[ $key ];
+	}
+
+	/**
+	 * The slugs of a classic theme's editor palette support, which the editor shows and core's settings do not. Empty when the theme
+	 * declares none.
+	 *
+	 * @param string $kind 'color' or 'gradient'.
+	 * @return array<string, int>
+	 */
+	private function theme_support( string $kind ): array {
+		$feature = 'color' === $kind ? 'editor-color-palette' : 'editor-gradient-presets';
+		$support = get_theme_support( $feature );
+		if ( ! is_array( $support ) || ! is_array( $support[0] ?? null ) ) {
+			return array();
+		}
+
+		return $this->entries( array( $support[0] ), self::RANKS['theme'] ) ?? array();
+	}
+
+	/**
+	 * The slugs of a palette value, as slug => rank. Accepted shapes: an array keyed by origin (default, theme, custom), each a list
+	 * of entries; or a flat list of entries. An entry counts when its slug is a non-empty string or an integer. Anything else is
+	 * skipped, so the whole settings array that core returns for a missing path yields no slugs. Null when the value is not an array.
+	 *
+	 * @param mixed $settings The value read.
+	 * @param int   $flat     Rank given to a flat entry.
+	 * @return array<string, int>|null
+	 */
+	private function entries( mixed $settings, int $flat = self::RANK_FLAT ): ?array {
 		if ( ! is_array( $settings ) ) {
 			return null;
 		}
 
 		$set = array();
-		foreach ( $settings as $group ) {
+		foreach ( $settings as $key => $group ) {
 			if ( ! is_array( $group ) ) {
 				continue;
 			}
 
-			if ( $this->is_entry( $group ) ) {
-				$set[ $group['slug'] ] = true;
+			if ( is_string( $key ) && isset( self::RANKS[ $key ] ) ) {
+				foreach ( $group as $entry ) {
+					$slug = is_array( $entry ) ? self::slug_of( $entry['slug'] ?? null ) : null;
+					if ( null !== $slug ) {
+						self::put( $set, $slug, self::RANKS[ $key ] );
+					}
+				}
 				continue;
 			}
 
-			foreach ( $group as $entry ) {
-				if ( is_array( $entry ) && $this->is_entry( $entry ) ) {
-					$set[ $entry['slug'] ] = true;
-				}
+			$slug = self::slug_of( $group['slug'] ?? null );
+			if ( null !== $slug ) {
+				self::put( $set, $slug, $flat );
 			}
 		}
 
@@ -164,39 +299,126 @@ final class ColorSlugs implements Rule {
 	}
 
 	/**
-	 * Whether an array is one palette entry: it has a non-empty string slug.
+	 * Adds a slug to a map, keeping the lower rank when it is already there.
 	 *
-	 * @param array<mixed> $value The array.
-	 * @return bool
+	 * @param array<string, int> $set  The map.
+	 * @param string             $slug The slug.
+	 * @param int                $rank The rank.
 	 */
-	private function is_entry( array $value ): bool {
-		return isset( $value['slug'] ) && is_string( $value['slug'] ) && '' !== $value['slug'];
+	private static function put( array &$set, string $slug, int $rank ): void {
+		$set[ $slug ] = isset( $set[ $slug ] ) ? min( $set[ $slug ], $rank ) : $rank;
 	}
 
 	/**
-	 * The refusal for a slug the palette does not have. The message names the field, the block, the attribute and the slug, then
-	 * lists the valid slugs, sorted. The list is shortened when the text would pass the engine's byte limit, and it says so.
+	 * Two maps as one. A slug in both keeps the lower rank.
+	 *
+	 * @param array<string, int> $first  One map.
+	 * @param array<string, int> $second The other map.
+	 * @return array<string, int>
+	 */
+	private static function merge( array $first, array $second ): array {
+		foreach ( $second as $slug => $rank ) {
+			self::put( $first, (string) $slug, $rank );
+		}
+
+		return $first;
+	}
+
+	/**
+	 * A slug as a string, when it is a non-empty string or an integer. Null otherwise.
+	 *
+	 * @param mixed $value The slug as read.
+	 * @return string|null
+	 */
+	private static function slug_of( mixed $value ): ?string {
+		if ( is_int( $value ) ) {
+			return (string) $value;
+		}
+
+		return is_string( $value ) && '' !== $value ? $value : null;
+	}
+
+	/**
+	 * Whether a value is one core still ships CSS for, on that block and attribute.
+	 *
+	 * @param string $block     Block name.
+	 * @param string $attribute Attribute name.
+	 * @param string $value     The value.
+	 * @return bool
+	 */
+	private static function built_in( string $block, string $attribute, string $value ): bool {
+		return in_array( $value, self::BUILT_IN[ $block ][ $attribute ] ?? array(), true );
+	}
+
+	/**
+	 * The slugs the post already holds in its stored content, as kind => slug => true. Empty for a call that is not for an existing
+	 * post, and when the post cannot be read.
+	 *
+	 * @param Context $context The call.
+	 * @return array<string, array<string, bool>>
+	 */
+	private function stored( Context $context ): array {
+		if ( 'post' !== $context->object_type || $context->object_id <= 0 ) {
+			return array();
+		}
+
+		$post = PostReader::readable_post( $context->object_id );
+		if ( null === $post ) {
+			return array();
+		}
+
+		$held = array();
+		foreach ( $this->values( (string) $post->post_content ) as list( , , $kind, $value ) ) {
+			$held[ $kind ][ $value ] = true;
+		}
+
+		return $held;
+	}
+
+	/**
+	 * The refusal for a slug the palette does not have. It names the field, the block, the attribute and the slug, says that nothing
+	 * was written, and then lists the valid slugs: custom first, then theme, then default, each sorted. Only names that can be shown
+	 * are listed; the others count in the "not shown" number. The list is shortened to fit the engine's byte limit, and it comes last.
 	 *
 	 * @param string             $field     Content field name.
 	 * @param string             $block     Block name, core/ prefixed.
 	 * @param string             $attribute The attribute that holds the slug.
 	 * @param string             $slug      The slug the call sent.
 	 * @param string             $kind      'color' or 'gradient'.
-	 * @param array<string,true> $valid     The valid slugs, as a set.
+	 * @param array<string, int> $valid     The valid slugs, as slug => rank.
 	 * @return string
 	 */
 	private function refusal( string $field, string $block, string $attribute, string $slug, string $kind, array $valid ): string {
-		$names = array_map( 'strval', array_keys( $valid ) );
-		sort( $names, SORT_STRING );
+		$names = array();
+		foreach ( $valid as $name => $rank ) {
+			$names[] = array( (string) $name, $rank );
+		}
+		usort(
+			$names,
+			static function ( array $a, array $b ): int {
+				if ( $a[1] !== $b[1] ) {
+					return $a[1] <=> $b[1];
+				}
 
-		$field = $this->plain( $field, '.' );
-		$block = $this->plain( $block, '/' );
-		$shown = $this->shown( $slug );
+				return strcmp( $a[0], $b[0] );
+			}
+		);
+
+		$printable = array();
+		foreach ( $names as $name ) {
+			if ( null !== self::printable( $name[0] ) ) {
+				$printable[] = $name[0];
+			}
+		}
+
+		$field = self::plain( $field, '.' );
+		$block = self::plain( $block, '/' );
+		$shown = self::printable( $slug ) ?? __( '(not shown)', 'steadhand' );
 
 		$total = count( $names );
-		$count = min( self::MAX_LISTED, $total );
+		$count = min( self::MAX_LISTED, count( $printable ) );
 		while ( true ) {
-			$text = $this->message( $field, $block, $attribute, $shown, $kind, array_slice( $names, 0, $count ), $total );
+			$text = $this->message( $field, $block, $attribute, $shown, $kind, array_slice( $printable, 0, $count ), $total );
 			if ( strlen( $text ) <= self::MAX_MESSAGE_BYTES || 0 === $count ) {
 				return $text;
 			}
@@ -206,80 +428,94 @@ final class ColorSlugs implements Rule {
 	}
 
 	/**
-	 * Builds the refusal text with the first slugs of the list.
+	 * Builds the refusal text with the first printable slugs. The instruction comes before the list, so a cut can only hit the list.
 	 *
 	 * @param string   $field     Content field name.
 	 * @param string   $block     Block name.
 	 * @param string   $attribute Attribute name.
 	 * @param string   $shown     The offending slug as shown, or the placeholder.
 	 * @param string   $kind      'color' or 'gradient'.
-	 * @param string[] $listed    The valid slugs to list, sorted, from the start of the full list.
-	 * @param int      $total     How many valid slugs the palette has.
+	 * @param string[] $listed    The slugs to list, in order.
+	 * @param int      $total     How many valid slugs there are, printable or not.
 	 * @return string
 	 */
 	private function message( string $field, string $block, string $attribute, string $shown, string $kind, array $listed, int $total ): string {
-		$is_color = 'color' === $kind;
-		$cut      = $total - count( $listed );
+		$kind_word = 'color' === $kind ? __( 'color', 'steadhand' ) : __( 'gradient', 'steadhand' );
 
-		if ( 0 === $total ) {
-			$list = $is_color
-				? __( 'The site has no color slugs.', 'steadhand' )
-				: __( 'The site has no gradient slugs.', 'steadhand' );
-		} elseif ( array() === $listed ) {
-			$list = $is_color
-				? __( 'The site has color slugs, but they are not listed here because the text would be too long.', 'steadhand' )
-				: __( 'The site has gradient slugs, but they are not listed here because the text would be too long.', 'steadhand' );
-		} else {
-			$list = sprintf(
-				/* translators: 1: 'color' or 'gradient'. 2: comma-separated slugs, sorted. */
-				__( 'Valid %1$s slugs: %2$s.', 'steadhand' ),
-				$is_color ? __( 'color', 'steadhand' ) : __( 'gradient', 'steadhand' ),
-				implode( ', ', $listed )
-			);
-
-			if ( $cut > 0 ) {
-				$list .= ' ' . sprintf(
-					/* translators: %d: number of valid slugs that are not listed. */
-					_n( 'The list is cut: %d more slug is not shown.', 'The list is cut: %d more slugs are not shown.', $cut, 'steadhand' ),
-					$cut
-				);
-			}
-		}
-
-		return sprintf(
-			/* translators: 1: content field name, such as post_content. 2: block name, such as core/group. 3: attribute name, such as backgroundColor. 4: the slug the call sent, or (not shown). 5: the list of valid slugs, or the statement that there are none. */
-			__( 'The %1$s field has a block that uses a slug the site does not have. Block %2$s sets %3$s to "%4$s". %5$s Nothing was written. Send the call again with one of the valid slugs above in %3$s.', 'steadhand' ),
+		$text = sprintf(
+			/* translators: 1: content field name, such as post_content. 2: block name, such as core/group. 3: attribute name, such as backgroundColor. 4: the slug the call sent, or (not shown). */
+			__( 'The %1$s field has a block that uses a slug the site does not have. Block %2$s sets %3$s to "%4$s". Nothing was written.', 'steadhand' ),
 			$field,
 			$block,
 			$attribute,
-			$shown,
-			$list
+			$shown
 		);
+
+		if ( 0 === $total ) {
+			return $text . ' ' . sprintf(
+				/* translators: 1: 'color' or 'gradient'. 2: attribute name, such as textColor. */
+				__( 'The site has no %1$s slugs, so remove the %2$s attribute from this block.', 'steadhand' ),
+				$kind_word,
+				$attribute
+			);
+		}
+
+		if ( array() === $listed ) {
+			return $text . ' ' . sprintf(
+				/* translators: 1: 'color' or 'gradient'. 2: attribute name, such as textColor. */
+				__( 'Send the call again with a valid %1$s slug in %2$s. The valid slugs cannot be shown here.', 'steadhand' ),
+				$kind_word,
+				$attribute
+			);
+		}
+
+		$text .= ' ' . sprintf(
+			/* translators: %s: attribute name, such as textColor. */
+			__( 'Send the call again with one of the valid slugs below in %s.', 'steadhand' ),
+			$attribute
+		);
+
+		$text .= ' ' . sprintf(
+			/* translators: 1: 'color' or 'gradient'. 2: comma-separated slugs, in order. */
+			__( 'Valid %1$s slugs: %2$s.', 'steadhand' ),
+			$kind_word,
+			implode( ', ', $listed )
+		);
+
+		$cut = $total - count( $listed );
+		if ( $cut > 0 ) {
+			$text .= ' ' . sprintf(
+				/* translators: %d: number of valid slugs that are not listed. */
+				_n( 'The list is cut: %d more slug is not shown.', 'The list is cut: %d more slugs are not shown.', $cut, 'steadhand' ),
+				$cut
+			);
+		}
+
+		return $text;
 	}
 
 	/**
-	 * The slug as it may appear in a refusal: itself when it is at most MAX_SHOWN characters of A-Z, a-z, 0-9, _ and -, otherwise
-	 * the placeholder. The text the agent sent is never shown as it was sent.
+	 * The slug as it may be printed: itself when it is 1 to 60 characters of A-Z, a-z, 0-9, _ and -, otherwise null.
 	 *
-	 * @param string $slug The slug the call sent.
-	 * @return string
+	 * @param string $slug The slug.
+	 * @return string|null
 	 */
-	private function shown( string $slug ): string {
+	private static function printable( string $slug ): ?string {
 		if ( strlen( $slug ) > self::MAX_SHOWN || 1 !== preg_match( '/^[A-Za-z0-9_-]+\z/', $slug ) ) {
-			return __( '(not shown)', 'steadhand' );
+			return null;
 		}
 
 		return $slug;
 	}
 
 	/**
-	 * A field or block name, reduced to the characters it may hold in a refusal, and cut to MAX_SHOWN characters.
+	 * A field or block name, reduced to letters, digits, _ and - plus one extra character, and cut to MAX_SHOWN bytes.
 	 *
 	 * @param string $name  The name.
-	 * @param string $extra A character to keep in addition to letters, digits, _ and -.
+	 * @param string $extra The one extra character to keep: '.' for a field, '/' for a block.
 	 * @return string
 	 */
-	private function plain( string $name, string $extra ): string {
+	private static function plain( string $name, string $extra ): string {
 		$kept = (string) preg_replace( '/[^A-Za-z0-9_\-' . preg_quote( $extra, '/' ) . ']/', '', $name );
 
 		return substr( $kept, 0, self::MAX_SHOWN );

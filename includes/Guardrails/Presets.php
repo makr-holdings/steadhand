@@ -156,7 +156,7 @@ final class Presets {
 			),
 			self::COLOR_SLUGS => array(
 				'label'       => __( 'Color slugs', 'steadhand' ),
-				'description' => __( 'Refuses a create-post, update-post or edit-blocks call while it is on, when a core block names a background, text, border or overlay color, or a gradient, that the site\'s palette does not have. It checks core blocks only, at any depth, and only those five attributes, with an exact match. Nothing is rewritten: the call is refused and the agent is told which slugs are valid.', 'steadhand' ),
+				'description' => __( 'Refuses a create-post, update-post or edit-blocks call while it is on, when a core block names a text, background, border or overlay color, or a gradient, that the site\'s palette does not have. It checks five attributes of core blocks only, with an exact match. Slugs the post already holds are allowed. Nothing is rewritten: the call is refused, and the message lists as many valid slugs as fit.', 'steadhand' ),
 			),
 		);
 	}

@@ -15,6 +15,7 @@ use Steadhand\Agents;
 use Steadhand\Guardrails\Engine;
 use Steadhand\Guardrails\Presets;
 use Steadhand\Guardrails\Rule;
+use Steadhand\Guardrails\Rules\ColorSlugs;
 use Steadhand\Guardrails\Rules\ContentLimits;
 use Steadhand\Guardrails\Rules\DailyUploadLimit;
 use Steadhand\Guardrails\Rules\DailyWriteLimit;
@@ -31,6 +32,11 @@ defined( 'ABSPATH' ) || exit;
  * administrator who holds no agent role sees the screen, as on the Agents screen. On a multisite network it shows only a notice.
  */
 final class GuardrailsScreen {
+
+	/** The rule each preset turns on or off, by preset ID. The rule is listed under its preset, not in the always-on table. */
+	private const PRESET_RULES = array(
+		Presets::COLOR_SLUGS => ColorSlugs::ID,
+	);
 
 	/** The menu slug of the screen. */
 	public const SLUG = 'steadhand-guardrails';
@@ -80,7 +86,7 @@ final class GuardrailsScreen {
 			),
 			'steadhand/color-slugs'        => array(
 				'label'       => __( 'Color slugs', 'steadhand' ),
-				'description' => __( 'While the Color slugs preset below is on, refuses a core block whose background, text, border or overlay color, or gradient, is not in the site\'s palette. Nothing is rewritten. The rule is off while the preset is off.', 'steadhand' ),
+				'description' => __( 'While the Color slugs preset below is on, refuses a core block whose text, background, border or overlay color, or gradient, is not in the site\'s palette. It checks five attributes only, not every color attribute. Nothing is rewritten. The rule is off while the preset is off.', 'steadhand' ),
 			),
 		);
 	}
@@ -131,7 +137,7 @@ final class GuardrailsScreen {
 	 */
 	private function rules_section(): void {
 		echo '<h2>' . esc_html__( 'Always on', 'steadhand' ) . '</h2>';
-		printf( '<p>%s</p>', esc_html__( 'These rules run on every call that writes, and no preset or setting here turns them off or changes their limits. The one exception is the color-slug rule, which the Color slugs preset below turns on or off.', 'steadhand' ) );
+		printf( '<p>%s</p>', esc_html__( 'These rules run on every call that writes, and no preset or setting here turns them off or changes their limits.', 'steadhand' ) );
 		printf( '<p>%s</p>', esc_html__( 'The hard-coded option blocks cannot be changed here or by any filter, and no preset can switch them off.', 'steadhand' ) );
 
 		echo '<table class="widefat striped"><thead><tr>';
@@ -145,7 +151,10 @@ final class GuardrailsScreen {
 		echo '</tr></thead><tbody>';
 
 		foreach ( $this->engine->built_in_rules() as $rule ) {
-			$this->rule_row( $rule );
+			// A rule that a preset turns on or off is listed under that preset, not here.
+			if ( ! in_array( $this->id_of( $rule ), self::PRESET_RULES, true ) ) {
+				$this->rule_row( $rule );
+			}
 		}
 
 		echo '</tbody></table>';
@@ -263,13 +272,25 @@ final class GuardrailsScreen {
 		echo '<fieldset>';
 		foreach ( Presets::all() as $preset ) {
 			printf(
-				'<p><label><input type="checkbox" name="%s[]" value="%s"%s> <strong>%s</strong></label><br><span class="description">%s</span></p>',
+				'<p><label><input type="checkbox" name="%s[]" value="%s"%s> <strong>%s</strong></label><br><span class="description">%s</span>',
 				esc_attr( GuardrailsHandler::FIELD ),
 				esc_attr( $preset['id'] ),
 				checked( $preset['enabled'], true, false ),
 				esc_html( $preset['label'] ),
 				esc_html( $preset['description'] )
 			);
+			if ( isset( self::PRESET_RULES[ $preset['id'] ] ) ) {
+				printf(
+					'<span class="description"><br>%s <code>%s</code>, %s</span>',
+					esc_html__( 'Rule:', 'steadhand' ),
+					esc_html( self::PRESET_RULES[ $preset['id'] ] ),
+					esc_html__( 'refuses in block mode while this preset is on.', 'steadhand' )
+				);
+			}
+			printf( '</p>' );
+		}
+		foreach ( Presets::ids() as $id ) {
+			printf( '<input type="hidden" name="%s[]" value="%s">', esc_attr( GuardrailsHandler::RENDERED ), esc_attr( $id ) );
 		}
 		echo '</fieldset>';
 

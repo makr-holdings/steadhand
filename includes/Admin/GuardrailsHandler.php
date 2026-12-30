@@ -31,6 +31,9 @@ final class GuardrailsHandler {
 	/** The form field that holds the checked preset IDs, as an array. */
 	public const FIELD = 'presets';
 
+	/** The field that lists every preset the form showed, so a preset the form did not show keeps its state. */
+	public const RENDERED = 'presets_rendered';
+
 	/** The marker field the form always sends, so that no box checked means every preset is off. */
 	public const MARKER = 'presets_present';
 
@@ -94,6 +97,19 @@ final class GuardrailsHandler {
 			return $this->redirect_to( 'failed' );
 		}
 
+		// The list of presets the form showed. A form without it is one from before a preset existed (or not this screen's form), so
+		// nothing is saved: the administrator reloads the page and sees every preset.
+		if ( ! isset( $post[ self::RENDERED ] ) || ! is_array( $post[ self::RENDERED ] ) ) {
+			return $this->redirect_to( 'failed' );
+		}
+
+		$shown = array();
+		foreach ( $post[ self::RENDERED ] as $value ) {
+			if ( is_string( $value ) ) {
+				$shown[] = $value;
+			}
+		}
+
 		$checked = array();
 		$posted  = isset( $post[ self::FIELD ] ) ? $post[ self::FIELD ] : array();
 		foreach ( $posted as $value ) {
@@ -102,10 +118,13 @@ final class GuardrailsHandler {
 			}
 		}
 
-		// Every known ID gets a value, and an ID that is not in the list is never read.
-		$state = array();
+		// A preset the form showed takes its box's value. Every other known preset keeps its current state, so a page that
+		// predates a preset cannot switch it off. An ID that is not known is never read.
+		$state = Presets::states();
 		foreach ( Presets::ids() as $id ) {
-			$state[ $id ] = in_array( $id, $checked, true );
+			if ( in_array( $id, $shown, true ) ) {
+				$state[ $id ] = in_array( $id, $checked, true );
+			}
 		}
 
 		$before = Presets::states();

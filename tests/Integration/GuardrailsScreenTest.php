@@ -568,5 +568,7 @@ final class GuardrailsScreenTest extends TestCase {
 
 		$this->assertStringContainsString( '<code>steadhand/color-slugs</code>', $html );
 		$this->assertStringContainsString( 'name="presets[]" value="color-slugs"', $html );
+		$this->assertStringContainsString( 'name="presets_rendered[]" value="color-slugs"', $html );
+		$this->assertGreaterThan( strpos( $html, 'Presets</h2>' ), strpos( $html, '<code>steadhand/color-slugs</code>' ), 'The rule is listed under its preset.' );
 	}
 }

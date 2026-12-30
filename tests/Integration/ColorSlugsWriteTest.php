@@ -12,7 +12,6 @@ namespace Steadhand\Tests\Integration;
 
 use Steadhand\Guardrails\Presets;
 use WP_Theme_JSON_Data;
-use WP_Theme_JSON_Resolver;
 
 /**
  * Negative tests first: a refused call stores nothing, and its log row is blocked and names the rule.
@@ -59,7 +58,7 @@ final class ColorSlugsWriteTest extends PostWriteTestCase {
 		};
 		add_filter( 'wp_theme_json_data_user', $hook );
 		$this->palette_filters[] = $hook;
-		WP_Theme_JSON_Resolver::clean_cached_data();
+		wp_clean_theme_json_cache();
 	}
 
 	protected function tearDown(): void {
@@ -67,7 +66,7 @@ final class ColorSlugsWriteTest extends PostWriteTestCase {
 			remove_filter( 'wp_theme_json_data_user', $hook );
 		}
 		$this->palette_filters = array();
-		WP_Theme_JSON_Resolver::clean_cached_data();
+		wp_clean_theme_json_cache();
 		parent::tearDown();
 	}
 
@@ -291,5 +290,154 @@ final class ColorSlugsWriteTest extends PostWriteTestCase {
 		$this->assertIsArray( $result );
 		$this->assertSame( 'Before', get_post( $post )->post_title );
 		$this->assertStringContainsString( 'no-such-slug', get_post( $post )->post_content );
+	}
+
+	/**
+	 * A post whose stored content already holds an unknown slug, on one block, and a valid slug on another.
+	 */
+	private function post_with_stored_unknown_slug(): int {
+		$content = self::paragraph( 'no-such-slug' ) . "\n\n" . self::paragraph( self::GOOD );
+
+		return $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => $content,
+			)
+		);
+	}
+
+	public function test_edit_blocks_on_another_block_succeeds_when_the_stored_slug_is_untouched(): void {
+		$post = $this->post_with_stored_unknown_slug();
+		$this->act_as_agent();
+
+		$result = $this->execute_ability(
+			self::EDIT,
+			array(
+				'id'         => $post,
+				'operations' => array(
+					array(
+						'op'     => 'replace',
+						'path'   => '1',
+						'name'   => 'core/paragraph',
+						'markup' => self::paragraph( self::GOOD ),
+					),
+				),
+			)
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertStringContainsString( 'textColor":"no-such-slug"', get_post( $post )->post_content, 'The untouched block keeps its stored slug.' );
+	}
+
+	public function test_edit_blocks_append_succeeds_on_a_post_with_a_stored_unknown_slug(): void {
+		$post = $this->post_with_stored_unknown_slug();
+		$this->act_as_agent();
+
+		$result = $this->execute_ability(
+			self::EDIT,
+			array(
+				'id'         => $post,
+				'operations' => array(
+					array(
+						'op'     => 'append',
+						'markup' => self::paragraph( self::GOOD ),
+					),
+				),
+			)
+		);
+
+		$this->assertIsArray( $result );
+	}
+
+	public function test_update_post_that_resends_the_stored_unknown_slug_succeeds(): void {
+		$post = $this->post_with_stored_unknown_slug();
+		$this->act_as_agent();
+
+		$unrelated = "<!-- wp:paragraph -->\n<p>Unrelated</p>\n<!-- /wp:paragraph -->";
+
+		$result = $this->execute_ability(
+			self::UPDATE,
+			array(
+				'id'      => $post,
+				'content' => self::paragraph( 'no-such-slug' ) . "\n\n" . self::paragraph( self::GOOD ) . "\n\n" . $unrelated,
+			)
+		);
+
+		$this->assertIsArray( $result );
+	}
+
+	public function test_a_new_unknown_slug_on_a_post_with_a_stored_one_is_still_refused(): void {
+		$post = $this->post_with_stored_unknown_slug();
+		$this->act_as_agent();
+		$before = $this->row( $post );
+
+		$code = $this->refusal_code(
+			$this->execute_ability(
+				self::EDIT,
+				array(
+					'id'         => $post,
+					'operations' => array(
+						array(
+							'op'     => 'replace',
+							'path'   => '1',
+							'name'   => 'core/paragraph',
+							'markup' => self::paragraph( 'a-brand-new-unknown' ),
+						),
+					),
+				)
+			)
+		);
+
+		$this->assertSame( 'steadhand_guardrail_blocked', $code );
+		$this->assertSame( $before, $this->row( $post ) );
+	}
+
+	/**
+	 * Known limit (SPEC §6.2): a stored slug is tolerated for the kind it was stored under, so an agent may copy it to another block
+	 * of the same post. This test documents that limit.
+	 */
+	public function test_a_stored_slug_may_be_copied_to_another_block_of_the_same_post_known_limit(): void {
+		$post = $this->post_with_stored_unknown_slug();
+		$this->act_as_agent();
+
+		$result = $this->execute_ability(
+			self::EDIT,
+			array(
+				'id'         => $post,
+				'operations' => array(
+					array(
+						'op'     => 'replace',
+						'path'   => '1',
+						'name'   => 'core/paragraph',
+						'markup' => self::paragraph( 'no-such-slug' ),
+					),
+				),
+			)
+		);
+
+		$this->assertIsArray( $result );
+	}
+
+	public function test_a_stored_slug_on_another_post_is_not_tolerated(): void {
+		$this->post_with_stored_unknown_slug();
+		$other = $this->admin_post(
+			array(
+				'post_status'  => 'draft',
+				'post_content' => self::paragraph( self::GOOD ),
+			)
+		);
+		$this->act_as_agent();
+
+		$code = $this->refusal_code(
+			$this->execute_ability(
+				self::UPDATE,
+				array(
+					'id'      => $other,
+					'content' => self::paragraph( 'no-such-slug' ),
+				)
+			)
+		);
+
+		$this->assertSame( 'steadhand_guardrail_blocked', $code );
 	}
 }
